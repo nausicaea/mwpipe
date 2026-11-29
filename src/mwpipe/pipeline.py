@@ -278,15 +278,36 @@ class Pipeline:
             ordered = [installed[m.key] for m in mods if m.key in installed]
             save_json(self.manifest_file, {**installed, "_order": [r for e in ordered for r in e["roots"]]})
 
+    def _morrowind_files(self) -> set[str]:
+        folder = self.s.morrowind_data
+        return {p.name.lower() for p in folder.iterdir()} if folder.is_dir() else set()
+
     def check_morrowind_data(self) -> None:
         """Stop if Morrowind.esm is not in the vanilla data folder. Without it, every plugin misses a master."""
-        folder = self.s.morrowind_data
-        names = {p.name.lower() for p in folder.iterdir()} if folder.is_dir() else set()
-        if "morrowind.esm" not in names:
+        if "morrowind.esm" not in self._morrowind_files():
             raise PipelineError(
-                f"Morrowind.esm is not in {folder}. Set MORROWIND_DATA_FILES in .env to the folder that "
-                "contains Morrowind.esm and Morrowind.bsa. In Docker, mwpipe.sh mounts that folder; "
+                f"Morrowind.esm is not in {self.s.morrowind_data}. Set MORROWIND_DATA_FILES in .env to the folder "
+                "that contains Morrowind.esm and Morrowind.bsa. In Docker, mwpipe.sh mounts that folder; "
                 "if you run 'docker compose' directly, use the compose.yaml of this version.")
+
+    def check_installation(self, steps: list[str]) -> None:
+        """Examine the Morrowind installation before the first step, not after hours of downloads.
+
+        configure needs Morrowind.esm, so it is an error for a run with configure. For other steps it is a warning.
+        """
+        files = self._morrowind_files()
+        if "morrowind.esm" not in files:
+            if "configure" in steps:
+                self.check_morrowind_data()
+            log.warning("Morrowind.esm is not in %s. Set MORROWIND_DATA_FILES in .env.", self.s.morrowind_data)
+            return
+        log.info("Morrowind installation: %s", self.s.morrowind_data)
+        if missing := [n for n in [*BASE_MASTERS, *BASE_ARCHIVES] if n.lower() not in files]:
+            log.warning("%s does not have %s. Plugins that need them are skipped.",
+                        self.s.morrowind_data, ", ".join(missing))
+        if "configure" in steps and not self.s.morrowind_ini.is_file():
+            log.warning("Morrowind.ini is not at %s. mwpipe uses only the fallback= values in openmw.cfg. "
+                        "To change the path, set MORROWIND_INI in .env.", self.s.morrowind_ini)
 
     def configure(self) -> None:
         manifest = load_json(self.manifest_file, {})
@@ -440,6 +461,7 @@ class Pipeline:
     # -- driver ------------------------------------------------------------------------------
     def run(self, steps: list[str], ref: CollectionRef | None) -> None:
         self.s.ensure_dirs()
+        self.check_installation(steps)
         stripped = False
         for step in [s for s in ALL_STEPS if s in steps]:  # always in pipeline order
             log.info("== %s ==", step)

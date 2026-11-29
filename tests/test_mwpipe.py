@@ -201,6 +201,28 @@ class TestPipeline(TempDir):
         touch(s.morrowind_data / "MORROWIND.ESM")  # the check ignores the case of the name
         Pipeline(s).check_morrowind_data()
 
+    def test_run_checks_the_installation_first(self):
+        s = self.make_settings()
+        pipe = Pipeline(s)
+        with mock.patch.object(Pipeline, "download") as download:
+            # configure needs Morrowind.esm: stop before the long steps start
+            with self.assertRaisesRegex(PipelineError, "Morrowind.esm is not in"):
+                pipe.run(["download", "configure"], None)
+            download.assert_not_called()
+            # without configure, it is only a warning
+            with self.assertLogs("mwpipe", "WARNING") as logs:
+                pipe.run(["download"], None)
+            download.assert_called_once()
+        self.assertIn("Morrowind.esm is not in", logs.output[0])
+
+        touch(s.morrowind_data / "Morrowind.esm")
+        touch(s.morrowind_data / "Morrowind.bsa")
+        with self.assertLogs("mwpipe", "WARNING") as logs:
+            pipe.check_installation(["configure"])
+        text = "\n".join(logs.output)
+        self.assertIn("Tribunal.esm, Bloodmoon.esm, Tribunal.bsa, Bloodmoon.bsa", text)
+        self.assertIn("Morrowind.ini is not at", text)
+
     def test_full_offline(self):
         s = self.make_settings()
         s.ensure_dirs()
