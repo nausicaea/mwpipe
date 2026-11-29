@@ -155,6 +155,10 @@ class Pipeline:
 
     def load_cfg(self) -> OpenMWConfig:
         cfg = OpenMWConfig.load(self.s.openmw_cfg)
+        if cfg.is_global():
+            log.warning("%s is the global openmw.cfg of OpenMW. Set OPENMW_CONFIG_DIR to the directory of the "
+                        "user openmw.cfg (for example ~/.config/openmw). OpenMW reads both files, so data= and "
+                        "content= values in both files can cause problems.", self.s.openmw_cfg)
         if count := cfg.resolve_userdata(self.s.data_dir):
             log.info("openmw.cfg: replaced ?userdata? in %d paths (some tools cannot read it)", count)
         return cfg
@@ -274,10 +278,42 @@ class Pipeline:
             ordered = [installed[m.key] for m in mods if m.key in installed]
             save_json(self.manifest_file, {**installed, "_order": [r for e in ordered for r in e["roots"]]})
 
+    def _morrowind_files(self) -> set[str]:
+        folder = self.s.morrowind_data
+        return {p.name.lower() for p in folder.iterdir()} if folder.is_dir() else set()
+
+    def check_morrowind_data(self) -> None:
+        """Stop if Morrowind.esm is not in the vanilla data folder. Without it, every plugin misses a master."""
+        if "morrowind.esm" not in self._morrowind_files():
+            raise PipelineError(
+                f"Morrowind.esm is not in {self.s.morrowind_data}. Set MORROWIND_DATA_FILES in .env to the folder "
+                "that contains Morrowind.esm and Morrowind.bsa. In Docker, mwpipe.sh mounts that folder; "
+                "if you run 'docker compose' directly, use the compose.yaml of this version.")
+
+    def check_installation(self, steps: list[str]) -> None:
+        """Examine the Morrowind installation before the first step, not after hours of downloads.
+
+        configure needs Morrowind.esm, so it is an error for a run with configure. For other steps it is a warning.
+        """
+        files = self._morrowind_files()
+        if "morrowind.esm" not in files:
+            if "configure" in steps:
+                self.check_morrowind_data()
+            log.warning("Morrowind.esm is not in %s. Set MORROWIND_DATA_FILES in .env.", self.s.morrowind_data)
+            return
+        log.info("Morrowind installation: %s", self.s.morrowind_data)
+        if missing := [n for n in [*BASE_MASTERS, *BASE_ARCHIVES] if n.lower() not in files]:
+            log.warning("%s does not have %s. Plugins that need them are skipped.",
+                        self.s.morrowind_data, ", ".join(missing))
+        if "configure" in steps and not self.s.morrowind_ini.is_file():
+            log.warning("Morrowind.ini is not at %s. mwpipe uses only the fallback= values in openmw.cfg. "
+                        "To change the path, set MORROWIND_INI in .env.", self.s.morrowind_ini)
+
     def configure(self) -> None:
         manifest = load_json(self.manifest_file, {})
         mod_roots = [Path(r) for r in manifest.get("_order", [])]
         ov = self.overrides
+        self.check_morrowind_data()
         cfg = self.load_cfg()
 
         cfg.data = [self.s.morrowind_data, *mod_roots, *map(Path, ov.get("extra_data", [])),
@@ -316,13 +352,21 @@ class Pipeline:
         cfg.content = _drop_missing_masters(dedupe(content), available)
         cfg.groundcover = [available[g].name for g in groundcover if g in available]
 
-        if not cfg.fallbacks:
-            if self.s.morrowind_ini.is_file():
-                for name, value in import_ini_fallbacks(self.s.morrowind_ini):
+        # The global openmw.cfg of OpenMW has some fallback= values (lighting, inventory, water), but not the
+        # values of Morrowind.ini (fonts, weather, ...). Thus add each Morrowind.ini value that is missing, and
+        # keep the values that are in openmw.cfg. Without FontColor_* values, the OpenMW Lua UI does not start.
+        existing = cfg.fallbacks
+        if self.s.morrowind_ini.is_file():
+            added = 0
+            for name, value in import_ini_fallbacks(self.s.morrowind_ini):
+                if name not in existing:
                     cfg.set_fallback(name, value)
-            else:
-                log.warning("openmw.cfg has no fallback= values and %s was not found; "
-                            "OpenMW will not start without them", self.s.morrowind_ini)
+                    added += 1
+            if added:
+                log.info("openmw.cfg: added %d fallback= values from %s", added, self.s.morrowind_ini)
+        elif not any(name.startswith("FontColor_") for name in existing):
+            log.warning("openmw.cfg has no fallback= values from Morrowind.ini and %s was not found; "
+                        "OpenMW and its Lua scripts will not work correctly without them", self.s.morrowind_ini)
         for name, value in ov.get("fallback", {}).items():
             cfg.set_fallback(name, value)
         self.save_cfg(cfg)
@@ -417,6 +461,7 @@ class Pipeline:
     # -- driver ------------------------------------------------------------------------------
     def run(self, steps: list[str], ref: CollectionRef | None) -> None:
         self.s.ensure_dirs()
+        self.check_installation(steps)
         stripped = False
         for step in [s for s in ALL_STEPS if s in steps]:  # always in pipeline order
             log.info("== %s ==", step)

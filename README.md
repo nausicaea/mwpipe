@@ -39,7 +39,9 @@ mkdir -p secrets && (umask 077; printf %s 'YOUR_NEXUS_API_KEY' > secrets/nexus_a
 ```
 
 Put the base game in `$OPENMW_DATA_DIR/Morrowind/Data Files`. Alternatively, set
-`MORROWIND_DATA_FILES`. Put `Morrowind.ini` next to the `Data Files` folder.
+`MORROWIND_DATA_FILES` to the folder that contains `Morrowind.esm` (for example, the `data` folder
+of a GOG install). Put `Morrowind.ini` next to that folder, or set `MORROWIND_INI`. mwpipe mounts
+both read-only in Docker.
 
 ## Usage
 

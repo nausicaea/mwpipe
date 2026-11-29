@@ -349,6 +349,7 @@ def build_collection(settings: Settings, client: NexusClient, modlist: str, *, n
                                   overrides_file=build_dir / "overrides.json", dry_run=False)
     pipe = Pipeline(scratch, client_factory=lambda: client, sort_mode="plox", plugins_only=True, show_options=True)
     scratch.ensure_dirs()
+    pipe.check_morrowind_data()  # before the downloads: the load order needs Morrowind.esm
     out_dir.mkdir(parents=True, exist_ok=True)
 
     log.info("== download ==")
