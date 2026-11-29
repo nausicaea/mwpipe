@@ -278,10 +278,21 @@ class Pipeline:
             ordered = [installed[m.key] for m in mods if m.key in installed]
             save_json(self.manifest_file, {**installed, "_order": [r for e in ordered for r in e["roots"]]})
 
+    def check_morrowind_data(self) -> None:
+        """Stop if Morrowind.esm is not in the vanilla data folder. Without it, every plugin misses a master."""
+        folder = self.s.morrowind_data
+        names = {p.name.lower() for p in folder.iterdir()} if folder.is_dir() else set()
+        if "morrowind.esm" not in names:
+            raise PipelineError(
+                f"Morrowind.esm is not in {folder}. Set MORROWIND_DATA_FILES in .env to the folder that "
+                "contains Morrowind.esm and Morrowind.bsa. In Docker, mwpipe.sh mounts that folder; "
+                "if you run 'docker compose' directly, use the compose.yaml of this version.")
+
     def configure(self) -> None:
         manifest = load_json(self.manifest_file, {})
         mod_roots = [Path(r) for r in manifest.get("_order", [])]
         ov = self.overrides
+        self.check_morrowind_data()
         cfg = self.load_cfg()
 
         cfg.data = [self.s.morrowind_data, *mod_roots, *map(Path, ov.get("extra_data", [])),

@@ -177,6 +177,7 @@ class TestOrdering(TempDir):
 class TestGlobalConfig(unittest.TestCase):
     def test_is_global(self):
         self.assertTrue(OpenMWConfig(other=["# This is the global openmw.cfg file. Do not modify!"]).is_global())
+        self.assertTrue(OpenMWConfig(other=["# This is the local openmw.cfg file. Do not modify!"]).is_global())
         self.assertFalse(OpenMWConfig(other=["encoding=win1252"]).is_global())
 
 
@@ -189,6 +190,16 @@ class TestPipeline(TempDir):
                                generated_dir=None, cache_dir=self.tmp / "cache", state_dir=self.tmp / "state",
                                config_dir=self.tmp / "config", dry_run=False)
         return Settings.from_args(args)
+
+    def test_configure_stops_without_morrowind_esm(self):
+        # In Docker, a game folder that is not mounted looks empty. Do not write an openmw.cfg without the masters.
+        s = self.make_settings()
+        s.ensure_dirs()
+        with self.assertRaisesRegex(PipelineError, "Morrowind.esm is not in"):
+            Pipeline(s).configure()
+        self.assertFalse(s.openmw_cfg.exists())
+        touch(s.morrowind_data / "MORROWIND.ESM")  # the check ignores the case of the name
+        Pipeline(s).check_morrowind_data()
 
     def test_full_offline(self):
         s = self.make_settings()

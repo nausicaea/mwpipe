@@ -79,8 +79,9 @@ class OpenMWConfig:
         return cfg
 
     def is_global(self) -> bool:
-        """True if this is the global openmw.cfg that OpenMW installs. The user must not change that file."""
-        return any(line.lstrip("# ").startswith("This is the global openmw.cfg file") for line in self.other)
+        """True if this is the global (or "local") openmw.cfg that OpenMW installs. The user must not change it."""
+        return any(line.lstrip("# ").startswith(("This is the global openmw.cfg file",
+                                                 "This is the local openmw.cfg file")) for line in self.other)
 
     # -- path tokens -------------------------------------------------------------------------
     def resolve_userdata(self, default: Path) -> int:
