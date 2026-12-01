@@ -64,6 +64,7 @@ https://gitlab.com/gbtb/mwse2omw/-/package_files/341725189/download
 https://gitlab.com/gbtb/smooth-talker-openmw/-/package_files/329263013/download
 https://www.nexusmods.com/morrowind/mods/51427?tab=files&file_id=1000033947
 https://www.nexusmods.com/morrowind/mods/56832?tab=description
+https://www.nexusmods.com/morrowind/mods/54773
 - Siege at Firemoth.esp
 - TR_Firemoth_remover.esp
 - k_weather (louder sounds).esp
