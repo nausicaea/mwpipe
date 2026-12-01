@@ -1,27 +1,23 @@
-## v1.3.1 (2026-11-27)
-
-### Fix
-
-- **docker**: use container root with a rootless runtime (#31)
-
-## v1.3.0 (2026-11-27)
+## Unreleased
 
 ### Feat
 
+- **modlists**: rename red-dead-nwah to fetcher-s-almanac and add the Mournhold Undercity mod
 - **docker**: sign release images with cosign (#30)
-
-## v1.2.0 (2026-11-27)
-
-### Feat
-
 - **docker**: add OCI image labels to Docker builds (#28)
 - **modlist**: rework the disposition and persuasion system (#24)
 - **cli**: make the texture presence check opt-in via --check-textures (#21)
+- add mod lists (#18)
 - **build-collection**: pick data folders and FOMOD options with '+' lines (#6)
+- add file selection hints when resolving mods without explicit file_id (#12)
+- prune non-plugin files from build collections (#14)
 - report textures that meshes use but no mod or BSA provides (#9)
+- add support for plox order rules in mod lists (#4)
 
 ### Fix
 
+- **openmw-cfg**: replace the ?userdata? path token for the tools (#32)
+- **docker**: use container root with a rootless runtime (#31)
 - **docker**: OCI version label from git describe; v prefix for release tags (#29)
 - **security**: contain untrusted paths, limit extraction size, pin tool builds (#25)
 - **overrides**: empty the overrides file again (#17)
