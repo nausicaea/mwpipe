@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mwpipe.modlist import ModEntry, Pick, parse_mod_list
-from mwpipe.nexus import NexusClient, download, filename_from_url
+from mwpipe.nexus import NexusClient, download, filename_from_url, parse_collection_ref
 from mwpipe.pipeline import BASE_MASTERS, Pipeline, _plugins_by_name, collection_dir_name
 from mwpipe.settings import Settings
 from mwpipe.util import PipelineError, load_json, log, save_json
@@ -313,6 +313,24 @@ def known_collection_name(settings: Settings, client: NexusClient, game: str, re
     return name
 
 
+def resolve_collection_id(client: NexusClient, game: str, ref: str) -> tuple[str, str | None]:
+    """Return (numeric ID, name) of an existing collection.
+
+    `ref` is a numeric ID, a slug (`qheyjt`), a slug and revision (`qheyjt@1`) or a collection URL.
+    For a numeric ID, the name is None: known_collection_name() finds it.
+    """
+    ref = ref.strip()
+    if ref.isdigit():
+        return ref, None
+    parsed = parse_collection_ref(ref, game)
+    info = client.collection_info(parsed)
+    if info["game"] != game:
+        raise PipelineError(f"Collection {info['slug']} is for {info['game']}, but the mod list is for {game}. "
+                            "Use --game to select the game.")
+    log.info("collection %s (%r, revision %s) has the ID %s", info["slug"], info["name"], info["revision"], info["id"])
+    return info["id"], info["name"]
+
+
 # -- orchestration -----------------------------------------------------------------------------
 def build_collection(settings: Settings, client: NexusClient, modlist: str, *, name: str | None,
                      summary: str = "", description: str = "", game: str | None = None,
@@ -324,6 +342,9 @@ def build_collection(settings: Settings, client: NexusClient, modlist: str, *, n
     entries = parsed.entries
     game = game or next((e.game for e in entries if e.is_nexus), DEFAULT_GAME)
     client.require_premium()  # downloads need it; fail before doing any work
+    if collection_id:  # a slug or URL becomes the numeric ID that the upload needs
+        collection_id, found_name = resolve_collection_id(client, game, collection_id)
+        name = name or found_name
     if not name and collection_id:  # a new revision keeps the collection's own name
         name = known_collection_name(settings, client, game, collection_id)
     if not name:

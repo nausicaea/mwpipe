@@ -86,8 +86,10 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--summary", default="", help="short summary, maximum 255 characters")
     build.add_argument("--description", default="")
     build.add_argument("--game", help="Nexus game domain (default: the domain in the URLs)")
-    build.add_argument("--collection-id", help="add a new revision to this collection (numeric ID) and do not create a new collection; "
-                            "the name comes from that collection, unless you give --name")
+    build.add_argument("--collection", "--collection-id", dest="collection_id", metavar="COLLECTION",
+                       help="add a new revision to this collection and do not create a new collection. Give the numeric "
+                            "ID, the slug (qheyjt), the slug and a revision (qheyjt@1) or the collection URL. "
+                            "The name comes from that collection, unless you give --name")
     build.add_argument("--no-upload", action="store_true", help="build the files and write them, but do not upload them")
     build.add_argument("--output-dir", type=Path, metavar="PATH",
                        help="output directory for collection.json, the bundle and load-order.txt (default: <state>/builds/<name>/out)")

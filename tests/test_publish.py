@@ -111,6 +111,12 @@ class FakeClient(NexusClient):
     def collection_name(self, game, collection_id):
         return None  # like a v3 API without a read endpoint
 
+    def collection_info(self, ref):
+        if ref.slug != "qheyjt":
+            raise PipelineError(f"Cannot find collection {ref.slug} on Nexus: no such collection")
+        return {"id": "77", "name": "Fetcher's Almanac", "slug": "qheyjt", "game": "morrowind",
+                "revision": ref.revision or 3}
+
     def upload_file(self, path, filename):
         self.sent.append(("upload", filename, path.is_file()))
         return "11111111-1111-1111-1111-111111111111"
@@ -178,6 +184,21 @@ class TestBuildCollection(unittest.TestCase):
         client, second = self.run_build(text, name=None, collection_id="42")
         self.assertEqual(client.sent[1][1], "42")
         self.assertIn("vanilla-cut", second["output_dir"])
+
+    def test_collection_by_slug_url_or_revision(self):
+        text = "https://www.nexusmods.com/morrowind/mods/1\n"
+        for ref in ("qheyjt", "qheyjt@1", "https://www.nexusmods.com/games/morrowind/collections/qheyjt"):
+            with self.subTest(ref=ref):
+                client, result = self.run_build(text, name=None, collection_id=ref)
+                self.assertEqual(client.sent[1][1], "77")  # a new revision of the numeric ID
+                self.assertEqual(result["collection_id"], "77")
+                self.assertEqual(client.sent[1][2]["collection_manifest"]["info"]["name"], "Fetcher's Almanac")
+        client, _ = self.run_build(text, name="Own Name", collection_id="qheyjt")
+        self.assertEqual(client.sent[1][2]["collection_manifest"]["info"]["name"], "Own Name")
+        with self.assertRaisesRegex(PipelineError, "Cannot find collection nosuch"):
+            self.run_build(text, name=None, collection_id="nosuch")
+        with self.assertRaisesRegex(PipelineError, "is for morrowind, but the mod list is for skyrim"):
+            self.run_build("https://www.nexusmods.com/skyrim/mods/1\n", name=None, collection_id="qheyjt")
 
     def test_collection_id_unknown_needs_name(self):
         with self.assertRaises(PipelineError):

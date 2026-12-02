@@ -74,7 +74,7 @@ The `build-collection` command changes a list of mod URLs into a draft collectio
 ./mwpipe.sh build-collection - --name "My Morrowind list" < modlist.txt
 ./mwpipe.sh build-collection "$OPENMW_DATA_DIR/modlist.txt" --no-upload \
     --output-dir "$OPENMW_DATA_DIR/collection-out"                 # build and examine only
-./mwpipe.sh build-collection modlist.txt --collection-id 12345    # new revision
+./mwpipe.sh build-collection modlist.txt --collection qheyjt      # new revision (slug, slug@rev, URL or ID)
 ```
 
 `modlist.txt` has one URL on each line. A `#` starts a comment. Put the file below
@@ -117,7 +117,11 @@ Limits:
 - mwpipe stores the folder selections as an `mwpipe` key in `collection.json`.
   `mwpipe run` uses these selections again. `mods.<key>.data` in `overrides.json` has priority.
   Vortex ignores the selections.
-- `--collection-id N` uses the name of the collection again. If the API does not report the name,
+- `--collection` (alias: `--collection-id`) takes the numeric ID, the slug (`qheyjt`), the slug and a
+  revision (`qheyjt@1`) or the collection URL. mwpipe finds the numeric ID and the name of the
+  collection from the slug. The upload always adds a new revision; the revision that you give only
+  selects which revision mwpipe looks up. You must own the collection.
+- With a numeric ID, mwpipe uses the name of the collection again. If the API does not report the name,
   use `--name` one time. mwpipe then remembers the name.
 
 mwpipe indexes the archives in the cache by mod ID and file ID. The index is `archives.json`.

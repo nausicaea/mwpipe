@@ -510,6 +510,17 @@ class TestNexusClient(unittest.TestCase):
         c._api = mock.Mock(side_effect=responses)
         return c
 
+    def test_collection_info(self):
+        c = self.client([{"data": {"collectionRevision": {"revisionNumber": 1, "collection": {
+            "id": 1234, "name": "Fetcher's Almanac", "slug": "qheyjt", "game": {"domainName": "morrowind"}}}}}])
+        info = c.collection_info(CollectionRef("morrowind", "qheyjt", 1))
+        self.assertEqual(info, {"id": "1234", "name": "Fetcher's Almanac", "slug": "qheyjt", "game": "morrowind",
+                                "revision": 1})
+        self.assertEqual(c._api.call_args[0][1]["variables"]["revision"], 1)
+        for answer in ({"data": {"collectionRevision": None}}, {"errors": [{"message": "Not found"}], "data": None}):
+            with self.subTest(answer=answer), self.assertRaisesRegex(PipelineError, "Cannot find collection qheyjt"):
+                self.client([answer]).collection_info(CollectionRef("morrowind", "qheyjt", None))
+
     def test_v3_download_link(self):
         c = self.client([{"data": {"links": [{"url": "https://cdn/a"}, {"url": "https://cdn/b"}]}}])
         self.assertEqual(c.file_url("morrowind", 1, 2), "https://cdn/a")

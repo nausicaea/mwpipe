@@ -162,6 +162,25 @@ class NexusClient:
             raise PipelineError("Nexus gave no download link for the collection archive.")
         return links[0]["URI"], rev["revisionNumber"], rev["collection"]["name"]
 
+    def collection_info(self, ref: CollectionRef) -> dict:
+        """Find a collection by its slug (and revision). Return {"id", "name", "slug", "game", "revision"}.
+
+        The ID is the numeric collection ID that the v3 API needs to add a revision.
+        """
+        query = ("query Info($slug: String!, $revision: Int, $adult: Boolean) {"
+                 " collectionRevision(slug: $slug, revision: $revision, viewAdultContent: $adult)"
+                 " { revisionNumber collection { id name slug game { domainName } } } }")
+        variables = {"slug": ref.slug, "revision": ref.revision, "adult": True}
+        result = self._api(GRAPHQL_URL, {"query": query, "variables": variables})
+        rev = (result.get("data") or {}).get("collectionRevision")
+        if result.get("errors") or not rev or not (rev.get("collection") or {}).get("id"):
+            detail = result["errors"][0].get("message") if result.get("errors") else "no such collection"
+            what = ref.slug + (f" revision {ref.revision}" if ref.revision else "")
+            raise PipelineError(f"Cannot find collection {what} on Nexus: {detail}")
+        coll = rev["collection"]
+        return {"id": str(coll["id"]), "name": coll.get("name"), "slug": coll.get("slug") or ref.slug,
+                "game": (coll.get("game") or {}).get("domainName") or ref.game, "revision": rev.get("revisionNumber")}
+
     def collection_name(self, game: str, collection_id: str) -> str | None:
         """Return the name of one of your collections (by numeric ID), or None if the API does not give it.
 
