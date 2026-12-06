@@ -6,6 +6,7 @@
   sort      plox sorts the plugins. The result is the load order of the collection
   bundle    collection.json (with the load order) in an archive
   upload    upload session, finalise, then create the collection (or a new revision of a collection)
+  install   (--install, in place of upload) the steps of `mwpipe run` on collection.json, into the real setup
 
 The code creates the collection as a draft revision. The order of the mods in the list is the
 data directory order. Later entries override earlier entries (OpenMW data= semantics).
@@ -332,10 +333,26 @@ def resolve_collection_id(client: NexusClient, game: str, ref: str) -> tuple[str
 
 
 # -- orchestration -----------------------------------------------------------------------------
+def install_build(settings: Settings, client: NexusClient, manifest: Path, current: dict,
+                  steps: list[str], pipeline_options: dict) -> None:
+    """Install a built collection.json into the real setup of the user, as `mwpipe run` installs a fetched collection.
+
+    The file becomes the current collection. Thus a later `mwpipe run` without a collection uses it again.
+    """
+    target = settings.state_dir / "collections" / f"modlist-{current['slug']}"
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(manifest, target / "collection.json")
+    pipe = Pipeline(settings, client_factory=lambda: client, **pipeline_options)
+    save_json(pipe.current_file, {**current, "dir": str(target.relative_to(settings.state_dir))})
+    pipe.run(steps, None)
+
+
 def build_collection(settings: Settings, client: NexusClient, modlist: str, *, name: str | None,
                      summary: str = "", description: str = "", game: str | None = None,
                      collection_id: str | None = None, upload: bool = True,
-                     output_dir: Path | None = None, allow_missing: bool = False) -> dict:
+                     output_dir: Path | None = None, allow_missing: bool = False,
+                     install_steps: list[str] | None = None, pipeline_options: dict | None = None) -> dict:
+    """Build a collection from a mod list. Then upload it, or (with install_steps) install it into the real setup."""
     if len(summary) > SUMMARY_LIMIT:
         raise PipelineError(f"The summary can have a maximum of {SUMMARY_LIMIT} characters.")
     parsed = parse_mod_list(modlist)
@@ -409,6 +426,12 @@ def build_collection(settings: Settings, client: NexusClient, modlist: str, *, n
     (out_dir / "load-order.txt").write_text("\n".join(load_order) + "\n", encoding="utf-8")
     bundle = make_bundle(out_dir)
     result = {"mods": len(mods), "plugins": plugin_count, "disabled": parsed.disabled, "bundle": str(bundle), "output_dir": str(out_dir)}
+    if install_steps is not None:
+        log.info("== install into %s (no upload) ==", settings.openmw_cfg)
+        install_build(settings, client, out_dir / "collection.json",
+                      {"slug": slug, "game": game, "revision": 0, "name": name, "modlist": True},
+                      install_steps, pipeline_options or {})
+        return result | {"installed": str(settings.mods_dir / slug)}
     if not upload:
         log.info("--no-upload: mwpipe did not send anything. The files are in %s", out_dir)
         return result

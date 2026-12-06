@@ -25,6 +25,33 @@ def _steps(text: str) -> list[str]:
     return steps
 
 
+def _add_install_options(parser: argparse._ActionsContainer) -> None:
+    """The options of the install pipeline. `run` and `build-collection --install` use them."""
+    parser.add_argument("--clean", action="store_true", help="also run tes3cmd clean on the plugins of the collection")
+    parser.add_argument("--check-textures", action="store_true",
+                        help="also report textures that meshes use and nothing provides (the textures step)")
+    parser.add_argument("--lowercase-dds", action="store_true", help="change *.DDS texture names to lower case")
+    parser.add_argument("--sort", choices=["auto", "collection", "plox"], default="auto",
+                        help="auto: keep the load order of the collection, and use plox only if the collection "
+                             "has no load order or the overrides add plugins; collection: never sort; "
+                             "plox: always sort (only this mode applies plox_rules)")
+    parser.add_argument("--enlightened-flames", action="store_true",
+                        help="do the Lumenaire candle conversion (this needs the Enlightened Flames textures)")
+    parser.add_argument("--delta-skip", default="Cell,Dialogue,DialogueInfo",
+                        help="record types that delta_plugin does not merge (default: %(default)s)")
+
+
+def _install_steps(args: argparse.Namespace) -> list[str]:
+    """The default steps, with the optional steps that the flags select."""
+    return DEFAULT_STEPS + (["clean"] if args.clean else []) + (["textures"] if args.check_textures else [])
+
+
+def _pipeline_options(args: argparse.Namespace) -> dict:
+    """The Pipeline arguments that _add_install_options() sets."""
+    return {"lowercase_dds": args.lowercase_dds, "sort_mode": args.sort, "enlightened_flames": args.enlightened_flames,
+            "delta_skip": [s for s in args.delta_skip.split(",") if s]}
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the argument parser. It has the sub-commands run, postprocess, dedupe-downloads and build-collection."""
     p = argparse.ArgumentParser(
@@ -56,20 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
                           "(default: $MWPIPE_COLLECTION, or the last fetched collection)")
     run.add_argument("--steps", type=_steps, default=None, help=f"comma-separated list of these steps: {','.join(ALL_STEPS)}")
     run.add_argument("--skip", type=_steps, default=[], help="steps to omit")
-    run.add_argument("--clean", action="store_true", help="also run tes3cmd clean on the plugins of the collection")
-    run.add_argument("--check-textures", action="store_true",
-                     help="also report textures that meshes use and nothing provides (the textures step)")
     run.add_argument("--include-optional", action="store_true", help="install the mods that are marked optional")
     run.add_argument("--allow-missing", action="store_true", help="continue if some archives are missing")
-    run.add_argument("--lowercase-dds", action="store_true", help="change *.DDS texture names to lower case")
-    run.add_argument("--sort", choices=["auto", "collection", "plox"], default="auto",
-                     help="auto: keep the load order of the collection, and use plox only if the collection "
-                          "has no load order or the overrides add plugins; collection: never sort; "
-                          "plox: always sort (only this mode applies plox_rules)")
-    run.add_argument("--enlightened-flames", action="store_true",
-                     help="do the Lumenaire candle conversion (this needs the Enlightened Flames textures)")
-    run.add_argument("--delta-skip", default="Cell,Dialogue,DialogueInfo",
-                     help="record types that delta_plugin does not merge (default: %(default)s)")
+    _add_install_options(run)
 
     post = sub.add_parser("postprocess", help=f"run only these steps on the existing openmw.cfg: {', '.join(POSTPROCESS_STEPS)}")
     post.add_argument("--sort", choices=["auto", "collection", "plox"], default="auto")
@@ -94,6 +110,11 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--output-dir", type=Path, metavar="PATH",
                        help="output directory for collection.json, the bundle and load-order.txt (default: <state>/builds/<name>/out)")
     build.add_argument("--allow-missing", action="store_true", help="omit the mods that mwpipe cannot resolve")
+    build.add_argument("--install", action="store_true",
+                       help="do not upload. Install the built collection into your setup (ModData and openmw.cfg) "
+                            "with the steps of 'run', to test the mod list. The install options below apply only "
+                            "with --install")
+    _add_install_options(build.add_argument_group("install options (with --install)"))
     return p
 
 
@@ -136,22 +157,20 @@ def main(argv: list[str] | None = None) -> int:
             result = build_collection(
                 settings, client(), text, name=name, summary=args.summary, description=args.description,
                 game=args.game, collection_id=args.collection_id, upload=not args.no_upload,
-                output_dir=args.output_dir, allow_missing=args.allow_missing)
+                output_dir=args.output_dir, allow_missing=args.allow_missing,
+                install_steps=[st for st in _install_steps(args) if st != "fetch"] if args.install else None,
+                pipeline_options=_pipeline_options(args))
             log.info("%s", json.dumps(result, indent=2))
             return 0
 
-        steps = args.steps or (
-            DEFAULT_STEPS + (["clean"] if args.clean else []) + (["textures"] if args.check_textures else []))
+        steps = args.steps or _install_steps(args)
         steps = [s for s in steps if s not in args.skip]
         ref = parse_collection_ref(args.collection) if args.collection else None
         if ref is None and "fetch" in steps:
             steps.remove("fetch")  # reuse the collection fetched last time
         pipeline = Pipeline(
             settings, client_factory=client, include_optional=args.include_optional,
-            allow_missing=args.allow_missing, lowercase_dds=args.lowercase_dds, sort_mode=args.sort,
-            delta_skip=[s for s in args.delta_skip.split(",") if s],
-            enlightened_flames=args.enlightened_flames,
-        )
+            allow_missing=args.allow_missing, **_pipeline_options(args))
         pipeline.run(steps, ref)
         log.info("done")
         return 0

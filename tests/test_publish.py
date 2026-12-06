@@ -399,6 +399,22 @@ class TestBuildCollection(unittest.TestCase):
         self.assertEqual(coll.plugin_order(), ["Morrowind.esm", "a.esp"])
         self.assertIn("a (louder).esp", coll.disabled_plugins())
 
+    def test_install_puts_the_list_into_the_real_setup(self):
+        text = "https://www.nexusmods.com/morrowind/mods/1\nhttps://www.nexusmods.com/morrowind/mods/2\n"
+        client, result = self.run_build(text, name="Test List",
+                                        install_steps=["download", "install", "configure", "sort"])
+        self.assertEqual(client.sent, [], "--install must not upload")
+        self.assertEqual(result["installed"], str(self.s.mods_dir / "test-list"))
+        current = json.loads((self.s.state_dir / "current.json").read_text())
+        self.assertEqual((current["name"], current["dir"]), ("Test List", "collections/modlist-test-list"))
+        self.assertEqual((self.s.state_dir / "collections/modlist-test-list/collection.json").read_text(),
+                         (Path(result["output_dir"]) / "collection.json").read_text())
+        installed = sorted(p.name for p in (self.s.mods_dir / "test-list").rglob("*.esp"))
+        self.assertEqual(installed, ["1-10.esp", "2-20.esp"])
+        cfg = self.s.openmw_cfg.read_text()
+        content = [ln.split("=", 1)[1] for ln in cfg.splitlines() if ln.startswith("content=")]
+        self.assertEqual(content, ["Morrowind.esm", "2-20.esp", "1-10.esp"])  # the plox order of the build is kept
+
     def test_no_upload_and_new_revision(self):
         text = "https://www.nexusmods.com/morrowind/mods/1\n"
         client, result = self.run_build(text, name="Another List", upload=False)
