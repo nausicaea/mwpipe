@@ -66,6 +66,7 @@ https://www.nexusmods.com/morrowind/mods/51427?tab=files&file_id=1000033947
 https://www.nexusmods.com/morrowind/mods/56832?tab=description
 https://www.nexusmods.com/morrowind/mods/50647?tab=files&file_id=1000069047
 https://www.nexusmods.com/morrowind/mods/54773
+https://www.nexusmods.com/morrowind/mods/50203?tab=files&file_id=1000049300
 - Siege at Firemoth.esp
 - TR_Firemoth_remover.esp
 - k_weather (louder sounds).esp
