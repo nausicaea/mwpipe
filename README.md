@@ -309,6 +309,11 @@ Use `config/overrides.json` for settings that a collection cannot express. The k
 }
 ```
 
+mwpipe finds groundcover plugins (for example Remiros' Groundcover) in the installed mods and puts
+them on `groundcover=` lines, not on `content=` lines. A groundcover plugin has only STAT and CELL
+records, and each static uses a model in `meshes/grass/`. This is the rule that OpenMW uses. Use
+`groundcover` for other plugins, for example plugins that you installed manually. To remove a found plugin, use `disable`.
+
 ## Tool configuration
 
 | Setting | Effect |
