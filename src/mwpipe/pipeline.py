@@ -323,11 +323,13 @@ class Pipeline:
                          if p.suffix.lower() == ".bsa"]
 
         available = _plugins_by_name(cfg.data[:-1])
-        groundcover = {g.lower() for g in ov.get("groundcover", [])}
         collection = self.collection() if self.current_file.exists() else None
-        disabled = {d.lower() for d in ov.get("disable", [])} | groundcover
+        disabled = {d.lower() for d in ov.get("disable", [])}
         if collection:
             disabled |= collection.disabled_plugins()
+        groundcover = [g.lower() for g in ov.get("groundcover", [])]
+        groundcover += _detect_groundcover(available, mod_roots, set(groundcover) | disabled)
+        disabled |= set(groundcover)
         order = collection.plugin_order() if collection else None
         if order is None:  # no author load order: masters first, then data order (plox refines it)
             is_master = lambda p: p.suffix.lower() in (".esm", ".omwgame")  # noqa: E731
@@ -350,7 +352,7 @@ class Pipeline:
             if key not in listed and key not in disabled and path.suffix.lower() in (".omwscripts", ".omwaddon"):
                 content.append(path.name)
         cfg.content = _drop_missing_masters(dedupe(content), available)
-        cfg.groundcover = [available[g].name for g in groundcover if g in available]
+        cfg.groundcover = dedupe([available[g].name for g in groundcover if g in available])
 
         # The global openmw.cfg of OpenMW has some fallback= values (lighting, inventory, water), but not the
         # values of Morrowind.ini (fonts, weather, ...). Thus add each Morrowind.ini value that is missing, and
@@ -507,6 +509,62 @@ def plugin_masters(path: Path) -> list[str]:
             masters.append(data[pos + 8:pos + 8 + size].split(b"\0")[0].decode("cp1252", "replace"))
         pos += 8 + size
     return masters
+
+
+GROUNDCOVER_RECORDS = {b"STAT", b"CELL"}
+
+
+def is_groundcover_plugin(path: Path) -> bool:
+    """Return True if the plugin is an OpenMW groundcover plugin, which belongs on a groundcover= line.
+
+    OpenMW uses a static as groundcover only if its model is in meshes/grass/. A groundcover plugin has
+    only STAT and CELL records, at least one STAT record, and each of its statics uses a model in grass/.
+    The scan stops at the first record of a different type. Thus the scan of a large normal plugin is fast.
+    References to IDs that the plugin does not define are permitted: OpenMW ignores them in groundcover.
+    """
+    if path.suffix.lower() not in (".esp", ".esm", ".omwaddon"):
+        return False
+    statics = 0
+    try:
+        with path.open("rb") as f:
+            head = f.read(16)
+            if len(head) < 16 or head[:4] != b"TES3":
+                return False
+            f.seek(struct.unpack("<I", head[4:8])[0], 1)
+            while len(head := f.read(16)) == 16:
+                tag, size = head[:4], struct.unpack("<I", head[4:8])[0]
+                if tag not in GROUNDCOVER_RECORDS:
+                    return False
+                if tag == b"CELL":
+                    f.seek(size, 1)
+                    continue
+                body = f.read(size)
+                model = _subrecord(body, b"MODL") if len(body) == size else None
+                if model is None or not model.replace("\\", "/").lower().lstrip("/").startswith("grass/"):
+                    return False
+                statics += 1
+            return statics > 0 and not head
+    except OSError:
+        return False
+
+
+def _subrecord(data: bytes, want: bytes) -> str | None:
+    pos = 0
+    while pos + 8 <= len(data):
+        tag, size = data[pos:pos + 4], struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        if tag == want:
+            return data[pos + 8:pos + 8 + size].split(b"\0")[0].decode("cp1252", "replace")
+        pos += 8 + size
+    return None
+
+
+def _detect_groundcover(available: dict[str, Path], mod_roots: list[Path], skip: set[str]) -> list[str]:
+    """Return the groundcover plugins of the installed mods (lower-case names), in data order."""
+    found = [key for key, path in available.items()
+             if key not in skip and any(is_inside(root, path) for root in mod_roots) and is_groundcover_plugin(path)]
+    if found:
+        log.info("groundcover plugins (groundcover=, not content=): %s", ", ".join(available[k].name for k in found))
+    return found
 
 
 def _needs_lua_records(path: Path, available: dict[str, Path], _seen: frozenset = frozenset()) -> bool:

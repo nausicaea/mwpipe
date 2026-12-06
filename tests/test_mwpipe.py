@@ -18,7 +18,8 @@ from mwpipe.install import find_data_roots, install_from_hashes, lowercase_textu
 from mwpipe.util import PipelineError, save_json  # noqa: E402
 from mwpipe.nexus import ApiError, CollectionRef, NexusClient, encode_url, parse_collection_ref  # noqa: E402
 from mwpipe.openmw_cfg import OpenMWConfig, import_ini_fallbacks, quote, unquote  # noqa: E402
-from mwpipe.pipeline import Pipeline, _drop_missing_masters, _needs_lua_records, collection_dir_name, plugin_masters  # noqa: E402
+from mwpipe.pipeline import (Pipeline, _drop_missing_masters, _needs_lua_records, collection_dir_name,  # noqa: E402
+                             is_groundcover_plugin, plugin_masters)
 from mwpipe.settings import Settings, default_dirs  # noqa: E402
 from mwpipe.textures import bsa_names, scan_missing_textures, texture_refs  # noqa: E402
 
@@ -314,6 +315,33 @@ def tes3(*masters: str) -> bytes:
     return b"TES3" + struct.pack("<III", len(subs), 0, 0) + subs
 
 
+
+def record(tag: bytes, *subs: tuple[bytes, bytes]) -> bytes:
+    import struct
+    body = b"".join(t + struct.pack("<I", len(d)) + d for t, d in subs)
+    return tag + struct.pack("<III", len(body), 0, 0) + body
+
+
+def stat(ref_id: str, model: str) -> bytes:
+    return record(b"STAT", (b"NAME", ref_id.encode() + b"\0"), (b"MODL", model.encode() + b"\0"))
+
+
+class TestGroundcoverDetection(TempDir):
+    def test_only_grass_statics_and_cells_make_a_groundcover_plugin(self):
+        cell = record(b"CELL", (b"NAME", b"\0"), (b"DATA", bytes(12)))
+        cases = {
+            "Grass.esp": (tes3() + stat("rem_g1", "grass\\Rem\\g1.nif") + cell + stat("rem_g2", "Grass/g2.nif"), True),
+            "Rock.esp": (tes3() + stat("rem_g1", "grass\\g1.nif") + stat("rock", "x\\rock.nif") + cell, False),
+            "Quest.esp": (tes3("Morrowind.esm") + record(b"GMST", (b"NAME", b"x\0")) + stat("g", "grass\\g.nif"), False),
+            "Cells.esp": (tes3() + cell, False),
+            "Cut.esp": (tes3() + stat("g", "grass\\g.nif")[:-3], False),
+            "Lua.omwscripts": (b"GLOBAL: x.lua", False),
+        }
+        for name, (data, expected) in cases.items():
+            with self.subTest(name):
+                self.assertIs(is_groundcover_plugin(touch(self.tmp / name, data)), expected)
+
+
 class TestMasters(TempDir):
     def test_masters_read_and_missing_ones_dropped_transitively(self):
         plugins = {n: touch(self.tmp / n, data) for n, data in {
@@ -404,6 +432,25 @@ class TestPloxRules(TempDir):
         pipe = Pipeline(s)
         pipe.configure()
         self.assertEqual(OpenMWConfig.load(s.openmw_cfg).content, order)
+
+    def test_groundcover_plugins_are_detected_and_moved_to_groundcover(self):
+        s = self.settings()
+        touch(s.morrowind_data / "Morrowind.esm", tes3())
+        grass = tes3() + stat("g", "grass\\g.nif")
+        mod = s.mods_dir / "c" / "001 Grass"
+        touch(mod / "Rem_AC.esp", grass)
+        touch(mod / "Rem_Off.esp", grass)
+        touch(mod / "Quest.esp", tes3("Morrowind.esm"))
+        touch(s.morrowind_data / "Manual.esp", grass)  # not from a mod: unchanged
+        touch(s.config_dir / "overrides.json", json.dumps({"disable": ["Rem_Off.esp"]}).encode())
+        s.ensure_dirs()
+        save_json(s.state_dir / "manifest.json", {"_order": [str(mod)]})
+        Pipeline(s).configure()
+        cfg = OpenMWConfig.load(s.openmw_cfg)
+        self.assertEqual(cfg.groundcover, ["Rem_AC.esp"])
+        self.assertNotIn("Rem_AC.esp", cfg.content)
+        self.assertNotIn("Rem_Off.esp", cfg.content)
+        self.assertIn("Manual.esp", cfg.content)
 
 
 def nif(*textures: str) -> bytes:
