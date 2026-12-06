@@ -209,6 +209,18 @@ class TestCli(unittest.TestCase):
         args = cli.build_parser().parse_args(["run"])
         self.assertEqual((args.sort, args.skip, args.dry_run), ("auto", [], False))
 
+    def test_build_collection_install_passes_the_run_steps(self):
+        with mock.patch.object(cli, "build_collection", return_value={}) as build, \
+                mock.patch.object(cli.Settings, "from_args"), \
+                mock.patch.object(cli, "NexusClient"), mock.patch.object(cli, "read_api_key", return_value="k"), \
+                mock.patch.object(cli.Path, "read_text", return_value="url\n"):
+            self.assertEqual(cli.main(["build-collection", "list.txt", "--install", "--clean", "--sort", "plox"]), 0)
+            self.assertEqual(cli.main(["build-collection", "list.txt"]), 0)
+        first, second = (c.kwargs for c in build.call_args_list)
+        self.assertEqual(first["install_steps"], [s for s in cli.DEFAULT_STEPS if s != "fetch"] + ["clean"])
+        self.assertEqual(first["pipeline_options"]["sort_mode"], "plox")
+        self.assertIsNone(second["install_steps"])
+
     def test_pipeline_error_gives_exit_code_1(self):
         with mock.patch.object(cli.Settings, "from_args", side_effect=PipelineError("broken")):
             with self.assertLogs("mwpipe", "ERROR") as logs:

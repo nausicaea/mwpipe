@@ -105,6 +105,22 @@ The collection keeps the order of your list for the data directories. The load o
 collection is the plox result. mwpipe uploads the bundle as a **draft** revision. The bundle is
 `collection.json` and `loadOrder` in a `.7z` file. Publish the draft revision on the website.
 
+#### Test a mod list without Nexus Collections
+
+With `--install`, mwpipe does not upload. It installs the built `collection.json` into your setup
+with the steps of `run`: download, install, configure, sort, delta, groundcover and lightfix.
+
+```sh
+./mwpipe.sh build-collection modlist.txt --name "My Morrowind list" --install
+./mwpipe.sh build-collection modlist.txt --name "My Morrowind list" --install --clean --check-textures
+```
+
+- The mods go into `ModData/<name-slug>/`. mwpipe writes `openmw.cfg` (with a backup).
+- The load order is the plox result of the build. `--sort` and the other `run` options apply.
+- `config/overrides.json` applies, as with `run`.
+- The built collection becomes the current collection. Thus `./mwpipe.sh run` without a collection
+  installs it again. To go back to a Nexus collection, give its URL to `run`.
+
 mwpipe writes the inspection files to `--output-dir`. These files are `collection.json`,
 `collection-data.json`, the bundle and `load-order.txt`. The default directory is in the state
 volume. The host cannot browse this volume. Use a directory below `$OPENMW_DATA_DIR` instead.
