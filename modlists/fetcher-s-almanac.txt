@@ -68,6 +68,8 @@ https://www.nexusmods.com/morrowind/mods/50647?tab=files&file_id=1000069047
 https://www.nexusmods.com/morrowind/mods/54773
 https://www.nexusmods.com/morrowind/mods/50203?tab=files&file_id=1000049300
 https://www.nexusmods.com/morrowind/mods/54782?tab=files&file_id=1000074111
+https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048149
+https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148
 - Siege at Firemoth.esp
 - TR_Firemoth_remover.esp
 - k_weather (louder sounds).esp
@@ -119,4 +121,12 @@ https://www.nexusmods.com/morrowind/mods/54782?tab=files&file_id=1000074111
 + https://www.nexusmods.com/morrowind/mods/58469?tab=files&file_id=1000073965 | 01 Icons for OpenMW SSQN
 + https://www.nexusmods.com/morrowind/mods/50647?tab=files&file_id=1000069047 | Core Files > Core Files > CORE
 + https://www.nexusmods.com/morrowind/mods/50647?tab=files&file_id=1000069047 | Documentation > Readme > Data
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048149 | Glow in the Dahrk Integration > Integration > GitD Integration
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048149 | Customization Options > Optional Content Integration > TOTSP TD Content Integration - Spiders
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048149 | Customization Options > TOTSP Patches > Patch for Purists 4.0.2
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048149 | Customization Options > Additional Options > Missing Snow Armor Pieces
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048149 | Customization Options > Additional Options > Hide-Like Animal Pelts
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148 | 010 Solstheim - HD Worldspace Graphical Replacer
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148 | 011 Skyrim-Like Trees
++ https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148 | 013 Grey Solstheim Rocks
 ! Distant_Seafloor_2.00.esm < Bloodmoon.esm
