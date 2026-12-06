@@ -113,7 +113,7 @@ https://www.nexusmods.com/morrowind/mods/57702?tab=files&file_id=1000068865
 + https://www.nexusmods.com/morrowind/mods/42145?tab=files&file_id=1000074409 | 01 Faction Integration
 + https://www.nexusmods.com/morrowind/mods/46599?tab=files&file_id=1000014601 | 00 Core + Vanilla Meshes
 + https://www.nexusmods.com/morrowind/mods/50796 | 00 Core
-+ https://www.nexusmods.com/morrowind/mods/50796 | 01 Patch for vanilla Solstheim location
++ https://www.nexusmods.com/morrowind/mods/50796 | 01 Patch for TOTSP 2.3.0 Solstheim location
 + https://www.nexusmods.com/morrowind/mods/49662?tab=files&file_id=1000025298 | 01 1X Flat
 + https://www.nexusmods.com/morrowind/mods/55498?tab=files&file_id=1000061388 | Options > Extras > Unused Bethesda Loading Screens
 + https://www.nexusmods.com/morrowind/mods/55498?tab=files&file_id=1000061388 | Options > Extras > New Vanilla Creatures Loading Screens
