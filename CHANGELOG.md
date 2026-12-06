@@ -1,3 +1,17 @@
+## v1.5.0 (2026-12-06)
+
+### Feat
+
+- **modlist**: add Mutiny - Alternate Start to Fetcher's Almanac
+- **modlist**: add groundcover plugins to Fetcher's Almanac
+- **modlist**: add Solstheim - Tomb of the Snow Prince to Fetcher's Almanac
+- **configure**: detect groundcover plugins and put them on groundcover= lines (#37)
+- **modlist**: add Dynamic Actors to Fetcher's Almanac
+- **modlist**: add Waters of Morrowind to Fetcher's Almanac
+- **modlist**: add AATL_Data to Fetcher's Almanac
+- **build-collection**: add --install to test a mod list in the real setup without an upload (#35)
+- **build-collection**: find the collection to update by slug or URL (#34)
+
 ## v1.4.0 (2026-12-01)
 
 ### Feat
