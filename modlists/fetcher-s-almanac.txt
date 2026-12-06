@@ -64,6 +64,7 @@ https://gitlab.com/gbtb/mwse2omw/-/package_files/341725189/download
 https://gitlab.com/gbtb/smooth-talker-openmw/-/package_files/329263013/download
 https://www.nexusmods.com/morrowind/mods/51427?tab=files&file_id=1000033947
 https://www.nexusmods.com/morrowind/mods/56832?tab=description
+https://www.nexusmods.com/morrowind/mods/50647?tab=files&file_id=1000069047
 https://www.nexusmods.com/morrowind/mods/54773
 - Siege at Firemoth.esp
 - TR_Firemoth_remover.esp
@@ -114,4 +115,6 @@ https://www.nexusmods.com/morrowind/mods/54773
 + https://www.nexusmods.com/morrowind/mods/49042?tab=files&file_id=1000073644 | Install Options > Mod Compatibility Patches > Glow in the Dahrk
 + https://www.nexusmods.com/morrowind/mods/58469?tab=files&file_id=1000073965 | 00 Core
 + https://www.nexusmods.com/morrowind/mods/58469?tab=files&file_id=1000073965 | 01 Icons for OpenMW SSQN
++ https://www.nexusmods.com/morrowind/mods/50647?tab=files&file_id=1000069047 | Core Files > Core Files > CORE
++ https://www.nexusmods.com/morrowind/mods/50647?tab=files&file_id=1000069047 | Documentation > Readme > Data
 ! Distant_Seafloor_2.00.esm < Bloodmoon.esm
