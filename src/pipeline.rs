@@ -1370,7 +1370,7 @@ pub(crate) mod tests {
         let dir = tmp();
         let pipe = pipeline(dir.path(), Options::default());
         let err = pipe.configure().unwrap_err();
-        assert!(err.message.contains("Morrowind.esm is not in"), "{err}");
+        assert!(err.to_string().contains("Morrowind.esm is not in"), "{err}");
         assert!(!pipe.s.openmw_cfg.exists());
         touch(&pipe.s.morrowind_data.join("MORROWIND.ESM"), b"x"); // the check ignores the case of the name
         pipe.check_morrowind_data().unwrap();
@@ -1382,10 +1382,10 @@ pub(crate) mod tests {
         let mut pipe = pipeline(dir.path(), Options::default());
         // configure needs Morrowind.esm: stop before the long steps start (download would fail: no collection)
         let err = pipe.run(&[Step::Download, Step::Configure], None).unwrap_err();
-        assert!(err.message.contains("Morrowind.esm is not in"), "{err}");
+        assert!(err.to_string().contains("Morrowind.esm is not in"), "{err}");
         // without configure, it is only a warning
         let (result, logs) = crate::util::capture_logs(|| pipe.run(&[Step::Download], None));
-        assert!(result.unwrap_err().message.contains("No collection is fetched yet"));
+        assert!(result.unwrap_err().to_string().contains("No collection is fetched yet"));
         assert!(logs[0].1.contains("Morrowind.esm is not in"));
 
         touch(&pipe.s.morrowind_data.join("Morrowind.esm"), b"x");
@@ -1664,7 +1664,7 @@ pub(crate) mod tests {
             &json!({"slug": "c", "game": "morrowind", "revision": 1, "name": "C", "dir": "collections/c-1"}),
         );
         let err = Pipeline::new(s.clone(), Options::default()).unwrap().download().unwrap_err();
-        assert!(err.message.contains("path separator"), "{err}");
+        assert!(err.to_string().contains("path separator"), "{err}");
         assert_eq!(fs::read_dir(&s.downloads_dir).unwrap().count(), 0);
     }
 

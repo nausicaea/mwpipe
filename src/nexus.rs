@@ -708,7 +708,7 @@ impl Nexus for NexusClient {
             },
             Err(err) => err,
         };
-        let status = err.status.unwrap_or(0);
+        let status = err.status().unwrap_or(0);
         if !matches!(status, 404 | 410) && status < 500 {
             return Err(err); // authentication and permission problems: the v1 endpoint fails in the same way
         }
@@ -817,7 +817,7 @@ pub fn download(http: &dyn Http, url: &str, dest: &Path, md5: Option<&str>) -> R
             body: Body::Empty,
             timeout: Duration::from_secs(120),
         };
-        let mut response = http.send(request).map_err(|e| e.message)?;
+        let mut response = http.send(request).map_err(|e| e.to_string())?;
         if response.status >= 400 {
             return Err(format!("HTTP Error {}", response.status));
         }
@@ -947,7 +947,7 @@ pub(crate) mod tests {
             let err = c
                 .collection_info(&CollectionRef { game: "morrowind".into(), slug: "qheyjt".into(), revision: None })
                 .unwrap_err();
-            assert!(err.message.contains("Cannot find collection qheyjt"), "{err}");
+            assert!(err.to_string().contains("Cannot find collection qheyjt"), "{err}");
         }
     }
 
@@ -970,7 +970,7 @@ pub(crate) mod tests {
     #[test]
     fn permission_errors_are_not_retried_on_v1() {
         let (c, http) = client(vec![Ok((403, json!("forbidden")))]);
-        assert_eq!(c.file_url("morrowind", 1, 2).unwrap_err().status, Some(403));
+        assert_eq!(c.file_url("morrowind", 1, 2).unwrap_err().status(), Some(403));
         assert_eq!(http.sent.borrow().len(), 1);
     }
 
@@ -998,14 +998,14 @@ pub(crate) mod tests {
         for code in [401, 403] {
             let (c, _) = client(vec![Ok((code, json!("detail")))]);
             assert_eq!(
-                c.api(&format!("{API_ROOT}/v1/users/validate.json"), None, None).unwrap_err().status,
+                c.api(&format!("{API_ROOT}/v1/users/validate.json"), None, None).unwrap_err().status(),
                 Some(code)
             );
         }
         let (c, _) = client(vec![Ok((500, json!("server broke")))]);
         let err = c.api(&format!("{API_ROOT}/v1/x"), None, None).unwrap_err();
-        assert_eq!(err.status, Some(500));
-        assert!(err.message.contains("server broke"));
+        assert_eq!(err.status(), Some(500));
+        assert!(err.to_string().contains("server broke"));
     }
 
     #[test]
@@ -1013,7 +1013,7 @@ pub(crate) mod tests {
         let (mut c, http) = client(vec![Ok((429, json!(""))), Ok((429, json!(""))), Ok((429, json!("")))]);
         thread_local!(static SLEEPS: RefCell<usize> = const { RefCell::new(0) });
         c.sleep = |_| SLEEPS.with(|s| *s.borrow_mut() += 1);
-        assert_eq!(c.api(&format!("{API_ROOT}/v1/x"), None, None).unwrap_err().status, Some(429));
+        assert_eq!(c.api(&format!("{API_ROOT}/v1/x"), None, None).unwrap_err().status(), Some(429));
         assert_eq!(SLEEPS.with(|s| *s.borrow()), 2);
         assert_eq!(http.sent.borrow().len(), 3);
     }
@@ -1078,13 +1078,13 @@ pub(crate) mod tests {
         let dir = crate::testutil::tmp();
         let http = FakeHttp::new(vec![Err(Error::new("boom"))]);
         let err = download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), None).unwrap_err();
-        assert!(err.message.contains("Download of x.7z failed: boom"));
+        assert!(err.to_string().contains("Download of x.7z failed: boom"));
         assert!(download(&http, "http://cdn.example/x.7z", &dir.path().join("x.7z"), None).is_err());
         let http = FakeHttp::new(vec![Ok((200, json!("data")))]);
         let (result, _) = crate::util::capture_logs(|| {
             download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), Some("00"))
         });
-        assert!(result.unwrap_err().message.contains("MD5 mismatch"));
+        assert!(result.unwrap_err().to_string().contains("MD5 mismatch"));
         assert!(!dir.path().join("x.7z.part").exists());
     }
 }

@@ -420,7 +420,7 @@ mod tests {
     fn override_with_missing_folder_is_an_error() {
         let dir = tmp();
         let err = install(dir.path(), &[("00 Core/A.esp", "a")], Some(with_data(&["Nope"])), None).unwrap_err();
-        assert!(err.message.contains("\"Nope\""), "{err}");
+        assert!(err.to_string().contains("\"Nope\""), "{err}");
         assert!(!dir.path().join("scratch/extract").exists());
     }
 

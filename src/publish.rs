@@ -1059,9 +1059,9 @@ mod tests {
         }
         let (client, _) = by("qheyjt", Some("Own Name"), MOD1);
         assert_eq!(sent_name(&client), "Own Name");
-        assert!(by("nosuch", None, MOD1).1.unwrap_err().message.contains("Cannot find collection nosuch"));
+        assert!(by("nosuch", None, MOD1).1.unwrap_err().to_string().contains("Cannot find collection nosuch"));
         let err = by("qheyjt", None, "https://www.nexusmods.com/skyrim/mods/1\n").1.unwrap_err();
-        assert!(err.message.contains("is for morrowind, but the mod list is for skyrim"), "{err}");
+        assert!(err.to_string().contains("is for morrowind, but the mod list is for skyrim"), "{err}");
     }
 
     #[test]
@@ -1213,7 +1213,7 @@ mod tests {
         // a file id that the list does not have
         let bad = format!("{text}+ https://www.nexusmods.com/morrowind/mods/1?file_id=12 | x\n");
         let err = build_with(&e, &client_with(variants()), quiet(), &bad, &no_upload("Two Files")).unwrap_err();
-        assert!(err.message.contains("file 12"), "{err}");
+        assert!(err.to_string().contains("file 12"), "{err}");
     }
 
     #[test]
@@ -1323,7 +1323,7 @@ mod tests {
         let e = env();
         let text = "https://www.nexusmods.com/morrowind/mods/1\nhttps://www.nexusmods.com/morrowind/mods/4\n";
         let err = run_build(&e, text, &opts(Some("Broken List"))).1.unwrap_err();
-        assert!(err.message.contains("mods/4"), "{err}");
+        assert!(err.to_string().contains("mods/4"), "{err}");
         let result = run_build(&e, text, &BuildOptions { allow_missing: true, ..opts(Some("Broken List")) }).1.unwrap();
         assert_eq!(result["mods"], 1);
     }

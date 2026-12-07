@@ -1,6 +1,5 @@
 //! Small helpers for all modules: errors, logging, hashing, case-insensitive paths, JSON state, URLs.
 
-use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -12,36 +11,41 @@ use serde_json::Value;
 
 // -- errors -----------------------------------------------------------------------------------------
 
-/// An error that the user can correct. `main` shows it without a backtrace.
-///
-/// `status` is set for an HTTP error from the Nexus API. The caller uses it to decide if it must use a fallback.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error {
-    pub message: String,
-    pub status: Option<u16>,
+/// An error of mwpipe. `main` shows its text, without a backtrace.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A problem that the user can correct.
+    #[error("{0}")]
+    Message(String),
+    /// An HTTP error from the Nexus API. The caller uses the status to decide if it must use a fallback.
+    #[error("{message}")]
+    Api { message: String, status: u16 },
+    /// A failed file operation. The text starts with the path, so that the user knows which file failed.
+    #[error("{}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Xml(#[from] roxmltree::Error),
 }
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
-        Error { message: message.into(), status: None }
+        Error::Message(message.into())
     }
 
     pub fn api(message: impl Into<String>, status: u16) -> Self {
-        Error { message: message.into(), status: Some(status) }
+        Error::Api { message: message.into(), status }
     }
-}
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(err: io::Error) -> Self {
-        Error::new(err.to_string())
+    /// The HTTP status of a Nexus API error.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Error::Api { status, .. } => Some(*status),
+            _ => None,
+        }
     }
 }
 
@@ -60,7 +64,7 @@ pub trait Context<T> {
 
 impl<T> Context<T> for io::Result<T> {
     fn ctx(self, path: &Path) -> Result<T> {
-        self.map_err(|err| Error::new(format!("{}: {err}", path.display())))
+        self.map_err(|source| Error::File { path: path.to_path_buf(), source })
     }
 }
 
@@ -399,8 +403,8 @@ pub fn save_json<T: Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     // through Value: its objects sort their keys
-    let value = serde_json::to_value(data).map_err(|err| Error::new(err.to_string()))?;
-    let text = serde_json::to_string_pretty(&value).map_err(|err| Error::new(err.to_string()))?;
+    let value = serde_json::to_value(data)?;
+    let text = serde_json::to_string_pretty(&value)?;
     fs::write(&tmp, text).ctx(&tmp)?;
     fs::rename(&tmp, path).ctx(path)
 }
@@ -589,6 +593,17 @@ pub fn unquote(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn file_errors_keep_the_path_and_the_source() {
+        let path = Path::new("/no/such/file");
+        let err = fs::read(path).ctx(path).unwrap_err();
+        assert!(err.to_string().starts_with("/no/such/file: "), "{err}");
+        let source = std::error::Error::source(&err).and_then(|s| s.downcast_ref::<io::Error>());
+        assert_eq!(source.map(io::Error::kind), Some(io::ErrorKind::NotFound));
+        assert_eq!(Error::api("x", 404).status(), Some(404));
+        assert_eq!(Error::new("x").status(), None);
+    }
 
     #[test]
     fn safe_join_keeps_paths_inside() {

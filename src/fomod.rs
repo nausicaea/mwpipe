@@ -223,7 +223,7 @@ impl FomodInstaller {
 
     pub fn plan(&mut self) -> Result<Vec<Install>> {
         let xml = self.xml.clone();
-        let doc = Document::parse_with_options(&xml, Self::options()).map_err(|err| Error::new(err.to_string()))?;
+        let doc = Document::parse_with_options(&xml, Self::options())?;
         let root = doc.root_element();
         self.queue_files(child(root, "requiredInstallFiles"));
         for step in find_all(root, &["installSteps", "installStep"]) {

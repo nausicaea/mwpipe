@@ -305,6 +305,6 @@ mod tests {
         let bad = touch(&t.join("bad"), b"two words");
         assert!(key(Some(&bad), &[], &none, "", false, false).is_err());
         let err = key(None, &[], &none, "", false, false).unwrap_err();
-        assert!(err.message.contains("No Nexus API key"));
+        assert!(err.to_string().contains("No Nexus API key"));
     }
 }

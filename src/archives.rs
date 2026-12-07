@@ -316,7 +316,7 @@ mod tests {
         let dir = tmp();
         let archive = make_zip(&dir.path().join("evil.zip"), &[("../escaped.txt", "x")]);
         let err = extract_with(&archive, &dir.path().join("out"), DEFAULT_LIMIT, &[], POLL).unwrap_err();
-        assert!(err.message.contains("leaves the extraction directory"), "{err}");
+        assert!(err.to_string().contains("leaves the extraction directory"), "{err}");
         assert!(!dir.path().join("escaped.txt").exists());
     }
 
@@ -326,7 +326,7 @@ mod tests {
         let archive = dir.path().join("a.7z");
         fs::write(&archive, "not an archive").unwrap();
         let err = extract_with(&archive, &dir.path().join("out"), DEFAULT_LIMIT, &[], POLL).unwrap_err();
-        assert!(err.message.contains("no extractor available"), "{err}");
+        assert!(err.to_string().contains("no extractor available"), "{err}");
     }
 
     #[test]
@@ -399,7 +399,7 @@ mod tests {
                 .to_vec();
         let never = vec!["false".to_string()]; // a second extractor must not run
         let err = extract_with(&dir.path().join("a.7z"), &dest, LIMIT, &[cmd, never], POLL).unwrap_err();
-        assert!(err.message.contains("--extract-limit"), "{err}");
+        assert!(err.to_string().contains("--extract-limit"), "{err}");
         assert!(!dest.exists());
     }
 

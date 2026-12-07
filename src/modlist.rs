@@ -315,7 +315,7 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
     #[test]
     fn all_errors_reported() {
         let err = parse_mod_list("ftp://x/y\nhttps://www.nexusmods.com/morrowind/collections/abc\n").unwrap_err();
-        assert!(err.message.contains("line 1") && err.message.contains("line 2"), "{err}");
+        assert!(err.to_string().contains("line 1") && err.to_string().contains("line 2"), "{err}");
     }
 
     #[test]
