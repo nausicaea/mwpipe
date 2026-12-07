@@ -1,0 +1,63 @@
+# Instructions for coding agents
+
+This file gives the rules for AI coding agents that change mwpipe. Human contributors use
+[CONTRIBUTING.md](CONTRIBUTING.md). The rules in CONTRIBUTING.md also apply to agents. This file does not
+repeat them.
+
+## The project
+
+mwpipe is a Rust command-line program. It installs a Nexus Mods collection for OpenMW, and then runs the
+post-processing tools (plox, delta_plugin, GOCoverify, Lumenaire). It runs in Docker: `mwpipe.sh` starts
+`compose.yaml`, and the `Dockerfile` builds mwpipe and the tools. `build-collection` does the opposite
+direction: it makes a Nexus collection from a mod list in `modlists/`.
+
+## Read before you change the code
+
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md), especially the section "Rules".
+2. Read the related section of [README.md](README.md). It is the user documentation.
+3. Read [SECURITY.md](SECURITY.md) before you change the archive extraction, the Nexus client or the
+   container settings.
+
+## Structure
+
+| Path | Contents |
+| --- | --- |
+| `src/main.rs`, `src/lib.rs` | The binary calls `cli::main`. The library declares the modules. |
+| `src/cli.rs` | Arguments (clap). The doc comments are the `--help` text. |
+| `src/pipeline.rs` | The steps (`Step`) and the driver `Pipeline::run`. |
+| `src/nexus.rs` | The Nexus APIs (v1, v3, GraphQL) behind the trait `Nexus`. |
+| `src/collection.rs`, `src/json.rs` | `collection.json`, `overrides.json` and the serde helpers for them. |
+| `src/archives.rs`, `src/install.rs`, `src/fomod.rs` | Extraction, data folders and FOMOD installers. |
+| `src/openmw_cfg.rs`, `src/tools.rs`, `src/textures.rs` | `openmw.cfg`, the external tools and the texture report. |
+| `src/modlist.rs`, `src/publish.rs` | `build-collection`: a mod list to a collection. |
+| `src/util.rs`, `src/settings.rs` | Errors, logging, paths, JSON files; the settings and their defaults. |
+| `src/testutil.rs` | Test helpers: `FakeClient` (no network), `pipeline()`, `make_zip()`. |
+| `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `compose.yaml`, the `Dockerfile` and the workflows. |
+| `data/` | Files that the binary contains (Lumenaire defaults, fallback keys). |
+| `modlists/`, `config/` | The mod lists of the maintainer and the example configuration. |
+
+## Rules
+
+- Do not change the command-line interface, the JSON files in the state and cache directories, or the
+  Docker usage without a reason in the pull request. Users run mwpipe again on old state.
+- Do not change `spec_hash` or `util::py_json`. A change makes mwpipe install all mods again.
+- Treat archives, `collection.json` and the Nexus answers as untrusted. Keep each path inside its folder
+  (`util::safe_join`, `util::is_inside`) and keep the size limits.
+- Send the API key only to `api.nexusmods.com`. Do not log the key. Do not add a flag that takes the key.
+- Tests do not use the network. Use `FakeClient` or a fake `Http`.
+- Keep the dependencies few. Give a reason in the pull request for each new crate.
+- Write `--help` text, log messages and documentation in ASD-STE100 (Simplified Technical English).
+- Update `README.md` when you change the behaviour that a user sees.
+
+## Procedure: complete a change
+
+1. Do the checks of CONTRIBUTING.md ("Procedure: do the checks before a pull request").
+2. Make sure that all checks pass without warnings.
+3. Write the commit message as a Conventional Commit.
+4. Do not change the version number or `CHANGELOG.md`. The maintainer does this with `cz bump`.
+
+## Old names
+
+mwpipe was a Python program before the Rust rewrite (#40). Some formats are from that version: the
+`py_json` text of the install spec hash, `"None"` for a missing ID, and `True`/`False` in some texts. Do not
+change them. Old state files use them.
