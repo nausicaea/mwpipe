@@ -11,12 +11,12 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json::{Id, items, lenient, text, text_map, texts, truthy};
+use crate::json::{Id, items, lenient, paths, text, text_map, texts, truthy};
 use crate::util::{Error, Result, load_json, safe_name};
 
 /// The `type` of a mod source.
@@ -138,8 +138,8 @@ pub struct Overrides {
     pub disable: Vec<String>,
     #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]
     pub groundcover: Vec<String>,
-    #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]
-    pub extra_data: Vec<String>,
+    #[serde(default, deserialize_with = "paths", skip_serializing_if = "Vec::is_empty")]
+    pub extra_data: Vec<PathBuf>,
     #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]
     pub extra_content: Vec<String>,
     #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]

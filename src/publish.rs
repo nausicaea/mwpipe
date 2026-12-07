@@ -33,7 +33,7 @@ use crate::pipeline::{BASE_MASTERS, Current, Options, Pipeline, SortMode, Step, 
 use crate::settings::Settings;
 use crate::tools::Runner;
 use crate::util::{
-    Context, Error, Result, UrlParts, file_name, load_json_or_default, path_str, save_json, split_ext, unquote, which,
+    Context, Error, Result, UrlParts, file_name, load_json_or_default, save_json, split_ext, unquote, which,
 };
 
 const COLLECTION_SCHEMA_VORTEX: u64 = 1; // GraphQL docs: 1 = Vortex, 2 = Wabbajack
@@ -708,7 +708,7 @@ fn install_build(
     let mut pipe = Pipeline::new(settings.clone(), options.clone())?
         .with_client(client_factory(client))
         .with_runner(runner.clone());
-    current.dir = path_str(target.strip_prefix(&settings.state_dir).unwrap_or(&target));
+    current.dir = target.strip_prefix(&settings.state_dir).unwrap_or(&target).to_path_buf();
     save_json(&pipe.current_file, &current)?;
     pipe.run(steps, None)
 }
@@ -719,11 +719,11 @@ pub struct BuildResult {
     pub mods: usize,
     pub plugins: usize,
     pub disabled: Vec<String>,
-    pub bundle: String,
-    pub output_dir: String,
+    pub bundle: PathBuf,
+    pub output_dir: PathBuf,
     /// The ModData folder of an install (--install).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub installed: Option<String>,
+    pub installed: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -830,7 +830,7 @@ pub fn build_collection(
     let draft = vortex_manifest(&vec![("name", name.clone())], &mods, &game, &[], &[]); // has the '+' picks that the install reads
     save_json(&draft_dir.join("collection.json"), &draft)?;
     let current = Current { slug: slug.clone(), game: game.clone(), name: name.clone(), ..Current::default() };
-    save_json(&pipe.current_file, &Current { dir: "draft".to_string(), ..current.clone() })?;
+    save_json(&pipe.current_file, &Current { dir: PathBuf::from("draft"), ..current.clone() })?;
     log::info!("== install, configure, sort (plox) ==");
     pipe.run(&[Step::Install, Step::Configure, Step::Sort], None)?;
     let present = plugins_by_name(&pipe.load_cfg()?.data);
@@ -877,8 +877,8 @@ pub fn build_collection(
         mods: mods.len(),
         plugins: plugin_count,
         disabled: parsed.disabled.clone(),
-        bundle: path_str(&bundle),
-        output_dir: path_str(&out_dir),
+        bundle: bundle.clone(),
+        output_dir: out_dir.clone(),
         ..BuildResult::default()
     };
     if let Some(steps) = &opts.install_steps {
@@ -893,7 +893,7 @@ pub fn build_collection(
             steps,
             &opts.pipeline_options,
         )?;
-        result.installed = Some(path_str(&settings.mods_dir.join(&slug)));
+        result.installed = Some(settings.mods_dir.join(&slug));
         return Ok(result);
     }
     if opts.no_upload {
@@ -1277,7 +1277,7 @@ mod tests {
             run_build(&e, MOD12, &BuildOptions { install_steps: Some(steps), ..opts(Some("Test List")) });
         let result = result.unwrap();
         assert!(client.sent.borrow().is_empty(), "--install must not upload");
-        assert_eq!(result["installed"], json!(path_str(&e.s.mods_dir.join("test-list"))));
+        assert_eq!(result["installed"], json!(e.s.mods_dir.join("test-list")));
         let current: Value =
             serde_json::from_str(&fs::read_to_string(e.s.state_dir.join("current.json")).unwrap()).unwrap();
         assert_eq!((&current["name"], &current["dir"]), (&json!("Test List"), &json!("collections/modlist-test-list")));

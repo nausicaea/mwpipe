@@ -5,6 +5,7 @@
 //! unexpected type gets its default value; it does not make the whole file invalid.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -110,6 +111,11 @@ pub fn texts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
         Value::Array(items) => items.into_iter().filter_map(scalar_text).collect(),
         _ => Vec::new(),
     })
+}
+
+/// A list of paths: `texts` as `PathBuf`s.
+pub fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+    Ok(texts(d)?.into_iter().map(PathBuf::from).collect())
 }
 
 /// A map of texts. Each scalar value becomes text; other values are ignored.

@@ -38,7 +38,7 @@ use crate::textures::{report as report_textures, scan_missing_textures};
 use crate::tools::{self, Runner, SystemRunner};
 use crate::util::{
     Context, Error, Result, decode_cp1252, ext_lower, file_name, hex, is_inside, load_json, load_json_or_default,
-    md5sum, path_str, py_json, save_json, sorted_dir, split_ext, walk_files,
+    md5sum, py_json, save_json, sorted_dir, split_ext, walk_files,
 };
 
 /// A step of the pipeline. `run` calls the steps in the order of this list.
@@ -132,7 +132,7 @@ pub struct Current {
     pub name: String,
     /// The folder of collection.json, relative to the state directory (an absolute path also works).
     #[serde(default)]
-    pub dir: String,
+    pub dir: PathBuf,
     /// True for a collection that build-collection made from a mod list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub modlist: bool,
@@ -145,7 +145,7 @@ pub struct Installed {
     /// The spec hash: a new hash installs the mod again.
     pub spec: String,
     /// The data folders of the mod.
-    pub roots: Vec<String>,
+    pub roots: Vec<PathBuf>,
     /// The choices that the archive offers (show_options).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
@@ -155,7 +155,7 @@ pub struct Installed {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct Manifest {
     #[serde(rename = "_order", default, skip_serializing_if = "Option::is_none")]
-    pub order: Option<Vec<String>>,
+    pub order: Option<Vec<PathBuf>>,
     #[serde(flatten)]
     pub mods: BTreeMap<String, Installed>,
 }
@@ -459,7 +459,7 @@ impl Pipeline {
             game: reference.game.clone(),
             revision,
             name: name.clone(),
-            dir: path_str(rel),
+            dir: rel.to_path_buf(),
             modlist: false,
         };
         save_json(&self.current_file, &current)?;
@@ -573,18 +573,17 @@ impl Pipeline {
             let mod_dir = self.s.mods_dir.join(&collection_dir).join(module.dir_name());
             let spec = spec_hash(module, &self.md5(&archive)?);
             let key = module.key();
-            if let Some(previous) = manifest.mods.get(&key).filter(|p| p.spec == spec) {
-                let roots: Vec<PathBuf> = previous.roots.iter().map(PathBuf::from).collect();
-                if roots.iter().all(|r| r.is_dir()) {
-                    if self.opts.plugins_only && !self.s.dry_run {
-                        prune_to_plugins(&roots)?; // also slims installs from before this existed
-                    }
-                    if self.opts.show_options && !previous.options.is_empty() {
-                        log::info!("{}", previous.options.join("\n")); // recorded when it was installed
-                    }
-                    installed.insert(key, previous.clone());
-                    continue;
+            if let Some(previous) = manifest.mods.get(&key).filter(|p| p.spec == spec)
+                && previous.roots.iter().all(|r| r.is_dir())
+            {
+                if self.opts.plugins_only && !self.s.dry_run {
+                    prune_to_plugins(&previous.roots)?; // also slims installs from before this existed
                 }
+                if self.opts.show_options && !previous.options.is_empty() {
+                    log::info!("{}", previous.options.join("\n")); // recorded when it was installed
+                }
+                installed.insert(key, previous.clone());
+                continue;
             }
             if module.has_patches {
                 log::warn!("{}: mwpipe does not apply the binary patches from the collection", module.name);
@@ -610,7 +609,6 @@ impl Pipeline {
             } else if self.opts.lowercase_dds {
                 lowercase_textures(&mod_dir)?;
             }
-            let roots = roots.iter().map(|r| path_str(r)).collect();
             installed.insert(key, Installed { name: module.name.clone(), spec, roots, options: hints });
             let mut all = manifest.clone();
             all.mods.extend(installed.clone());
@@ -679,13 +677,13 @@ impl Pipeline {
 
     pub fn configure(&self) -> Result<()> {
         let manifest: Manifest = load_json_or_default(&self.manifest_file)?;
-        let mod_roots: Vec<PathBuf> = manifest.order.unwrap_or_default().iter().map(PathBuf::from).collect();
+        let mod_roots = manifest.order.unwrap_or_default();
         self.check_morrowind_data()?;
         let mut cfg = self.load_cfg()?;
 
         cfg.data = std::iter::once(self.s.morrowind_data.clone())
             .chain(mod_roots.iter().cloned())
-            .chain(self.overrides.extra_data.iter().map(PathBuf::from))
+            .chain(self.overrides.extra_data.iter().cloned())
             .chain(std::iter::once(self.s.generated_dir.clone()))
             .collect();
         cfg.archives =
@@ -1177,6 +1175,7 @@ pub(crate) mod tests {
     use crate::openmw_cfg::quote;
     use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, tmp, touch, write_json};
     use crate::tools::tests::FnRunner;
+    use crate::util::path_str;
     use serde_json::Value;
     use std::cell::RefCell;
 
