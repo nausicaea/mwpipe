@@ -331,6 +331,7 @@ The light settings are in `config/lumenaire.toml`.
 
 To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents also read [AGENTS.md](AGENTS.md).
 To report a vulnerability, read [SECURITY.md](SECURITY.md).
+The design decisions and their reasons are in [docs/decisions.md](docs/decisions.md).
 
 mwpipe is a Rust program. `rust-toolchain.toml` pins the Rust version of CI and of the Docker build, and
 rustup installs it automatically. The Docker image contains a static musl binary.
