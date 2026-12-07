@@ -5,7 +5,7 @@
 # (see renovate.json5). Base images get their @sha256 digest from Renovate too.
 
 # ---- Rust tools: built from source at a pinned tag -------------------------------------------
-FROM rust:1-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS rust-tools
+FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS rust-tools
 # g++ is needed by delta_plugin's directxtex crate (C++ build script); the others are for plox and git deps.
 RUN apk add --no-cache g++ musl-dev openssl-dev openssl-libs-static git
 # A git tag can move, so the build uses the commit of the tag. Renovate updates the tag and the commit together.
