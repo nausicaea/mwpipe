@@ -1,11 +1,9 @@
 //! Small helpers for all modules: errors, logging, hashing, case-insensitive paths, JSON state, URLs.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Once;
 
 use md5::{Digest, Md5};
 use serde::Serialize;
@@ -68,47 +66,34 @@ impl<T> Context<T> for io::Result<T> {
 
 // -- logging ----------------------------------------------------------------------------------------
 
+#[cfg(test)]
 thread_local! {
     /// Set by tests: the log lines of this thread go here, and not to stderr.
-    static CAPTURE: RefCell<Option<Vec<(log::Level, String)>>> = const { RefCell::new(None) };
+    static CAPTURE: std::cell::RefCell<Option<Vec<(log::Level, String)>>> = const { std::cell::RefCell::new(None) };
 }
 
-struct Logger;
-
-impl log::Log for Logger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::max_level()
-    }
-
-    fn log(&self, record: &log::Record) {
-        if !self.enabled(record.metadata()) || !record.target().starts_with("mwpipe") {
-            return;
-        }
-        let line = format!("{} {}", &record.level().as_str()[..1], record.args());
-        let captured = CAPTURE.with(|cap| match cap.borrow_mut().as_mut() {
-            Some(lines) => {
-                lines.push((record.level(), line.clone()));
-                true
-            }
-            None => false,
-        });
-        if !captured {
-            eprintln!("{line}");
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-static LOGGER: Logger = Logger;
-static LOGGER_INIT: Once = Once::new();
-
-/// Write log lines as "I message" to stderr. `-v` adds the debug lines.
+/// Write the log lines of mwpipe as "I message" to stderr. `-v` adds the debug lines.
 pub fn init_logging(verbose: bool) {
-    LOGGER_INIT.call_once(|| {
-        let _ = log::set_logger(&LOGGER);
-    });
+    // The logger lets each mwpipe line through; the max level of `log` selects the lines.
+    let _ = env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Off)
+        .filter_module("mwpipe", log::LevelFilter::Debug)
+        .format(|buf, record| {
+            let line = format!("{} {}", &record.level().as_str()[..1], record.args());
+            #[cfg(test)]
+            if capture(record.level(), &line) {
+                return Ok(());
+            }
+            writeln!(buf, "{line}")
+        })
+        .try_init(); // Err: a logger is already set (a test or a second call)
     log::set_max_level(if verbose { log::LevelFilter::Debug } else { log::LevelFilter::Info });
+}
+
+/// Keep the line if this thread captures its log lines.
+#[cfg(test)]
+fn capture(level: log::Level, line: &str) -> bool {
+    CAPTURE.with(|cap| cap.borrow_mut().as_mut().map(|lines| lines.push((level, line.to_string())))).is_some()
 }
 
 /// Run `f` and return its result with the log lines that it wrote on this thread (tests only).
