@@ -396,3 +396,14 @@ fn mwpipe_is_built_from_the_locked_sources() {
     assert!(dockerfile.contains("cargo build --release --locked"));
     assert!(dockerfile.contains(r#"ENTRYPOINT ["mwpipe"]"#));
 }
+
+#[test]
+fn ci_and_docker_use_the_pinned_toolchain() {
+    // Renovate updates the exact version in rust-toolchain.toml. A channel name such as "stable" would not be pinned.
+    let channel = Regex::new(r#"(?m)^channel = "[0-9]+\.[0-9]+\.[0-9]+"$"#).unwrap();
+    assert!(channel.is_match(&read("rust-toolchain.toml")));
+    assert!(read("Dockerfile").contains("COPY rust-toolchain.toml"));
+    let workflow = read(".github/workflows/docker.yml");
+    assert!(workflow.contains("rustup toolchain install\n"));
+    assert!(!workflow.contains("stable"));
+}

@@ -27,8 +27,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The runner image has rustup. Install the current stable toolchain with rustfmt and clippy.
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      # The runner image has rustup. It installs the toolchain of rust-toolchain.toml (Renovate updates it).
+      - run: rustup toolchain install
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked

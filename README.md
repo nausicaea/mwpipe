@@ -329,7 +329,8 @@ The light settings are in `config/lumenaire.toml`.
 
 ## Development
 
-mwpipe is a Rust program (stable Rust 1.85 or later). The Docker image contains a static musl binary.
+mwpipe is a Rust program. `rust-toolchain.toml` pins the Rust version of CI and of the Docker build, and
+rustup installs it automatically. The Docker image contains a static musl binary.
 
 ```sh
 cargo install --path .                      # installs mwpipe in ~/.cargo/bin
@@ -361,7 +362,8 @@ container settings. The built-in Lumenaire defaults and the fallback key list ar
 ## Dependency updates and releases
 
 The external versions are in annotated `ARG` lines in the `Dockerfile`. Renovate updates them
-(`renovate.json5`, `config:best-practices`). `tes3cmd` is pinned to a `master` commit. The Alpine
+(`renovate.json5`, `config:best-practices`). Renovate also updates the Rust version in `rust-toolchain.toml`
+and the crates in `Cargo.toml` and `Cargo.lock`. `tes3cmd` is pinned to a `master` commit. The Alpine
 packages are not pinned on purpose. The digest of the base image changes them.
 
 `.github/workflows/docker.yml` does these tasks:

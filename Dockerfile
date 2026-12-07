@@ -53,6 +53,9 @@ FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0e
 # ring (TLS) compiles C and assembly code.
 RUN apk add --no-cache gcc musl-dev
 WORKDIR /build
+# The same Rust version as CI. Renovate updates rust-toolchain.toml; the base image gives only rustup and the C tools.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 COPY Cargo.toml Cargo.lock README.md LICENSE ./
 COPY data data
 COPY src src
