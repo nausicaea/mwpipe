@@ -241,9 +241,16 @@ pub fn safe_join(base: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 /// Find `rel` below `base` and ignore the case (the authors make mod archives on Windows).
+///
+/// Return None if `rel` has a ".." component: the result must stay inside `base` (`rel` can come from an
+/// untrusted collection.json or mod list).
 pub fn resolve_ci(base: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = norm_rel(rel);
+    if rel.split('/').any(|p| p == "..") {
+        return None;
+    }
     let mut current = base.to_path_buf();
-    for part in norm_rel(rel).split('/').filter(|p| !p.is_empty() && *p != ".") {
+    for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {
         let exact = current.join(part);
         if exact.exists() {
             current = exact;
@@ -592,6 +599,7 @@ pub fn unquote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::dir;
     use rstest::rstest;
     use serde_json::json;
 
@@ -610,6 +618,16 @@ mod tests {
     fn safe_join_keeps_paths_inside() {
         let base = Path::new("/tmp/mwpipe-test-base");
         assert_eq!(safe_join(base, "/a\\b").unwrap(), base.join("a").join("b"));
+    }
+
+    #[rstest]
+    #[case::parent("..")]
+    #[case::up_and_back("a/../../outside")]
+    #[case::windows("a\\..\\..\\outside")]
+    fn resolve_ci_refuses_parent_components(#[case] rel: &str, dir: tempfile::TempDir) {
+        fs::create_dir_all(dir.path().join("base/a")).unwrap();
+        fs::create_dir_all(dir.path().join("outside")).unwrap();
+        assert_eq!(resolve_ci(&dir.path().join("base"), rel), None);
     }
 
     #[rstest]
