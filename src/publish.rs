@@ -270,7 +270,7 @@ pub struct ArchiveRecord {
 /// missing or old, the code adopts the files in the downloads directory by name and size. If a new
 /// download is identical to an existing file, the code merges it into that file.
 pub fn fetch_archives(
-    pipe: &Pipeline,
+    pipe: &mut Pipeline,
     client: &dyn Nexus,
     mods: &mut [ListedMod],
     index_file: &Path,
@@ -704,7 +704,7 @@ fn install_build(
     let target = settings.state_dir.join("collections").join(format!("modlist-{}", current.slug));
     fs::create_dir_all(&target).ctx(&target)?;
     fs::copy(manifest, target.join("collection.json")).ctx(manifest)?;
-    let pipe = Pipeline::new(settings.clone(), options.clone())?
+    let mut pipe = Pipeline::new(settings.clone(), options.clone())?
         .with_client(client_factory(client))
         .with_runner(runner.clone());
     current.dir = path_str(target.strip_prefix(&settings.state_dir).unwrap_or(&target));
@@ -808,7 +808,7 @@ pub fn build_collection(
     };
     let scratch_options =
         Options { sort_mode: SortMode::Plox, plugins_only: true, show_options: true, ..Options::default() };
-    let pipe = Pipeline::new(scratch.clone(), scratch_options)?
+    let mut pipe = Pipeline::new(scratch.clone(), scratch_options)?
         .with_client(client_factory(&client))
         .with_runner(runner.clone());
     scratch.ensure_dirs()?;
@@ -817,7 +817,7 @@ pub fn build_collection(
 
     log::info!("== download ==");
     fetch_archives(
-        &pipe,
+        &mut pipe,
         client.as_ref(),
         &mut mods,
         &settings.cache_dir.join("archives.json"),

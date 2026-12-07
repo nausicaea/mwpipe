@@ -1,6 +1,7 @@
 //! The pipeline steps. Each step is idempotent. Each step stores its results in Settings.state_dir
 //! (downloads and hashes in Settings.cache_dir, editable files in Settings.config_dir).
 //!
+//! ```text
 //!   fetch       collection URL/nxm/slug -> collection.json
 //!   download    every mod archive through the Premium API (the step uses the files that are in the downloads cache already)
 //!   install     extract archives into ModData/<collection-name-slug>/, one data folder per mod
@@ -11,8 +12,8 @@
 //!   groundcover GOCoverify          -> Generated/deleted_groundcover.omwaddon, groundcover.omwaddon, meshes/
 //!   lightfix    Lumenaire           -> Generated/Lumenaire.omwaddon
 //!   textures    report textures that meshes use and no data folder or BSA provides (read-only, optional: --check-textures)
+//! ```
 
-use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -214,14 +215,14 @@ pub struct Pipeline {
     pub s: Settings,
     pub opts: Options,
     client_factory: Option<ClientFactory>,
-    client: OnceCell<Rc<dyn Nexus>>,
+    client: Option<Rc<dyn Nexus>>, // made by client_factory on first use
     runner: Rc<dyn Runner>,
     pub overrides: Overrides,
     pub current_file: PathBuf,
     pub manifest_file: PathBuf,
     md5_cache_file: PathBuf,
-    md5_cache: RefCell<Option<Md5Cache>>,
-    md5_index: RefCell<Option<BTreeMap<String, PathBuf>>>, // md5 -> archive in downloads_dir, rebuilt lazily
+    md5_cache: Option<Md5Cache>,                  // loaded on first use
+    md5_index: Option<BTreeMap<String, PathBuf>>, // md5 -> archive in downloads_dir, rebuilt lazily
 }
 
 impl Pipeline {
@@ -234,10 +235,10 @@ impl Pipeline {
             s: settings,
             opts,
             client_factory: None,
-            client: OnceCell::new(),
+            client: None,
             runner: Rc::new(SystemRunner),
-            md5_cache: RefCell::new(None),
-            md5_index: RefCell::new(None),
+            md5_cache: None,
+            md5_index: None,
         })
     }
 
@@ -253,15 +254,14 @@ impl Pipeline {
 
     // -- helpers -----------------------------------------------------------------------------------
 
-    fn client(&self) -> Result<Rc<dyn Nexus>> {
-        if let Some(client) = self.client.get() {
+    fn client(&mut self) -> Result<Rc<dyn Nexus>> {
+        if let Some(client) = &self.client {
             return Ok(client.clone());
         }
         let Some(factory) = &self.client_factory else {
             bail!("This step needs the Nexus API, but no key is configured.");
         };
-        let client = factory()?;
-        Ok(self.client.get_or_init(|| client).clone())
+        Ok(self.client.insert(factory()?).clone())
     }
 
     pub fn current(&self) -> Result<Current> {
@@ -289,7 +289,7 @@ impl Pipeline {
     ///
     /// Return (removed, kept) pairs. The code keeps the shortest name. If you give `only`, the code compares
     /// only that file, and removes it if a twin exists. This method obeys --dry-run.
-    pub fn dedupe_downloads(&self, only: Option<&Path>) -> Result<Vec<(PathBuf, PathBuf)>> {
+    pub fn dedupe_downloads(&mut self, only: Option<&Path>) -> Result<Vec<(PathBuf, PathBuf)>> {
         let mut by_size: IndexMap<u64, Vec<PathBuf>> = IndexMap::new();
         for f in self.download_files() {
             by_size.entry(fs::metadata(&f).ctx(&f)?.len()).or_default().push(f);
@@ -323,6 +323,7 @@ impl Pipeline {
                     log::info!("{verb}duplicate {} == {}", file_name(&f), file_name(&keep));
                     if !self.s.dry_run {
                         fs::remove_file(&f).ctx(&f)?;
+                        self.md5_index = None; // the index can point at the removed file
                     }
                     merged.push((f, keep.clone()));
                 }
@@ -332,12 +333,11 @@ impl Pipeline {
     }
 
     /// MD5 with a (size, mtime) cache. A new run does not hash the same archives again.
-    pub fn md5(&self, path: &Path) -> Result<String> {
-        let mut cache = self.md5_cache.borrow_mut();
-        if cache.is_none() {
-            *cache = Some(load_json_or_default(&self.md5_cache_file)?);
-        }
-        let cache = cache.as_mut().expect("loaded above");
+    pub fn md5(&mut self, path: &Path) -> Result<String> {
+        let cache = match &mut self.md5_cache {
+            Some(cache) => cache,
+            None => self.md5_cache.insert(load_json_or_default(&self.md5_cache_file)?),
+        };
         let meta = fs::metadata(path).ctx(path)?;
         let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
         let name = file_name(path);
@@ -354,20 +354,19 @@ impl Pipeline {
     }
 
     /// All files in the downloads cache, with the MD5 as key.
-    fn archives(&self) -> Result<BTreeMap<String, PathBuf>> {
-        if let Some(index) = self.md5_index.borrow().as_ref() {
-            return Ok(index.clone());
+    fn archives(&mut self) -> Result<&BTreeMap<String, PathBuf>> {
+        if self.md5_index.is_none() {
+            let mut index = BTreeMap::new();
+            for p in self.download_files() {
+                index.insert(self.md5(&p)?, p);
+            }
+            self.md5_index = Some(index);
         }
-        let mut index = BTreeMap::new();
-        for p in self.download_files() {
-            index.insert(self.md5(&p)?, p);
-        }
-        *self.md5_index.borrow_mut() = Some(index.clone());
-        Ok(index)
+        Ok(self.md5_index.get_or_insert_default())
     }
 
     /// The archive of a mod in the downloads cache. Find it by MD5, or by file name if the collection has no MD5.
-    fn find_archive(&self, module: &Mod) -> Result<Option<PathBuf>> {
+    fn find_archive(&mut self, module: &Mod) -> Result<Option<PathBuf>> {
         let md5 = module.source.md5.as_deref().unwrap_or_default().to_lowercase();
         if !md5.is_empty() {
             return Ok(self.archives()?.get(&md5).cloned());
@@ -376,7 +375,7 @@ impl Pipeline {
         if name.is_empty() {
             return Ok(None);
         }
-        Ok(self.archives()?.into_values().find(|p| file_name(p).to_lowercase() == name))
+        Ok(self.archives()?.values().find(|p| file_name(p).to_lowercase() == name).cloned())
     }
 
     pub fn load_cfg(&self) -> Result<OpenMWConfig> {
@@ -406,7 +405,7 @@ impl Pipeline {
 
     // -- steps -------------------------------------------------------------------------------------
 
-    pub fn fetch(&self, reference: &CollectionRef) -> Result<()> {
+    pub fn fetch(&mut self, reference: &CollectionRef) -> Result<()> {
         let client = self.client()?;
         client.require_premium()?; // fail before downloading anything
         let (url, revision, name) = client.collection_archive_url(reference)?;
@@ -441,7 +440,7 @@ impl Pipeline {
         Ok(())
     }
 
-    pub fn download(&self) -> Result<()> {
+    pub fn download(&mut self) -> Result<()> {
         let current = self.current()?;
         let game = if current.game.is_empty() { "morrowind".to_string() } else { current.game };
         let bundle_dir = self.collection_dir()?.join("bundled");
@@ -468,7 +467,7 @@ impl Pipeline {
         Ok(())
     }
 
-    fn download_mod(&self, module: &Mod, game: &str, bundle_dir: &Path, missing: &mut Vec<String>) -> Result<()> {
+    fn download_mod(&mut self, module: &Mod, game: &str, bundle_dir: &Path, missing: &mut Vec<String>) -> Result<()> {
         let source = &module.source;
         match source.kind.as_str() {
             "nexus" => {
@@ -512,7 +511,7 @@ impl Pipeline {
         }
     }
 
-    fn download_url(&self, module: &Mod, url: &str) -> Result<()> {
+    fn download_url(&mut self, module: &Mod, url: &str) -> Result<()> {
         let key = module.key();
         let name = filename_from_url(url, &format!("{key}.archive"));
         if self.s.dry_run {
@@ -525,11 +524,11 @@ impl Pipeline {
         }
         let md5 = module.source.md5.as_deref();
         self.client()?.download(url, &dest, md5)?;
-        *self.md5_index.borrow_mut() = None; // pick up the new file on the next lookup
+        self.md5_index = None; // pick up the new file on the next lookup
         Ok(())
     }
 
-    pub fn install(&self) -> Result<()> {
+    pub fn install(&mut self) -> Result<()> {
         let current = self.current()?;
         let manifest: Manifest = load_json_or_default(&self.manifest_file)?;
         let mut installed: BTreeMap<String, Installed> = BTreeMap::new();
@@ -917,7 +916,7 @@ impl Pipeline {
 
     // -- driver ------------------------------------------------------------------------------------
 
-    pub fn run(&self, steps: &[Step], reference: Option<&CollectionRef>) -> Result<()> {
+    pub fn run(&mut self, steps: &[Step], reference: Option<&CollectionRef>) -> Result<()> {
         self.s.ensure_dirs()?;
         self.check_installation(steps)?;
         let mut stripped = false;
@@ -1151,6 +1150,7 @@ pub(crate) mod tests {
     use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, tmp, touch, write_json};
     use crate::tools::tests::FnRunner;
     use serde_json::Value;
+    use std::cell::RefCell;
 
     fn tes3(masters: &[&str]) -> Vec<u8> {
         let mut subs = Vec::new();
@@ -1379,7 +1379,7 @@ pub(crate) mod tests {
     #[test]
     fn run_checks_the_installation_first() {
         let dir = tmp();
-        let pipe = pipeline(dir.path(), Options::default());
+        let mut pipe = pipeline(dir.path(), Options::default());
         // configure needs Morrowind.esm: stop before the long steps start (download would fail: no collection)
         let err = pipe.run(&[Step::Download, Step::Configure], None).unwrap_err();
         assert!(err.message.contains("Morrowind.esm is not in"), "{err}");
@@ -1437,7 +1437,7 @@ pub(crate) mod tests {
             &json!({"slug": "test", "game": "morrowind", "revision": 1, "name": "Test", "dir": path_str(&coll_dir)}),
         );
 
-        let pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
+        let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
         crate::util::capture_logs(|| pipe.run(&[Step::Download, Step::Install, Step::Configure], None)).0.unwrap();
         let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
         // the collection lists scripts.omwscripts as disabled, so it is not appended like other Lua plugins
@@ -1479,7 +1479,7 @@ pub(crate) mod tests {
             Ok(())
         }));
         let post = Step::POSTPROCESS;
-        let pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner.clone());
+        let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner.clone());
         crate::util::capture_logs(|| {
             pipe.run(&post, None).unwrap();
             pipe.run(&post, None).unwrap(); // idempotent re-run
@@ -1494,7 +1494,7 @@ pub(crate) mod tests {
 
         // --sort plox: plox runs (here it reverses the order) and generated plugins stay last.
         let opts = Options { sort_mode: SortMode::Plox, ..Options::default() };
-        let pipe = Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone());
+        let mut pipe = Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone());
         crate::util::capture_logs(|| pipe.run(&post, None)).0.unwrap();
         assert!(runner.names().contains(&"plox".to_string()));
         let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
@@ -1553,7 +1553,7 @@ pub(crate) mod tests {
             }
             Ok(())
         }));
-        let pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner);
+        let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner);
         crate::util::capture_logs(|| pipe.run(&[Step::Groundcover], None)).0.unwrap();
         let first = seen.borrow()[0].clone();
         assert!(!first.contains("?userdata?"));
@@ -1634,7 +1634,7 @@ pub(crate) mod tests {
         }));
         let reference = CollectionRef { game: "morrowind".into(), slug: "abc123".into(), revision: Some(1) };
         let factory_client = client.clone();
-        let pipe = Pipeline::new(s.clone(), Options::default())
+        let mut pipe = Pipeline::new(s.clone(), Options::default())
             .unwrap()
             .with_client(Box::new(move || Ok(factory_client.clone() as Rc<dyn Nexus>)));
         crate::util::capture_logs(|| pipe.fetch(&reference)).0.unwrap();
@@ -1699,8 +1699,8 @@ pub(crate) mod tests {
     #[test]
     fn dedupe_downloads() {
         let dir = tmp();
-        let pipe = pipeline(dir.path(), Options::default());
-        let d = &pipe.s.downloads_dir;
+        let mut pipe = pipeline(dir.path(), Options::default());
+        let d = &pipe.s.downloads_dir.clone();
         touch(&d.join("Mod-1-0.7z"), b"same");
         touch(&d.join("5-50-Mod-1-0.7z"), b"same");
         touch(&d.join("other.7z"), b"different");
@@ -1727,12 +1727,25 @@ pub(crate) mod tests {
     #[test]
     fn fresh_download_identical_to_existing_is_merged() {
         let dir = tmp();
-        let pipe = pipeline(dir.path(), Options::default());
+        let mut pipe = pipeline(dir.path(), Options::default());
         let d = pipe.s.downloads_dir.clone();
         touch(&d.join("Mod-1.7z"), b"same");
         touch(&d.join("Mod-1-copy.7z"), b"same");
         let kept = crate::util::capture_logs(|| pipe.dedupe_downloads(Some(&d.join("Mod-1-copy.7z")))).0.unwrap();
         assert_eq!(kept.iter().map(|(_, k)| file_name(k)).collect::<Vec<_>>(), ["Mod-1.7z"]);
         assert!(!d.join("Mod-1-copy.7z").exists());
+    }
+
+    #[test]
+    fn dedupe_downloads_updates_the_md5_index() {
+        let dir = tmp();
+        let mut pipe = pipeline(dir.path(), Options::default());
+        let d = pipe.s.downloads_dir.clone();
+        touch(&d.join("a.7z"), b"same");
+        touch(&d.join("b-copy.7z"), b"same"); // the index keeps the last file of a hash: this one
+        let md5 = pipe.md5(&d.join("a.7z")).unwrap();
+        assert_eq!(pipe.archives().unwrap()[&md5], d.join("b-copy.7z"));
+        crate::util::capture_logs(|| pipe.dedupe_downloads(None)).0.unwrap();
+        assert_eq!(pipe.archives().unwrap()[&md5], d.join("a.7z"));
     }
 }

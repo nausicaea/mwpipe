@@ -15,7 +15,7 @@
 //! and meshes), add one `?file_id=` line for each file that you want. Put the lines in load order.
 //! `build-collection` writes a hint to the log if a line has no file_id and the mod has other current files.
 //!
-//! If a mod has either/or plugins, mwpipe enables all of them. plox reports this as a [CONFLICT].
+//! If a mod has either/or plugins, mwpipe enables all of them. plox reports this as a `[CONFLICT]`.
 //! Use a `-` line to prevent this.
 //! If a mod has alternative data folders ("00 Core", "02 Vanilla style", ...), mwpipe installs all of them.
 //! Add one `+ url | folder` line for each folder that you want to keep (a path relative to the archive).

@@ -1,4 +1,7 @@
 //! Command-line interface. For help, run `mwpipe --help` or `docker compose run --rm mwpipe --help`.
+//!
+//! The doc comments of the clap types are the `--help` text. They are plain text, not Markdown.
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::invalid_html_tags)]
 
 use std::ffi::OsString;
 use std::io::Read;

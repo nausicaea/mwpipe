@@ -10,7 +10,7 @@
 //! Nexus gives download links to Premium accounts only. Because of this, mwpipe needs Premium.
 //! The code sends the API key only to api.nexusmods.com. It never sends the key to the CDN hosts that serve the files.
 
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -495,7 +495,7 @@ pub trait Nexus {
 /// Client for the Nexus APIs. It sends the API key only to api.nexusmods.com.
 pub struct NexusClient {
     key: String,
-    user: RefCell<Option<User>>,
+    user: OnceCell<User>, // the answer of the first user() call
     http: Box<dyn Http>,
     sleep: fn(Duration),
 }
@@ -506,7 +506,7 @@ impl NexusClient {
     }
 
     pub fn with_http(api_key: &str, http: Box<dyn Http>) -> Self {
-        NexusClient { key: api_key.to_string(), user: RefCell::new(None), http, sleep: std::thread::sleep }
+        NexusClient { key: api_key.to_string(), user: OnceCell::new(), http, sleep: std::thread::sleep }
     }
 
     /// Call the API and parse the answer.
@@ -621,12 +621,11 @@ pub fn put_presigned(http: &dyn Http, url: &str, path: &Path, filename: &str, md
 
 impl Nexus for NexusClient {
     fn user(&self) -> Result<User> {
-        if let Some(user) = self.user.borrow().as_ref() {
+        if let Some(user) = self.user.get() {
             return Ok(user.clone());
         }
         let user: User = self.api_as(&format!("{}/users/validate.json", api_v1()), None, None)?;
-        *self.user.borrow_mut() = Some(user.clone());
-        Ok(user)
+        Ok(self.user.get_or_init(|| user).clone())
     }
 
     fn collection_archive_url(&self, reference: &CollectionRef) -> Result<(String, u64, String)> {
