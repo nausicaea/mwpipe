@@ -60,5 +60,13 @@
         "GOCoverify and Lumenaire are downloaded from the GitLab CI artifacts of this tag. The renovate-hashes workflow adds a commit with their new SHA-256 values and starts the Docker build. Merge only if that commit is present and the Docker build job is green.",
       ],
     },
+    {
+      // The official 7-Zip build: the pinned SHA-256 values of the release files change with each version.
+      matchDatasources: ["github-releases"],
+      matchPackageNames: ["ip7z/7zip"],
+      prBodyNotes: [
+        "The renovate-hashes workflow adds a commit with the new SHA-256 values of the 7-Zip release files and starts the Docker build. Merge only if that commit is present and the Docker build job is green.",
+      ],
+    },
   ],
 }

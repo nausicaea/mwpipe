@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-# mwpipe: Nexus collection -> OpenMW, plus plox, delta_plugin, GOCoverify, Lumenaire and tes3cmd.
+# mwpipe: Nexus collection -> OpenMW, plus plox, delta_plugin, GOCoverify, Lumenaire, tes3cmd and 7-Zip.
 #
 # Versions are only ever set in the annotated ARG lines below, which Renovate keeps current
 # (see renovate.json5). Base images get their @sha256 digest from Renovate too.
@@ -42,6 +42,30 @@ RUN case "$TARGETARCH" in \
  && fetch-gitlab-tool gocoverify "$GOCOVERIFY_VERSION" "$gocoverify_sha" \
  && fetch-gitlab-tool lumenaire "$LUMENAIRE_VERSION" "$lumenaire_sha"
 
+# ---- 7-Zip: the official static build. The Alpine package cannot extract RAR archives. ----------
+FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS seven-zip
+RUN apk add --no-cache curl xz
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=ip7z/7zip
+ARG SEVENZIP_VERSION=26.06
+# SHA-256 of 7z<version>-linux-<x64|arm64>.tar.xz. When Renovate changes the version above,
+# .github/workflows/renovate-hashes.yml sets the new values (docker/update-tool-hashes.sh).
+ARG SEVENZIP_SHA256_AMD64=2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e
+ARG SEVENZIP_SHA256_ARM64=edcc408aacce77da5223728f2eceb5e9f6dc713b8a9df934ad21e2a7f7560627
+RUN case "$TARGETARCH" in \
+      amd64) arch=x64 sha="$SEVENZIP_SHA256_AMD64" ;; \
+      arm64) arch=arm64 sha="$SEVENZIP_SHA256_ARM64" ;; \
+      *) echo "No pinned SHA-256 for TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && file="7z$(echo "$SEVENZIP_VERSION" | tr -d .)-linux-$arch.tar.xz" \
+ && curl -fsSL -o "/tmp/$file" "https://github.com/ip7z/7zip/releases/download/$SEVENZIP_VERSION/$file" \
+ && echo "$sha  /tmp/$file" | sha256sum -c - \
+ && mkdir -p /tmp/7zip /out \
+ && xz -dc "/tmp/$file" | tar -x -C /tmp/7zip 7zzs License.txt \
+ && install -m 0755 /tmp/7zip/7zzs /out/7zz \
+ && install -m 0644 /tmp/7zip/License.txt /out/License.txt \
+ && /out/7zz | head -n 2
+
 # ---- tes3cmd: a single Perl script, pinned to a commit ---------------------------------------
 FROM scratch AS tes3cmd
 # renovate: datasource=git-refs depName=tes3cmd packageName=https://github.com/john-moonsugar/tes3cmd branch=master
@@ -66,7 +90,7 @@ RUN cargo build --release --locked \
 FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # Alpine packages are not version-pinned: Alpine drops old versions from its mirrors, so pins
 # break builds within weeks. The base image digest (Renovate) is what moves them forward.
-RUN apk add --no-cache perl 7zip libarchive-tools
+RUN apk add --no-cache perl libarchive-tools
 
 # OCI image labels (https://github.com/opencontainers/image-spec/blob/main/annotations.md).
 # The labels that change with each build (version, revision, created) are at the end of this file.
@@ -80,6 +104,8 @@ LABEL org.opencontainers.image.title="mwpipe" \
 COPY --from=rust-tools /usr/local/cargo/bin/delta_plugin /usr/local/cargo/bin/plox /usr/local/bin/
 COPY --from=go-tools /out/gocoverify /out/lumenaire /usr/local/bin/
 COPY --from=tes3cmd --chmod=0755 /tes3cmd /usr/local/bin/tes3cmd
+COPY --from=seven-zip /out/7zz /usr/local/bin/
+COPY --from=seven-zip /out/License.txt /usr/share/licenses/7zip/License.txt
 COPY --from=mwpipe /out/mwpipe /usr/local/bin/
 
 # mwpipe's own directories. compose.yaml mounts named volumes on /cache and /state (a new volume copies

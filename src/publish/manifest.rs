@@ -13,7 +13,7 @@ use super::ListedMod;
 use crate::bail;
 use crate::collection::{Choices, LoadOrderEntry, ModOverrides, SourceKind};
 use crate::nexus::{FileId, ModId, V3Location, V3Manifest, V3Mod, V3Source};
-use crate::util::{Context, Error, Result, file_name, which};
+use crate::util::{Context, Error, Result, file_name};
 
 /// The collection information, in order: (snake_case key, value).
 pub(super) type Info = Vec<(&'static str, String)>;
@@ -162,7 +162,7 @@ pub fn vortex_manifest(
 
 /// Pack out_dir/collection.json. Use .7z (the Vortex format) if 7-Zip is available. Otherwise use .zip.
 pub fn make_bundle(out_dir: &Path) -> Result<PathBuf> {
-    make_bundle_with(out_dir, which("7z"))
+    make_bundle_with(out_dir, crate::archives::seven_zip())
 }
 
 pub(super) fn make_bundle_with(out_dir: &Path, seven: Option<PathBuf>) -> Result<PathBuf> {
