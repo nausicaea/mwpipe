@@ -17,8 +17,8 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 2. Read the related section of [README.md](README.md). It is the user documentation.
 3. Read [SECURITY.md](SECURITY.md) before you change the archive extraction, the Nexus client or the
    container settings.
-4. Read [docs/decisions.md](docs/decisions.md) before you propose a large change. Update it when a decision
-   changes.
+4. Read the decision records in [docs/adr/](docs/adr/README.md) before you propose a large change. Follow
+   the procedures there to add or change a decision.
 
 ## Structure
 
