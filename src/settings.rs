@@ -231,8 +231,11 @@ fn check_key(key: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{settings, tmp, touch};
+    use crate::testutil::dir;
+    use crate::testutil::{settings, touch};
+    use rstest::rstest;
     use std::collections::HashMap;
+    use tempfile::TempDir;
 
     #[test]
     fn linux_defaults_follow_xdg() {
@@ -260,9 +263,8 @@ mod tests {
         assert_eq!(dirs.state, PathBuf::from("/Users/u/Library/Application Support/mwpipe"));
     }
 
-    #[test]
-    fn openmw_and_mwpipe_files_are_separate() {
-        let dir = tmp();
+    #[rstest]
+    fn openmw_and_mwpipe_files_are_separate(dir: TempDir) {
         let s = settings(dir.path());
         let t = dir.path();
         assert_eq!(s.downloads_dir, t.join("cache/downloads"));
@@ -273,15 +275,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn limit_from_flag_and_environment() {
-        assert_eq!(extract_limit_from(None, Some("")).unwrap(), 10 << 30);
-        assert_eq!(extract_limit_from(Some(0.5), None).unwrap(), 1 << 29);
-        assert_eq!(extract_limit_from(None, Some("25")).unwrap(), 25 << 30);
-        assert_eq!(extract_limit_from(Some(2.0), Some("25")).unwrap(), 2 << 30); // the flag has priority
-        for bad in ["lots", "0", "-1", "NaN"] {
-            assert!(extract_limit_from(None, Some(bad)).is_err(), "{bad}");
-        }
+    #[rstest]
+    #[case::default(None, Some(""), 10 << 30)]
+    #[case::flag(Some(0.5), None, 1 << 29)]
+    #[case::environment(None, Some("25"), 25 << 30)]
+    #[case::flag_has_priority(Some(2.0), Some("25"), 2 << 30)]
+    fn limit_from_flag_and_environment(#[case] flag: Option<f64>, #[case] env: Option<&str>, #[case] expected: u64) {
+        assert_eq!(extract_limit_from(flag, env).unwrap(), expected);
+    }
+
+    #[rstest]
+    fn bad_limit_in_environment(#[values("lots", "0", "-1", "NaN")] bad: &str) {
+        assert!(extract_limit_from(None, Some(bad)).is_err());
     }
 
     fn key(
@@ -297,9 +302,8 @@ mod tests {
         read_api_key_from(key_file, &env, secret, from_stdin, &mut stdin.as_bytes(), tty)
     }
 
-    #[test]
-    fn key_sources_in_order() {
-        let dir = tmp();
+    #[rstest]
+    fn key_sources_in_order(dir: TempDir) {
         let t = dir.path();
         let none = t.join("no-secret");
         let from_env = ("NEXUS_API_KEY", "from-env".to_string());

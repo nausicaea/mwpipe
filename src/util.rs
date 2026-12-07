@@ -592,6 +592,7 @@ pub fn unquote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
     use serde_json::json;
 
     #[test]
@@ -609,19 +610,31 @@ mod tests {
     fn safe_join_keeps_paths_inside() {
         let base = Path::new("/tmp/mwpipe-test-base");
         assert_eq!(safe_join(base, "/a\\b").unwrap(), base.join("a").join("b"));
-        for bad in ["../x", "a/../../x", "..\\x"] {
-            assert!(safe_join(base, bad).is_err(), "{bad}");
-        }
+    }
+
+    #[rstest]
+    fn safe_join_refuses_paths_outside(#[values("../x", "a/../../x", "..\\x")] bad: &str) {
+        assert!(safe_join(Path::new("/tmp/mwpipe-test-base"), bad).is_err());
+    }
+
+    #[rstest]
+    #[case::punctuation("Tamriel: Data / Rebirth!", "Tamriel_ Data _ Rebirth")]
+    #[case::nothing_left("???", "mod")]
+    fn safe_names(#[case] text: &str, #[case] expected: &str) {
+        assert_eq!(safe_name(text, 80), expected);
+    }
+
+    #[rstest]
+    #[case::double_dot("tr/lnd/c_01..dds", ("tr/lnd/c_01.", ".dds"))]
+    #[case::hidden_file(".hidden", (".hidden", ""))]
+    #[case::dot_in_folder("a.b/c", ("a.b/c", ""))]
+    fn extensions(#[case] path: &str, #[case] expected: (&str, &str)) {
+        assert_eq!(split_ext(path), expected);
     }
 
     #[test]
-    fn names() {
-        assert_eq!(safe_name("Tamriel: Data / Rebirth!", 80), "Tamriel_ Data _ Rebirth");
-        assert_eq!(safe_name("???", 80), "mod");
+    fn normalized_paths() {
         assert_eq!(norm_rel("\\./x/"), "x");
-        assert_eq!(split_ext("tr/lnd/c_01..dds"), ("tr/lnd/c_01.", ".dds"));
-        assert_eq!(split_ext(".hidden"), (".hidden", ""));
-        assert_eq!(split_ext("a.b/c"), ("a.b/c", ""));
         assert_eq!(path_str(Path::new("/a//b/./c/")), "/a/b/c");
     }
 

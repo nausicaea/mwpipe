@@ -252,6 +252,7 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     pub const LIST: &str = "\
 # my list
@@ -311,17 +312,17 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
         );
     }
 
+    #[rstest]
+    #[case::no_mod("+ 00 Core\n")]
+    #[case::mod_not_in_the_list("+ https://www.nexusmods.com/morrowind/mods/9 | 00 Core\n")]
+    #[case::not_step_group_option("+ https://www.nexusmods.com/morrowind/mods/1 | a > b\n")]
+    #[case::nothing_chosen("+ https://www.nexusmods.com/morrowind/mods/1 |\n")]
+    fn bad_pick_lines(#[case] bad: &str) {
+        assert!(parse_mod_list(&format!("{MOD1}{bad}")).is_err());
+    }
+
     #[test]
-    fn bad_pick_lines() {
-        for bad in [
-            "+ 00 Core\n",                                              // no mod
-            "+ https://www.nexusmods.com/morrowind/mods/9 | 00 Core\n", // mod not in the list
-            "+ https://www.nexusmods.com/morrowind/mods/1 | a > b\n",   // not step > group > option
-            "+ https://www.nexusmods.com/morrowind/mods/1 |\n",
-        ] {
-            assert!(parse_mod_list(&format!("{MOD1}{bad}")).is_err(), "{bad}");
-        }
-        // two files of one mod: the bare URL is ambiguous
+    fn pick_of_a_mod_with_two_files_needs_the_file_id() {
         assert!(parse_mod_list(
             "https://www.nexusmods.com/morrowind/mods/1?file_id=1\nhttps://www.nexusmods.com/morrowind/mods/1?file_id=2\n\
              + https://www.nexusmods.com/morrowind/mods/1 | 00 Core\n"

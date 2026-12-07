@@ -2,14 +2,17 @@ use super::plugins::tests::{cat, stat, tes3};
 use super::steps::{groundcover_enabled, spec_hash};
 use super::*;
 use crate::openmw_cfg::quote;
-use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, tmp, touch, write_json};
+use crate::testutil::dir;
+use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, touch, write_json};
 use crate::tools;
 use crate::tools::tests::FnRunner;
 use crate::util::{hex, path_str, py_json};
+use rstest::rstest;
 use serde_json::Value;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use tempfile::TempDir;
 
 #[test]
 fn slugified_name() {
@@ -28,23 +31,25 @@ fn spec_hash_is_the_same_as_in_python() {
     assert_eq!(spec_hash(&module, "abc"), hex(&Sha256::digest(text.as_bytes()))[..16]);
 }
 
-#[test]
-fn groundcover_setting() {
-    let dir = tmp();
-    let cfg = touch(&dir.path().join("settings.cfg"), b"[General]\nenabled = true\n[Groundcover]\nEnabled = TRUE\n");
-    assert!(groundcover_enabled(&cfg));
-    touch(&cfg, b"[Groundcover]\nenabled = false\n");
-    assert!(!groundcover_enabled(&cfg));
-    assert!(!groundcover_enabled(&dir.path().join("missing.cfg")));
+#[rstest]
+#[case::enabled(Some("[General]\nenabled = true\n[Groundcover]\nEnabled = TRUE\n"), true)]
+#[case::disabled(Some("[Groundcover]\nenabled = false\n"), false)]
+#[case::other_section_only(Some("[General]\nenabled = true\n"), false)]
+#[case::no_file(None, false)]
+fn groundcover_setting(dir: TempDir, #[case] text: Option<&str>, #[case] expected: bool) {
+    let cfg = dir.path().join("settings.cfg");
+    if let Some(text) = text {
+        touch(&cfg, text.as_bytes());
+    }
+    assert_eq!(groundcover_enabled(&cfg), expected);
 }
 
 fn noop() -> Rc<dyn Runner> {
     Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())))
 }
 
-#[test]
-fn strip_generated_removes_only_generated_plugins() {
-    let dir = tmp();
+#[rstest]
+fn strip_generated_removes_only_generated_plugins(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
     let cfg = OpenMWConfig {
         content: strings(&["Morrowind.esm", &tools::DELTA_OUTPUT.to_uppercase(), tools::LIGHTS_OUTPUT, "Mod.esp"]),
@@ -59,9 +64,8 @@ fn strip_generated_removes_only_generated_plugins() {
     assert!(result.data.contains(&pipe.settings.generated_dir));
 }
 
-#[test]
-fn clean_skips_lua_plugins_and_files_outside_moddata() {
-    let dir = tmp();
+#[rstest]
+fn clean_skips_lua_plugins_and_files_outside_moddata(dir: TempDir) {
     let runner = Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())));
     let pipe = pipeline(dir.path(), Options::default()).with_runner(runner.clone());
     let module = pipe.settings.mods_dir.join("coll/mod");
@@ -83,9 +87,8 @@ fn clean_skips_lua_plugins_and_files_outside_moddata() {
     assert!(logs.iter().any(|(_, l)| l.contains("cleaned 0 of 1")));
 }
 
-#[test]
-fn register_requires_existing_generated_files() {
-    let dir = tmp();
+#[rstest]
+fn register_requires_existing_generated_files(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
     assert!(pipe.register(&["Missing.omwaddon"], &[]).is_err());
     touch(&pipe.settings.generated_dir.join("Made.omwaddon"), b"x");
@@ -93,9 +96,8 @@ fn register_requires_existing_generated_files() {
     assert_eq!(pipe.load_cfg().unwrap().content, ["Made.omwaddon"]);
 }
 
-#[test]
-fn register_in_dry_run_skips_the_file_check() {
-    let dir = tmp();
+#[rstest]
+fn register_in_dry_run_skips_the_file_check(dir: TempDir) {
     let mut s = settings(dir.path());
     s.dry_run = true;
     let pipe = Pipeline::new(s, Options::default()).unwrap();
@@ -105,10 +107,9 @@ fn register_in_dry_run_skips_the_file_check() {
     assert!(!pipe.settings.openmw_cfg.exists());
 }
 
-#[test]
-fn configure_stops_without_morrowind_esm() {
-    // In Docker, a game folder that is not mounted looks empty. Do not write an openmw.cfg without the masters.
-    let dir = tmp();
+/// In Docker, a game folder that is not mounted looks empty. Do not write an openmw.cfg without the masters.
+#[rstest]
+fn configure_stops_without_morrowind_esm(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
     let err = pipe.configure().unwrap_err();
     assert!(err.to_string().contains("Morrowind.esm is not in"), "{err}");
@@ -117,9 +118,8 @@ fn configure_stops_without_morrowind_esm() {
     pipe.check_morrowind_data().unwrap();
 }
 
-#[test]
-fn run_checks_the_installation_first() {
-    let dir = tmp();
+#[rstest]
+fn run_checks_the_installation_first(dir: TempDir) {
     let mut pipe = pipeline(dir.path(), Options::default());
     // configure needs Morrowind.esm: stop before the long steps start (download would fail: no collection)
     let err = pipe.run(&[Step::Download, Step::Configure], None).unwrap_err();
@@ -139,9 +139,8 @@ fn run_checks_the_installation_first() {
     assert!(text.contains("Morrowind.ini is not at"));
 }
 
-#[test]
-fn full_offline() {
-    let dir = tmp();
+#[rstest]
+fn full_offline(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
     for name in ["Morrowind.esm", "Tribunal.esm", "Morrowind.bsa"] {
@@ -256,9 +255,8 @@ fn collection_with_order(s: &Settings, order: &[&str]) {
     );
 }
 
-#[test]
-fn sort_rules_apply_only_with_sort_plox() {
-    let dir = tmp();
+#[rstest]
+fn sort_rules_apply_only_with_sort_plox(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
     write_json(&s.overrides_file, &json!({"plox_rules": ["[Order]\na.esm\nb.esm"]}));
@@ -277,9 +275,8 @@ fn sort_rules_apply_only_with_sort_plox() {
     assert_eq!(rules, "[Order]\na.esm\nb.esm\n");
 }
 
-#[test]
-fn groundcover_tool_gets_no_userdata_token() {
-    let dir = tmp();
+#[rstest]
+fn groundcover_tool_gets_no_userdata_token(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
     touch(&s.openmw_cfg, b"data-local=\"?userdata?data\"\ndata=\"?userdata?data\"\n");
@@ -299,9 +296,8 @@ fn groundcover_tool_gets_no_userdata_token() {
     assert!(first.contains(&format!("data-local={}", quote(&path_str(&s.data_dir.join("data"))))));
 }
 
-#[test]
-fn collection_order_before_base_master_is_kept() {
-    let dir = tmp();
+#[rstest]
+fn collection_order_before_base_master_is_kept(dir: TempDir) {
     let s = settings(dir.path());
     for name in ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"] {
         touch(&s.morrowind_data.join(name), b"x");
@@ -317,9 +313,8 @@ fn collection_order_before_base_master_is_kept() {
     assert_eq!(OpenMWConfig::load(&s.openmw_cfg).unwrap().content, order);
 }
 
-#[test]
-fn groundcover_plugins_are_detected_and_moved_to_groundcover() {
-    let dir = tmp();
+#[rstest]
+fn groundcover_plugins_are_detected_and_moved_to_groundcover(dir: TempDir) {
     let s = settings(dir.path());
     touch(&s.morrowind_data.join("Morrowind.esm"), &tes3(&[]));
     let grass = cat(&[tes3(&[]), stat("g", "grass\\g.nif")]);
@@ -339,9 +334,8 @@ fn groundcover_plugins_are_detected_and_moved_to_groundcover() {
     assert!(cfg.content.contains(&"Manual.esp".to_string()));
 }
 
-#[test]
-fn textures_step_reports_and_writes_list() {
-    let dir = tmp();
+#[rstest]
+fn textures_step_reports_and_writes_list(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
     let module = s.mods_dir.join("coll/000 Facelift");
@@ -356,9 +350,8 @@ fn textures_step_reports_and_writes_list() {
     assert!(listing.contains("bh/bh_fp_hair\t000 Facelift\tb/hair.nif"));
 }
 
-#[test]
-fn edited_revision_is_picked_up() {
-    let dir = tmp();
+#[rstest]
+fn edited_revision_is_picked_up(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
     let client = Rc::new(FakeClient::default());
@@ -385,9 +378,8 @@ fn edited_revision_is_picked_up() {
     assert!(logs.iter().any(|(_, l)| l.contains("changed upstream")));
 }
 
-#[test]
-fn bundled_file_expression_cannot_leave_the_bundle() {
-    let dir = tmp();
+#[rstest]
+fn bundled_file_expression_cannot_leave_the_bundle(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
     touch(&s.state_dir.join("secret.txt"), b"secret");
@@ -406,9 +398,8 @@ fn bundled_file_expression_cannot_leave_the_bundle() {
     assert_eq!(fs::read_dir(&s.downloads_dir).unwrap().count(), 0);
 }
 
-#[test]
-fn lumenaire_settings_prefer_the_user_file() {
-    let dir = tmp();
+#[rstest]
+fn lumenaire_settings_prefer_the_user_file(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
     let defaults = pipe.lumenaire_settings().unwrap();
     assert_eq!(fs::read_to_string(&defaults).unwrap(), LUMENAIRE_DEFAULTS);
@@ -432,9 +423,8 @@ fn shipped_config_matches_bundled_defaults() {
     );
 }
 
-#[test]
-fn dedupe_downloads() {
-    let dir = tmp();
+#[rstest]
+fn dedupe_downloads(dir: TempDir) {
     let mut pipe = pipeline(dir.path(), Options::default());
     let d = &pipe.settings.downloads_dir.clone();
     touch(&d.join("Mod-1-0.7z"), b"same");
@@ -446,9 +436,8 @@ fn dedupe_downloads() {
     assert_eq!(crate::testutil::names_in(d), ["Mod-1-0.7z", "other.7z"]);
 }
 
-#[test]
-fn dedupe_dry_run_keeps_everything() {
-    let dir = tmp();
+#[rstest]
+fn dedupe_dry_run_keeps_everything(dir: TempDir) {
     let mut s = settings(dir.path());
     s.dry_run = true;
     s.ensure_dirs().unwrap();
@@ -460,9 +449,8 @@ fn dedupe_dry_run_keeps_everything() {
     assert_eq!(fs::read_dir(&s.downloads_dir).unwrap().count(), 2);
 }
 
-#[test]
-fn fresh_download_identical_to_existing_is_merged() {
-    let dir = tmp();
+#[rstest]
+fn fresh_download_identical_to_existing_is_merged(dir: TempDir) {
     let mut pipe = pipeline(dir.path(), Options::default());
     let d = pipe.settings.downloads_dir.clone();
     touch(&d.join("Mod-1.7z"), b"same");
@@ -472,9 +460,8 @@ fn fresh_download_identical_to_existing_is_merged() {
     assert!(!d.join("Mod-1-copy.7z").exists());
 }
 
-#[test]
-fn md5_cache_keeps_its_format() {
-    let dir = tmp();
+#[rstest]
+fn md5_cache_keeps_its_format(dir: TempDir) {
     let mut pipe = pipeline(dir.path(), Options::default());
     let archive = touch(&pipe.settings.downloads_dir.join("a.7z"), b"abc");
     let md5 = pipe.md5(&archive).unwrap();
@@ -484,9 +471,8 @@ fn md5_cache_keeps_its_format() {
     assert!(entry[1].is_f64());
 }
 
-#[test]
-fn dedupe_downloads_updates_the_md5_index() {
-    let dir = tmp();
+#[rstest]
+fn dedupe_downloads_updates_the_md5_index(dir: TempDir) {
     let mut pipe = pipeline(dir.path(), Options::default());
     let d = pipe.settings.downloads_dir.clone();
     touch(&d.join("a.7z"), b"same");

@@ -344,6 +344,7 @@ fn run(cli: Cli) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     fn parse(args: &[&str]) -> std::result::Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("mwpipe").chain(args.iter().copied()))
@@ -356,11 +357,11 @@ mod tests {
         assert!(err.contains("bogus, other"), "{err}");
     }
 
-    #[test]
-    fn parser_rejects_unknown_step_and_missing_command() {
-        for args in [&["run", "--steps", "bogus"][..], &[]] {
-            assert_eq!(parse(args).unwrap_err().exit_code(), 2, "{args:?}");
-        }
+    #[rstest]
+    #[case::unknown_step(&["run", "--steps", "bogus"])]
+    #[case::missing_command(&[])]
+    fn parser_rejects(#[case] args: &[&str]) {
+        assert_eq!(parse(args).unwrap_err().exit_code(), 2);
     }
 
     #[test]

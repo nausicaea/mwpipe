@@ -213,7 +213,10 @@ pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testutil::{tmp, touch};
+    use crate::testutil::dir;
+    use crate::testutil::touch;
+    use rstest::rstest;
+    use tempfile::TempDir;
 
     /// A stand-in for a NIF: binary noise around length-prefixed texture names.
     pub fn nif(textures: &[&str]) -> Vec<u8> {
@@ -260,26 +263,23 @@ pub(crate) mod tests {
         assert_eq!(refs, expected);
     }
 
-    #[test]
-    fn folder_outside_moddata_is_labelled_with_its_parent() {
-        let dir = tmp();
+    #[rstest]
+    fn folder_outside_moddata_is_labelled_with_its_parent(dir: TempDir) {
         let game = dir.path().join("Morrowind/Data Files");
         touch(&game.join("meshes/m.nif"), &nif(&["gone.dds"]));
         let result = scan_missing_textures(&[game], &[], &dir.path().join("ModData"));
         assert_eq!(result.by_mod(), BTreeMap::from([("Morrowind/Data Files".to_string(), vec!["gone".to_string()])]));
     }
 
-    #[test]
-    fn bsa_names_are_read() {
-        let dir = tmp();
+    #[rstest]
+    fn bsa_names_are_read(dir: TempDir) {
         let path = touch(&dir.path().join("a.bsa"), &bsa(&["textures\\tx_a.dds", "meshes\\m.nif"]));
         assert_eq!(bsa_names(&path), ["textures\\tx_a.dds", "meshes\\m.nif"]);
         assert!(bsa_names(&touch(&dir.path().join("junk.bsa"), b"x")).is_empty());
     }
 
-    #[test]
-    fn missing_found_per_mod_and_shadowed_meshes_ignored() {
-        let dir = tmp();
+    #[rstest]
+    fn missing_found_per_mod_and_shadowed_meshes_ignored(dir: TempDir) {
         let mods = dir.path().join("ModData");
         let (a, b) = (mods.join("coll/000 A"), mods.join("coll/001 B"));
         touch(&a.join("Meshes/hair.nif"), &nif(&["hair_ok.tga", "hair_gone.dds"]));
@@ -300,9 +300,8 @@ pub(crate) mod tests {
         assert!(logs[0].1.contains("4 scanned meshes"));
     }
 
-    #[test]
-    fn missing_textures_are_grouped_by_mod_and_written_to_a_file() {
-        let dir = tmp();
+    #[rstest]
+    fn missing_textures_are_grouped_by_mod_and_written_to_a_file(dir: TempDir) {
         let user = |m: &str, mesh: &str| vec![TextureUser { module: m.into(), mesh: mesh.into() }];
         let result = MissingTextures {
             meshes: 2,

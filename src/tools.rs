@@ -183,8 +183,11 @@ pub fn tes3cmd_clean(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testutil::{tmp, touch};
+    use crate::testutil::dir;
+    use crate::testutil::touch;
+    use rstest::rstest;
     use std::cell::RefCell;
+    use tempfile::TempDir;
 
     /// A `Runner` that calls a closure and records each command.
     pub struct FnRunner<F: Fn(&[String], &Path, &Path) -> Result<()>> {
@@ -209,9 +212,8 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn changed_plugin_is_backed_up_and_replaced() {
-        let dir = tmp();
+    #[rstest]
+    fn changed_plugin_is_backed_up_and_replaced(dir: TempDir) {
         let t = dir.path();
         let changed = touch(&t.join("mods/Changed.esp"), b"old");
         let same = touch(&t.join("mods/Same.esp"), b"same");
@@ -236,9 +238,8 @@ pub(crate) mod tests {
         assert!(t.join("ws/Morrowind.ini").exists());
     }
 
-    #[test]
-    fn dry_run_changes_nothing() {
-        let dir = tmp();
+    #[rstest]
+    fn dry_run_changes_nothing(dir: TempDir) {
         let t = dir.path();
         let plugin = touch(&t.join("mods/A.esp"), b"old");
         let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
@@ -256,9 +257,8 @@ pub(crate) mod tests {
         assert!(!t.join("backup").exists());
     }
 
-    #[test]
-    fn rules_file_written_and_removed() {
-        let dir = tmp();
+    #[rstest]
+    fn rules_file_written_and_removed(dir: TempDir) {
         let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
         let work = dir.path().join("work");
         let cfg = dir.path().join("openmw.cfg");

@@ -2,11 +2,14 @@ use super::manifest::make_bundle_with;
 use super::resolve::direct_name;
 use super::*;
 use crate::collection::Collection;
+use crate::testutil::dir;
 use crate::testutil::{FakeClient, settings, tmp, touch, zip_bytes};
 use crate::tools::tests::FnRunner;
 use crate::util::split_ext;
+use rstest::{fixture, rstest};
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use tempfile::TempDir;
 
 const MOD1: &str = "https://www.nexusmods.com/morrowind/mods/1\n";
 const MOD12: &str = "https://www.nexusmods.com/morrowind/mods/1\nhttps://www.nexusmods.com/morrowind/mods/2\n";
@@ -16,6 +19,7 @@ struct Env {
     settings: Settings,
 }
 
+#[fixture]
 fn env() -> Env {
     let dir = tmp();
     let s = settings(dir.path());
@@ -94,18 +98,16 @@ fn direct_names() {
     assert_eq!(direct_name("https://example.org/files/Thing-1.2.zip"), "Thing-1.2");
 }
 
-#[test]
-fn build_never_touches_the_real_moddata() {
-    let e = env();
+#[rstest]
+fn build_never_touches_the_real_moddata(#[from(env)] e: Env) {
     touch(&e.settings.mods_dir.join("my-test-list/000 Mod/keep.txt"), b"mine"); // what `mwpipe run` installed
     run_build(&e, MOD1, &no_upload("My Test List")).1.unwrap();
     assert_eq!(rglob(&e.settings.mods_dir, None), ["keep.txt"]);
     assert!(!rglob(&e.settings.state_dir.join("builds/my-test-list/ModData"), Some(".esp")).is_empty());
 }
 
-#[test]
-fn collection_id_without_name_uses_recorded_name() {
-    let e = env();
+#[rstest]
+fn collection_id_without_name_uses_recorded_name(#[from(env)] e: Env) {
     run_build(&e, MOD1, &BuildOptions { summary: "s".into(), ..opts(Some("Vanilla Cut")) }).1.unwrap();
     let known: Value =
         serde_json::from_str(&fs::read_to_string(e.settings.state_dir.join("collections.json")).unwrap()).unwrap();
@@ -115,18 +117,23 @@ fn collection_id_without_name_uses_recorded_name() {
     assert!(second.unwrap()["output_dir"].as_str().unwrap().contains("vanilla-cut"));
 }
 
-#[test]
-fn collection_by_slug_url_or_revision() {
+#[rstest]
+fn collection_by_slug_url_or_revision(
+    #[values("qheyjt", "qheyjt@1", "https://www.nexusmods.com/games/morrowind/collections/qheyjt")] reference: &str,
+) {
     let e = env();
+    let options = BuildOptions { collection_id: Some(reference.into()), ..opts(None) };
+    let (client, result) = run_build(&e, MOD1, &options);
+    assert_eq!(client.sent.borrow()[1].1.as_deref(), Some("77")); // a new revision of the numeric ID
+    assert_eq!(result.unwrap()["collection_id"], "77");
+    assert_eq!(sent_name(&client), "Fetcher's Almanac");
+}
+
+#[rstest]
+fn collection_reference_errors_and_own_name(#[from(env)] e: Env) {
     let by = |reference: &str, name: Option<&str>, text: &str| {
         run_build(&e, text, &BuildOptions { collection_id: Some(reference.into()), ..opts(name) })
     };
-    for reference in ["qheyjt", "qheyjt@1", "https://www.nexusmods.com/games/morrowind/collections/qheyjt"] {
-        let (client, result) = by(reference, None, MOD1);
-        assert_eq!(client.sent.borrow()[1].1.as_deref(), Some("77"), "{reference}"); // a new revision of the numeric ID
-        assert_eq!(result.unwrap()["collection_id"], "77");
-        assert_eq!(sent_name(&client), "Fetcher's Almanac");
-    }
     let (client, _) = by("qheyjt", Some("Own Name"), MOD1);
     assert_eq!(sent_name(&client), "Own Name");
     assert!(by("nosuch", None, MOD1).1.unwrap_err().to_string().contains("Cannot find collection nosuch"));
@@ -134,22 +141,19 @@ fn collection_by_slug_url_or_revision() {
     assert!(err.to_string().contains("is for morrowind, but the mod list is for skyrim"), "{err}");
 }
 
-#[test]
-fn collection_id_unknown_needs_name() {
-    let e = env();
+#[rstest]
+fn collection_id_unknown_needs_name(#[from(env)] e: Env) {
     assert!(run_build(&e, MOD1, &BuildOptions { collection_id: Some("999".into()), ..opts(None) }).1.is_err());
 }
 
-#[test]
-fn name_is_not_clobbered_by_disabled_plugins() {
-    let e = env();
+#[rstest]
+fn name_is_not_clobbered_by_disabled_plugins(#[from(env)] e: Env) {
     let (client, _) = run_build(&e, &format!("{MOD1}- some.esp\n"), &opts(Some("Real Name")));
     assert_eq!(sent_name(&client), "Real Name");
 }
 
-#[test]
-fn rerun_under_another_name_downloads_nothing() {
-    let e = env();
+#[rstest]
+fn rerun_under_another_name_downloads_nothing(#[from(env)] e: Env) {
     let (first, _) = run_build(&e, MOD1, &no_upload("First Name"));
     let (second, _) = run_build(&e, MOD1, &no_upload("Second Name"));
     assert_eq!(first.downloads.borrow().len(), 1);
@@ -157,9 +161,8 @@ fn rerun_under_another_name_downloads_nothing() {
     assert_eq!(fs::read_dir(&e.settings.downloads_dir).unwrap().count(), 1);
 }
 
-#[test]
-fn lost_index_adopts_files_by_name_and_size() {
-    let e = env();
+#[rstest]
+fn lost_index_adopts_files_by_name_and_size(#[from(env)] e: Env) {
     run_build(&e, MOD1, &no_upload("Some List")).1.unwrap();
     fs::remove_file(e.settings.cache_dir.join("archives.json")).unwrap();
     let (again, _) = run_build(&e, MOD1, &no_upload("Some List"));
@@ -167,9 +170,8 @@ fn lost_index_adopts_files_by_name_and_size() {
     assert_eq!(fs::read_dir(&e.settings.downloads_dir).unwrap().count(), 1);
 }
 
-#[test]
-fn direct_url_is_not_downloaded_twice() {
-    let e = env();
+#[rstest]
+fn direct_url_is_not_downloaded_twice(#[from(env)] e: Env) {
     let text = "https://gitlab.example/g/proj/-/package_files/77/download\n";
     let (first, _) = run_build(&e, text, &no_upload("A List"));
     fs::remove_file(e.settings.cache_dir.join("archives.json")).unwrap();
@@ -177,9 +179,8 @@ fn direct_url_is_not_downloaded_twice() {
     assert_eq!((first.downloads.borrow().len(), second.downloads.borrow().len()), (1, 0));
 }
 
-#[test]
-fn end_to_end() {
-    let e = env();
+#[rstest]
+fn end_to_end(#[from(env)] e: Env) {
     let (client, result) = run_build(&e, MOD12, &BuildOptions { summary: "s".into(), ..opts(Some("My Test List")) });
     let result = result.unwrap();
     assert_eq!(result["url"], "https://www.nexusmods.com/games/morrowind/collections/abc123");
@@ -219,9 +220,8 @@ fn end_to_end() {
     assert_eq!(coll.mods.iter().map(|m| m.key()).collect::<Vec<_>>(), ["1-10", "2-20"]);
 }
 
-#[test]
-fn variant_folders_are_installed_and_recorded() {
-    let e = env();
+#[rstest]
+fn variant_folders_are_installed_and_recorded(#[from(env)] e: Env) {
     let files = &[("00 Core/core.esp", "c"), ("01 Alt/alt.esp", "a"), ("02 Patch/patch.esp", "p")];
     // the picks come after the URL line they belong to, and need not be next to it
     let text = "https://www.nexusmods.com/morrowind/mods/1\n- nothing.esp\n\
@@ -259,9 +259,8 @@ fn variant_folders_are_installed_and_recorded() {
     assert_eq!(coll.mods[0].data_override(), ["01 Alt"]);
 }
 
-#[test]
-fn picks_for_several_files_of_one_mod() {
-    let e = env();
+#[rstest]
+fn picks_for_several_files_of_one_mod(#[from(env)] e: Env) {
     let variants = || -> crate::testutil::DownloadFn {
         Box::new(|url: &str, dest: &Path| {
             let stem = split_ext(&file_name(Path::new(url))).0.to_string();
@@ -284,9 +283,8 @@ fn picks_for_several_files_of_one_mod() {
     assert!(err.to_string().contains("file 12"), "{err}");
 }
 
-#[test]
-fn fomod_choices_are_applied_and_recorded() {
-    let e = env();
+#[rstest]
+fn fomod_choices_are_applied_and_recorded(#[from(env)] e: Env) {
     const XML: &str = r#"<config><installSteps><installStep name="Main"><optionalFileGroups>
         <group name="Pick" type="SelectExactlyOne"><plugins>
           <plugin name="A"><files><file source="a.esp"/></files></plugin>
@@ -313,9 +311,8 @@ fn fomod_choices_are_applied_and_recorded() {
     );
 }
 
-#[test]
-fn disabled_plugin_is_left_out_everywhere() {
-    let e = env();
+#[rstest]
+fn disabled_plugin_is_left_out_everywhere(#[from(env)] e: Env) {
     let client = client_with(archive(&[("Data Files/a.esp", "a"), ("Data Files/a (louder).esp", "b")]));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let seen2 = seen.clone();
@@ -336,9 +333,8 @@ fn disabled_plugin_is_left_out_everywhere() {
     assert!(coll.disabled_plugins().contains("a (louder).esp"));
 }
 
-#[test]
-fn install_puts_the_list_into_the_real_setup() {
-    let e = env();
+#[rstest]
+fn install_puts_the_list_into_the_real_setup(#[from(env)] e: Env) {
     let steps = vec![Step::Download, Step::Install, Step::Configure, Step::Sort];
     let (client, result) =
         run_build(&e, MOD12, &BuildOptions { install_steps: Some(steps), ..opts(Some("Test List")) });
@@ -360,9 +356,8 @@ fn install_puts_the_list_into_the_real_setup() {
     assert_eq!(content, ["Morrowind.esm", "2-20.esp", "1-10.esp"]); // the plox order of the build is kept
 }
 
-#[test]
-fn no_upload_and_new_revision() {
-    let e = env();
+#[rstest]
+fn no_upload_and_new_revision(#[from(env)] e: Env) {
     let (client, result) = run_build(&e, MOD1, &no_upload("Another List"));
     assert!(client.sent.borrow().is_empty());
     assert!(result.unwrap().get("url").is_none());
@@ -372,9 +367,8 @@ fn no_upload_and_new_revision() {
     assert!(result.unwrap().get("url").is_none());
 }
 
-#[test]
-fn direct_mod_and_cached_rerun() {
-    let e = env();
+#[rstest]
+fn direct_mod_and_cached_rerun(#[from(env)] e: Env) {
     let text = "https://www.nexusmods.com/morrowind/mods/1\nhttps://gitlab.com/modding-openmw/some-tool/-/package_files/99/download\n";
     let (client, result) = run_build(&e, text, &opts(Some("With Direct")));
     result.unwrap();
@@ -386,9 +380,8 @@ fn direct_mod_and_cached_rerun() {
     build_with(&e, &client, quiet(), text, &no_upload("With Direct")).unwrap();
 }
 
-#[test]
-fn unresolvable_mod() {
-    let e = env();
+#[rstest]
+fn unresolvable_mod(#[from(env)] e: Env) {
     let text = "https://www.nexusmods.com/morrowind/mods/1\nhttps://www.nexusmods.com/morrowind/mods/4\n";
     let err = run_build(&e, text, &opts(Some("Broken List"))).1.unwrap_err();
     assert!(err.to_string().contains("mods/4"), "{err}");
@@ -396,17 +389,15 @@ fn unresolvable_mod() {
     assert_eq!(result["mods"], 1);
 }
 
-#[test]
-fn name_limits() {
-    let e = env();
-    for bad in ["ab".to_string(), "x".repeat(37)] {
-        assert!(run_build(&e, MOD1, &opts(Some(&bad))).1.is_err());
-    }
+#[rstest]
+#[case::too_short("ab".to_string())]
+#[case::too_long("x".repeat(37))]
+fn name_limits(#[case] bad: String) {
+    assert!(run_build(&env(), MOD1, &opts(Some(&bad))).1.is_err());
 }
 
-#[test]
-fn build_keeps_only_plugin_files() {
-    let e = env();
+#[rstest]
+fn build_keeps_only_plugin_files(#[from(env)] e: Env) {
     let files = &[
         ("Data Files/a.esp", "a"),
         ("Data Files/readme.txt", "x"),
@@ -477,9 +468,8 @@ fn no_hint_when_pinned_or_single_file() {
     }
 }
 
-#[test]
-fn zip_bundle_roundtrip() {
-    let dir = tmp();
+#[rstest]
+fn zip_bundle_roundtrip(dir: TempDir) {
     let out = dir.path();
     touch(&out.join("collection.json"), br#"{"mods": []}"#);
     let bundle = make_bundle_with(out, None).unwrap();
@@ -495,9 +485,8 @@ fn zip_bundle_roundtrip() {
     assert_eq!(fs::read_to_string(out.join("x/collection.json")).unwrap(), r#"{"mods": []}"#);
 }
 
-#[test]
-fn seven_zip_command() {
-    let dir = tmp();
+#[rstest]
+fn seven_zip_command(dir: TempDir) {
     let out = dir.path().join("out");
     touch(&out.join("collection.json"), b"{}");
     let script = touch(&dir.path().join("bin/7z"), b"#!/bin/sh\necho \"$PWD $*\" > ../args.txt\n");

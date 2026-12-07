@@ -502,24 +502,32 @@ impl Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::tmp;
+    use crate::testutil::dir;
+    use rstest::rstest;
+    use tempfile::TempDir;
+
     use serde_json::json;
 
-    #[test]
-    fn source_and_rule_kinds() {
-        let kind = |v| serde_json::from_value::<Source>(json!({"type": v})).unwrap().kind;
-        assert_eq!(kind(json!("nexus")), SourceKind::Nexus);
-        assert_eq!(kind(json!("bundle")), SourceKind::Bundle);
-        assert_eq!(kind(json!("browse")), SourceKind::Other);
-        assert_eq!(kind(json!(5)), SourceKind::Other);
-        let rule = |v| serde_json::from_value::<ModRule>(json!({"type": v})).unwrap().kind;
-        assert_eq!(rule(json!("after")), RuleKind::After);
-        assert_eq!(rule(json!("requires")), RuleKind::Other);
+    #[rstest]
+    #[case::nexus(json!("nexus"), SourceKind::Nexus)]
+    #[case::bundle(json!("bundle"), SourceKind::Bundle)]
+    #[case::direct(json!("direct"), SourceKind::Direct)]
+    #[case::unknown(json!("browse"), SourceKind::Other)]
+    #[case::not_a_string(json!(5), SourceKind::Other)]
+    fn source_kinds(#[case] value: Value, #[case] expected: SourceKind) {
+        assert_eq!(serde_json::from_value::<Source>(json!({"type": value})).unwrap().kind, expected);
     }
 
-    #[test]
-    fn rules_order_the_mods() {
-        let dir = tmp();
+    #[rstest]
+    #[case::before("before", RuleKind::Before)]
+    #[case::after("after", RuleKind::After)]
+    #[case::unknown("requires", RuleKind::Other)]
+    fn rule_kinds(#[case] value: &str, #[case] expected: RuleKind) {
+        assert_eq!(serde_json::from_value::<ModRule>(json!({"type": value})).unwrap().kind, expected);
+    }
+
+    #[rstest]
+    fn rules_order_the_mods(dir: TempDir) {
         let path = dir.path().join("collection.json");
         let data = json!({"mods": [
             {"name": "A", "source": {"type": "nexus", "modId": 1, "fileId": 10}},
@@ -559,9 +567,8 @@ mod tests {
         assert_eq!(m.list_url(), "https://www.nexusmods.com/morrowind/mods/5?tab=files&file_id=7");
     }
 
-    #[test]
-    fn overrides_and_load_order() {
-        let dir = tmp();
+    #[rstest]
+    fn overrides_and_load_order(dir: TempDir) {
         let path = dir.path().join("collection.json");
         let data = json!({"mods": [
             {"name": "A", "source": {"type": "nexus", "modId": 1, "fileId": 10}, "mwpipe": {"data": ["x"]}},

@@ -5,8 +5,10 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
+use rstest::fixture;
 use serde::Serialize;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use crate::archives::DEFAULT_LIMIT;
 use crate::bail;
@@ -18,8 +20,14 @@ use crate::pipeline::{Options, Pipeline};
 use crate::settings::Settings;
 use crate::util::{Result, file_name, save_json, split_ext};
 
-pub fn tmp() -> tempfile::TempDir {
+pub fn tmp() -> TempDir {
     tempfile::tempdir().expect("a temporary directory")
+}
+
+/// rstest fixture: a temporary directory for one test. It is deleted at the end of the test.
+#[fixture]
+pub fn dir() -> TempDir {
+    tmp()
 }
 
 /// Write a file. Make the parent directories first.

@@ -31,7 +31,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `src/openmw_cfg.rs`, `src/tools.rs`, `src/textures.rs` | `openmw.cfg`, the external tools and the texture report. |
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util.rs`, `src/settings.rs` | Errors, logging, paths, JSON files; the settings and their defaults. |
-| `src/testutil.rs` | Test helpers: `FakeClient` (no network), `pipeline()`, `make_zip()`. |
+| `src/testutil.rs` | Test helpers: `FakeClient` (no network), the fixture `dir`, `pipeline()`, `make_zip()`. |
 | `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `compose.yaml`, the `Dockerfile` and the workflows. |
 | `data/` | Files that the binary contains (Lumenaire defaults, fallback keys). |
 | `modlists/`, `config/` | The mod lists of the maintainer and the example configuration. |
@@ -45,6 +45,8 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
   (`util::safe_join`, `util::is_inside`) and keep the size limits.
 - Send the API key only to `api.nexusmods.com`. Do not log the key. Do not add a flag that takes the key.
 - Tests do not use the network. Use `FakeClient` or a fake `Http`.
+- Write a test that checks one function with several inputs as an rstest table: `#[rstest]` with `#[case]`
+  (or `#[values]`). Use the fixture `testutil::dir` for a temporary directory.
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
 - Write `--help` text, log messages and documentation in ASD-STE100 (Simplified Technical English).
 - Update `README.md` when you change the behaviour that a user sees.

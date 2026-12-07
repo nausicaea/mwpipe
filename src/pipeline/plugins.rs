@@ -183,7 +183,10 @@ pub(super) fn drop_missing_masters(content: &[String], available: &Plugins) -> V
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testutil::{tmp, touch};
+    use crate::testutil::dir;
+    use crate::testutil::touch;
+    use rstest::rstest;
+    use tempfile::TempDir;
 
     pub(crate) fn tes3(masters: &[&str]) -> Vec<u8> {
         let mut subs = Vec::new();
@@ -228,9 +231,8 @@ pub(crate) mod tests {
         parts.concat()
     }
 
-    #[test]
-    fn plugins_by_name_later_directory_wins() {
-        let dir = tmp();
+    #[rstest]
+    fn plugins_by_name_later_directory_wins(dir: TempDir) {
         let t = dir.path();
         touch(&t.join("a/Same.esp"), b"x");
         let second = touch(&t.join("b/same.ESP"), b"x");
@@ -239,9 +241,8 @@ pub(crate) mod tests {
         assert_eq!(found.into_iter().collect::<Vec<_>>(), vec![("same.esp".to_string(), second)]);
     }
 
-    #[test]
-    fn groundcover_detection() {
-        let dir = tmp();
+    #[rstest]
+    fn groundcover_detection(dir: TempDir) {
         let cell = record(b"CELL", &[(b"NAME", b"\0"), (b"DATA", &[0u8; 12])]);
         let gmst = record(b"GMST", &[(b"NAME", b"x\0")]);
         let cut = stat("g", "grass\\g.nif");
@@ -266,9 +267,8 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn masters_read_and_missing_ones_dropped_transitively() {
-        let dir = tmp();
+    #[rstest]
+    fn masters_read_and_missing_ones_dropped_transitively(dir: TempDir) {
         let files: Vec<(&str, Vec<u8>)> = vec![
             ("Morrowind.esm", tes3(&[])),
             ("A.esp", tes3(&["Morrowind.esm"])),
@@ -287,9 +287,8 @@ pub(crate) mod tests {
         assert_eq!(kept, ["Morrowind.esm", "A.esp", "junk.esp"]);
     }
 
-    #[test]
-    fn lua_records_found_through_masters() {
-        let dir = tmp();
+    #[rstest]
+    fn lua_records_found_through_masters(dir: TempDir) {
         let lua = touch(&dir.path().join("lua.esp"), &cat(&[tes3(&["Morrowind.esm"]), b"LUAL".to_vec()]));
         let dep = touch(&dir.path().join("dep.esp"), &tes3(&["lua.esp"]));
         let other = touch(&dir.path().join("other.esp"), &tes3(&["Morrowind.esm"]));

@@ -1,5 +1,6 @@
 use super::http::{Response, encode_url, redirect};
 use super::*;
+use rstest::rstest;
 
 #[test]
 fn post_quantum_key_exchange_is_preferred() {
@@ -53,15 +54,19 @@ fn client(answers: Vec<Result<(u16, Value)>>) -> (NexusClient, FakeHttp) {
     (client, http)
 }
 
+#[rstest]
+#[case::url("https://www.nexusmods.com/games/morrowind/collections/8euesh", None)]
+#[case::nxm_link("nxm://morrowind/collections/8euesh/revisions/1", Some(1))]
+#[case::next_site("https://next.nexusmods.com/morrowind/collections/8euesh?tab=mods", None)]
+#[case::revision_query("https://www.nexusmods.com/morrowind/collections/8euesh?revision=4", Some(4))]
+#[case::slug_and_revision("8euesh@3", Some(3))]
+fn collection_refs(#[case] text: &str, #[case] revision: Option<u64>) {
+    let expected = CollectionRef { game: "morrowind".into(), slug: "8euesh".into(), revision };
+    assert_eq!(parse_collection_ref(text, "morrowind").unwrap(), expected);
+}
+
 #[test]
-fn collection_refs() {
-    let parse = |t: &str| parse_collection_ref(t, "morrowind").unwrap();
-    let r = |slug: &str, rev| CollectionRef { game: "morrowind".into(), slug: slug.into(), revision: rev };
-    assert_eq!(parse("https://www.nexusmods.com/games/morrowind/collections/8euesh"), r("8euesh", None));
-    assert_eq!(parse("nxm://morrowind/collections/8euesh/revisions/1"), r("8euesh", Some(1)));
-    assert_eq!(parse("https://next.nexusmods.com/morrowind/collections/8euesh?tab=mods"), r("8euesh", None));
-    assert_eq!(parse("https://www.nexusmods.com/morrowind/collections/8euesh?revision=4"), r("8euesh", Some(4)));
-    assert_eq!(parse("8euesh@3"), r("8euesh", Some(3)));
+fn bad_collection_ref() {
     assert!(parse_collection_ref("not a slug", "morrowind").is_err());
 }
 
@@ -128,21 +133,23 @@ fn mod_files_parses_v1_and_tolerates_errors() {
     assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", 5).is_empty());
 }
 
-#[test]
-fn the_key_goes_to_the_api_host_only() {
+#[rstest]
+fn the_key_goes_to_the_api_host_only(
+    #[values("https://cdn.example/x", "https://api.nexusmods.com.evil.example/x", "https://evil.example/x")] url: &str,
+) {
     let (c, http) = client(vec![]);
-    for url in ["https://cdn.example/x", "https://api.nexusmods.com.evil.example/x", "https://evil.example/x"] {
-        assert!(c.api(url, None, None).is_err(), "{url}");
-    }
+    assert!(c.api(url, None, None).is_err());
     assert!(http.sent.borrow().is_empty());
 }
 
+#[rstest]
+fn rejected_key_is_reported(#[values(401, 403)] code: u16) {
+    let (c, _) = client(vec![Ok((code, json!("detail")))]);
+    assert_eq!(c.api(&format!("{API_ROOT}/v1/users/validate.json"), None, None).unwrap_err().status(), Some(code));
+}
+
 #[test]
-fn status_codes_are_reported() {
-    for code in [401, 403] {
-        let (c, _) = client(vec![Ok((code, json!("detail")))]);
-        assert_eq!(c.api(&format!("{API_ROOT}/v1/users/validate.json"), None, None).unwrap_err().status(), Some(code));
-    }
+fn server_error_is_reported() {
     let (c, _) = client(vec![Ok((500, json!("server broke")))]);
     let err = c.api(&format!("{API_ROOT}/v1/x"), None, None).unwrap_err();
     assert_eq!(err.status(), Some(500));
