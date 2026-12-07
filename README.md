@@ -128,6 +128,8 @@ is the list `i-heart-vanilla`. The command does these steps:
    newest current Nexus file with that name and writes its `?file_id=`.
 3. It changes each data path of the list into a `+ url | folder` line. If two archives of a mod
    share a folder, the content preview of each Nexus file shows which archive has which data path.
+   Nexus has no content preview for many older files. If no data path of the list is in the folder of an
+   archive, OpenMW does not load the archive. Then mwpipe writes its line as a comment.
 4. It finds the newest package of the mods on `modding-openmw.gitlab.io`, and the archives that
    Modding-OpenMW.com keeps itself.
 5. It writes the load order of the list as `=` lines.

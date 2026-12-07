@@ -125,10 +125,15 @@ fn momw_list() -> Value {
          "data_paths": ["Shared", "Shared/000 Core"]},
         {"name": "Merged Folder", "url": "https://www.nexusmods.com/morrowind/mods/4",
          "download_info": [download("Part A", "Merged"), download("Part B", "Merged")], "data_paths": ["Merged"]},
+        {"name": "Unused Atlas", "url": "https://www.nexusmods.com/morrowind/mods/5",
+         "download_info": [download("Main", "UA/Main"), download("Atlas", "UA/Atlas")], "data_paths": ["UA/Main"]},
+        {"name": "No Previews", "url": "https://www.nexusmods.com/morrowind/mods/6",
+         "download_info": [download("One", "NP"), download("Two", "NP")], "data_paths": ["NP/A", "NP/B"]},
         {"name": "Harvest Lights", "url": "https://modding-openmw.gitlab.io/harvest-lights/",
          "download_info": [{"direct_download": "https://gitlab.com/modding-openmw/harvest-lights/-/package_files/9/download",
                             "file_name": null, "extract_to": "HarvestLights", "nexus_file_id": null, "pinned": false,
-                            "actions": [{"action": "remove", "path": "HarvestLights/readme.txt"}]}],
+                            "actions": [{"action": "remove", "path": "HarvestLights/readme.txt"},
+                                        {"action": "remove", "paths": (0..20).map(|n| format!("HarvestLights/textures/long_texture_name_{n:02}.dds")).collect::<Vec<_>>()}]}],
          "data_paths": ["HarvestLights"]},
         {"name": "Evil\n= evil.esp", "url": "https://www.nexusmods.com/morrowind/mods/3",
          "download_info": [download("Gone", "Evil")], "data_paths": ["Evil/../../outside"]},
@@ -161,6 +166,8 @@ fn fake_nexus() -> FakeClient {
     by_mod.insert(ModId(2), vec![with_preview(20, "Replacer", PREVIEW_A), with_preview(21, "Core Files", PREVIEW_B)]);
     by_mod.insert(ModId(3), vec![]);
     by_mod.insert(ModId(4), vec![file(40, "Part A", "MAIN", 1), file(41, "Part B", "MAIN", 1)]);
+    by_mod.insert(ModId(5), vec![file(50, "Main", "MAIN", 1), file(51, "Atlas", "MAIN", 1)]);
+    by_mod.insert(ModId(6), vec![file(60, "One", "MAIN", 1), file(61, "Two", "MAIN", 1)]);
     drop(by_mod);
     client
 }
@@ -203,6 +210,18 @@ fn import_writes_a_mod_list_that_build_collection_reads() {
     // two archives in one folder that is the only data path: each archive gives its root, without previews
     assert!(has("+ https://www.nexusmods.com/morrowind/mods/4?file_id=40 | ."));
     assert!(has("+ https://www.nexusmods.com/morrowind/mods/4?file_id=41 | ."));
+    // an archive in a folder without data paths: OpenMW does not load it, so it is a comment
+    assert!(has("+ https://www.nexusmods.com/morrowind/mods/5?file_id=50 | ."));
+    assert!(has("# The list does not use this archive: https://www.nexusmods.com/morrowind/mods/5?file_id=51"));
+    assert!(!text.contains("no data path uses https://www.nexusmods.com/morrowind/mods/5"));
+    // a shared folder without previews
+    assert!(has("# ! no archive has a content preview, so the data path is not assigned: NP/A"), "{text}");
+    // a long action: short in the log, complete in the mod list
+    assert!(text.contains("long_texture_name_19.dds"));
+    assert!(
+        logs.iter().any(|(_, l)| l.ends_with("MOMW action not applied: remove 20 paths (the mod list has them all)"))
+    );
+    assert!(logs.iter().all(|(_, l)| !l.contains("long_texture_name")));
     // a direct download; its action is not applied
     let direct = "https://gitlab.com/modding-openmw/harvest-lights/-/package_files/9/download";
     assert!(has(direct) && has(&format!("+ {direct} | .")));
@@ -224,17 +243,17 @@ fn import_writes_a_mod_list_that_build_collection_reads() {
     assert!(has("#   Grass.esp"));
     assert!(text.contains("The list sets 2 fallback= values."));
     assert!(text.contains("# ! mega.nz needs a browser; download it manually"));
-    assert!(text.contains("# 7 problems."), "{text}");
+    assert!(text.contains("# 12 problems."), "{text}");
     assert!(logs.iter().any(|(_, l)| l.contains("2 current Nexus files are named \"Plugins Patched\"")));
 
     let parsed = parse_mod_list(&text).unwrap();
-    assert_eq!(parsed.entries.len(), 8);
+    assert_eq!(parsed.entries.len(), 11);
     assert_eq!(
         parsed.load_order,
         ["Morrowind.esm", "adamantiumarmor.esp", "FMI_#Hash.esp", "harvest-lights.omwscripts"]
     );
     let folders: Vec<&PickTarget> = parsed.picks.iter().map(|p| &p.target).collect();
-    assert_eq!(folders.len(), 9);
+    assert_eq!(folders.len(), 10);
 }
 
 #[test]
@@ -268,7 +287,7 @@ fn previews_off_nexusmods_are_not_fetched() {
     let http = http();
     let text = crate::util::capture_logs(|| import_list(&http, &client, "test-list")).0.unwrap();
     assert!(http.sent.borrow().iter().all(|(u, _)| u != link));
-    assert!(text.contains("# ! no archive preview shows the data path Shared"));
+    assert!(text.contains("# ! no archive has a content preview, so the data path is not assigned: Shared"));
 }
 
 #[test]

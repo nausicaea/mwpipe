@@ -39,6 +39,8 @@ pub const MOMW_URL: &str = "https://modding-openmw.com";
 const GITLAB_API: &str = "https://gitlab.com/api/v4/projects/modding-openmw%2F";
 const BROWSER_ONLY: &[&str] = &["mega.nz", "www.mega.nz"];
 const ARCHIVE_SUFFIXES: &[&str] = &[".zip", ".7z", ".rar"];
+/// A MOMW action with a longer text is shortened in the log (the mod list has the full text).
+const ACTION_LOG_LIMIT: usize = 300;
 const JSON_LIMIT: u64 = 64 << 20;
 const PREVIEW_HOST_SUFFIX: &str = ".nexusmods.com";
 const OLD_CATEGORIES: &[&str] = &["OLD_VERSION", "ARCHIVED", "REMOVED"];
@@ -243,6 +245,7 @@ struct Archive {
     extract_to: String,
     preview_link: Option<String>,
     folders: Vec<String>,
+    unused: bool, // no data path of the list is in the archive folder: OpenMW does not load it
 }
 
 struct Importer<'a> {
@@ -257,10 +260,15 @@ struct Importer<'a> {
 impl Importer<'_> {
     /// Write a problem to the log and keep it for the summary. Return the comment line for the mod list.
     fn problem(&self, mod_name: &str, text: String) -> String {
-        let text = one_line(&text);
-        log::warn!("{mod_name}: {text}");
-        self.problems.borrow_mut().push(format!("{mod_name}: {text}"));
-        format!("# ! {text}")
+        self.problem_with_detail(mod_name, text.clone(), text)
+    }
+
+    /// As `problem`, but the log gets a short text and the mod list the full text.
+    fn problem_with_detail(&self, mod_name: &str, short: String, full: String) -> String {
+        let short = one_line(&short);
+        log::warn!("{mod_name}: {short}");
+        self.problems.borrow_mut().push(format!("{mod_name}: {short}"));
+        format!("# ! {}", one_line(&full))
     }
 
     fn mod_files(&self, game: &str, mod_id: ModId) -> Vec<ModFile> {
@@ -326,7 +334,7 @@ impl Importer<'_> {
     fn archive(&self, module: &MomwMod, name: &str, download: &Download, notes: &mut Vec<String>) -> Archive {
         let url = module.url.as_deref().unwrap_or_default();
         let extract_to = download.extract_to.as_deref().and_then(clean_path).unwrap_or_default();
-        let mut archive = Archive { line: None, extract_to, preview_link: None, folders: Vec::new() };
+        let mut archive = Archive { line: None, extract_to, preview_link: None, folders: Vec::new(), unused: false };
         if let Some(direct) = &download.direct_download {
             let parts = UrlParts::split(direct);
             match safe_part(direct, &[' ']).filter(|_| parts.scheme == "https") {
@@ -431,14 +439,32 @@ impl Importer<'_> {
                     .collect(),
             };
             if targets.is_empty() {
-                notes.push(self.problem(name, format!("no archive preview shows the data path {raw}")));
+                let has_preview =
+                    group.iter().any(|&i| archives[i].preview_link.as_deref().and_then(|l| self.preview(l)).is_some());
+                let text = if has_preview {
+                    format!("no archive preview shows the data path {raw}")
+                } else {
+                    format!("no archive has a content preview, so the data path is not assigned: {raw}")
+                };
+                notes.push(self.problem(name, text));
             }
             for i in targets {
                 archives[i].folders.push(folder.clone());
             }
         }
         if !data_paths.is_empty() {
-            for archive in archives.iter().filter(|a| a.line.is_some() && a.folders.is_empty()) {
+            // An archive folder that no data path touches: MOMW downloads the archive, but OpenMW does not load it.
+            let paths: Vec<String> = data_paths.iter().filter_map(|p| clean_path(p)).collect();
+            for archive in archives.iter_mut().filter(|a| a.line.is_some()) {
+                let dir = &archive.extract_to;
+                archive.unused = !paths
+                    .iter()
+                    .any(|p| p == dir || p.starts_with(&format!("{dir}/")) || dir.starts_with(&format!("{p}/")));
+                if archive.unused {
+                    log::info!("{name}: the list does not use {}", archive.line.as_deref().unwrap_or_default());
+                }
+            }
+            for archive in archives.iter().filter(|a| a.line.is_some() && a.folders.is_empty() && !a.unused) {
                 let line = archive.line.as_deref().unwrap_or_default();
                 notes.push(
                     self.problem(name, format!("no data path uses {line}; mwpipe will find its data folders itself")),
@@ -463,13 +489,24 @@ impl Importer<'_> {
         self.assign(&name, &module.data_paths, &mut archives, &mut notes);
         for archive in &archives {
             let Some(line) = &archive.line else { continue };
+            if archive.unused {
+                lines.push(format!("# The list does not use this archive: {line}"));
+                continue;
+            }
             lines.push(line.clone());
             lines.extend(archive.folders.iter().map(|f| format!("+ {line} | {f}")));
         }
         for download in &module.download_info {
             for action in &download.actions {
-                let action = one_line(&serde_json::to_string(action).unwrap_or_default());
-                notes.push(self.problem(&name, format!("MOMW action not applied: {action}")));
+                let full = format!("MOMW action not applied: {}", serde_json::to_string(action).unwrap_or_default());
+                let short = match action.get("paths").and_then(Value::as_array) {
+                    Some(paths) if full.len() > ACTION_LOG_LIMIT => {
+                        let kind = action.get("action").and_then(Value::as_str).unwrap_or("?");
+                        format!("MOMW action not applied: {kind} {} paths (the mod list has them all)", paths.len())
+                    }
+                    _ => full.clone(),
+                };
+                notes.push(self.problem_with_detail(&name, short, full));
             }
         }
         if module.usage_notes.as_deref().is_some_and(|n| !n.trim().is_empty()) && !page.is_empty() {
