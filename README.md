@@ -139,7 +139,7 @@ correct manually:
 
 - a mod that you must download manually (for example, from mega.nz or from a web page);
 - an action of Modding-OpenMW.com that mwpipe does not do (remove or rename a file, `tes3cmd clean` of
-  one plugin). For a `clean` action, use a cleaned version of the plugin;
+  one plugin). To clean the plugins, use `run --clean`;
 - a data path that mwpipe cannot give to an archive.
 
 mwpipe does not import the `fallback=` values and the groundcover plugins of the list. mwpipe finds the
