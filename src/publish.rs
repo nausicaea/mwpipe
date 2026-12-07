@@ -80,7 +80,7 @@ impl ListedMod {
     pub fn choices(&self) -> Option<Choices> {
         let mut steps: IndexMap<&str, IndexMap<&str, Vec<Choice>>> = IndexMap::new();
         for pick in &self.fomod {
-            let choice = Choice { name: Some(pick.option.clone()), idx: None };
+            let choice = Choice { name: Some(pick.option.clone()), index: None };
             steps.entry(&pick.step).or_default().entry(&pick.group).or_default().push(choice);
         }
         if steps.is_empty() {
@@ -283,7 +283,7 @@ pub fn fetch_archives(
         None => BTreeMap::new(),
     };
     index.extend(load_json_or_default::<BTreeMap<String, ArchiveRecord>>(index_file)?);
-    let downloads = pipe.s.downloads_dir.clone();
+    let downloads = pipe.settings.downloads_dir.clone();
     for module in mods.iter_mut() {
         let key = module.cache_key();
         if let Some(record) = index.get(&key) {
@@ -934,14 +934,14 @@ mod tests {
 
     struct Env {
         _dir: tempfile::TempDir,
-        s: Settings,
+        settings: Settings,
     }
 
     fn env() -> Env {
         let dir = tmp();
         let s = settings(dir.path());
         touch(&s.morrowind_data.join("Morrowind.esm"), b"x");
-        Env { _dir: dir, s }
+        Env { _dir: dir, settings: s }
     }
 
     /// A fake plox: reverse the plugin order, like a real re-sort.
@@ -975,7 +975,7 @@ mod tests {
         text: &str,
         o: &BuildOptions,
     ) -> Result<Value> {
-        let result = crate::util::capture_logs(|| build_collection(&e.s, client.clone(), runner, text, o)).0;
+        let result = crate::util::capture_logs(|| build_collection(&e.settings, client.clone(), runner, text, o)).0;
         result.map(|r| serde_json::to_value(r).unwrap())
     }
 
@@ -1028,10 +1028,10 @@ mod tests {
     #[test]
     fn build_never_touches_the_real_moddata() {
         let e = env();
-        touch(&e.s.mods_dir.join("my-test-list/000 Mod/keep.txt"), b"mine"); // what `mwpipe run` installed
+        touch(&e.settings.mods_dir.join("my-test-list/000 Mod/keep.txt"), b"mine"); // what `mwpipe run` installed
         run_build(&e, MOD1, &no_upload("My Test List")).1.unwrap();
-        assert_eq!(rglob(&e.s.mods_dir, None), ["keep.txt"]);
-        assert!(!rglob(&e.s.state_dir.join("builds/my-test-list/ModData"), Some(".esp")).is_empty());
+        assert_eq!(rglob(&e.settings.mods_dir, None), ["keep.txt"]);
+        assert!(!rglob(&e.settings.state_dir.join("builds/my-test-list/ModData"), Some(".esp")).is_empty());
     }
 
     #[test]
@@ -1039,7 +1039,7 @@ mod tests {
         let e = env();
         run_build(&e, MOD1, &BuildOptions { summary: "s".into(), ..opts(Some("Vanilla Cut")) }).1.unwrap();
         let known: Value =
-            serde_json::from_str(&fs::read_to_string(e.s.state_dir.join("collections.json")).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(e.settings.state_dir.join("collections.json")).unwrap()).unwrap();
         assert_eq!(known["42"]["name"], "Vanilla Cut");
         let (client, second) = run_build(&e, MOD1, &BuildOptions { collection_id: Some("42".into()), ..opts(None) });
         assert_eq!(client.sent.borrow()[1].1.as_deref(), Some("42"));
@@ -1085,17 +1085,17 @@ mod tests {
         let (second, _) = run_build(&e, MOD1, &no_upload("Second Name"));
         assert_eq!(first.downloads.borrow().len(), 1);
         assert!(second.downloads.borrow().is_empty());
-        assert_eq!(fs::read_dir(&e.s.downloads_dir).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&e.settings.downloads_dir).unwrap().count(), 1);
     }
 
     #[test]
     fn lost_index_adopts_files_by_name_and_size() {
         let e = env();
         run_build(&e, MOD1, &no_upload("Some List")).1.unwrap();
-        fs::remove_file(e.s.cache_dir.join("archives.json")).unwrap();
+        fs::remove_file(e.settings.cache_dir.join("archives.json")).unwrap();
         let (again, _) = run_build(&e, MOD1, &no_upload("Some List"));
         assert!(again.downloads.borrow().is_empty());
-        assert_eq!(fs::read_dir(&e.s.downloads_dir).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&e.settings.downloads_dir).unwrap().count(), 1);
     }
 
     #[test]
@@ -1103,7 +1103,7 @@ mod tests {
         let e = env();
         let text = "https://gitlab.example/g/proj/-/package_files/77/download\n";
         let (first, _) = run_build(&e, text, &no_upload("A List"));
-        fs::remove_file(e.s.cache_dir.join("archives.json")).unwrap();
+        fs::remove_file(e.settings.cache_dir.join("archives.json")).unwrap();
         let (second, _) = run_build(&e, text, &no_upload("B List"));
         assert_eq!((first.downloads.borrow().len(), second.downloads.borrow().len()), (1, 0));
     }
@@ -1116,7 +1116,7 @@ mod tests {
         let result = result.unwrap();
         assert_eq!(result["url"], "https://www.nexusmods.com/games/morrowind/collections/abc123");
         assert_eq!(result["status"], "draft");
-        assert!(!e.s.openmw_cfg.exists(), "the openmw.cfg of the user must not be touched");
+        assert!(!e.settings.openmw_cfg.exists(), "the openmw.cfg of the user must not be touched");
 
         let sent = client.sent.borrow();
         let (upload, create) = (&sent[0], &sent[1]);
@@ -1162,8 +1162,9 @@ mod tests {
         for _ in 0..2 {
             // the second time, the unchanged mod is not installed again, but it is still listed
             let client = client_with(archive(files));
-            let (result, logs) =
-                crate::util::capture_logs(|| build_collection(&e.s, client, quiet(), text, &no_upload("Variants")));
+            let (result, logs) = crate::util::capture_logs(|| {
+                build_collection(&e.settings, client, quiet(), text, &no_upload("Variants"))
+            });
             let output: Vec<String> = logs.into_iter().map(|(_, l)| l).collect();
             let output = output.join("\n");
             assert!(
@@ -1228,7 +1229,7 @@ mod tests {
         let client = client_with(archive(&[("fomod/ModuleConfig.xml", XML), ("a.esp", "a"), ("b.esp", "b")]));
         let text = "+ https://www.nexusmods.com/morrowind/mods/1 | Main > Pick > B\nhttps://www.nexusmods.com/morrowind/mods/1\n";
         let (result, logs) =
-            crate::util::capture_logs(|| build_collection(&e.s, client, quiet(), text, &no_upload("Fomod")));
+            crate::util::capture_logs(|| build_collection(&e.settings, client, quiet(), text, &no_upload("Fomod")));
         let output: Vec<String> = logs.into_iter().map(|(_, l)| l).collect();
         let output = output.join("\n");
         assert!(output.contains("[ ] Main > Pick > A"));
@@ -1258,7 +1259,7 @@ mod tests {
         }));
         let text = "https://www.nexusmods.com/morrowind/mods/1\n- a (louder).esp\n- typo.esp\n";
         let (result, logs) =
-            crate::util::capture_logs(|| build_collection(&e.s, client, runner, text, &no_upload("Either Or")));
+            crate::util::capture_logs(|| build_collection(&e.settings, client, runner, text, &no_upload("Either Or")));
         assert!(seen.borrow()[0].contains("a.esp"));
         assert!(!seen.borrow()[0].contains("louder")); // plox never saw the alternative, so it reports no conflict
         assert!(logs.iter().any(|(level, l)| *level == log::Level::Warn && l.contains("typo.esp")));
@@ -1277,18 +1278,18 @@ mod tests {
             run_build(&e, MOD12, &BuildOptions { install_steps: Some(steps), ..opts(Some("Test List")) });
         let result = result.unwrap();
         assert!(client.sent.borrow().is_empty(), "--install must not upload");
-        assert_eq!(result["installed"], json!(e.s.mods_dir.join("test-list")));
+        assert_eq!(result["installed"], json!(e.settings.mods_dir.join("test-list")));
         let current: Value =
-            serde_json::from_str(&fs::read_to_string(e.s.state_dir.join("current.json")).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(e.settings.state_dir.join("current.json")).unwrap()).unwrap();
         assert_eq!((&current["name"], &current["dir"]), (&json!("Test List"), &json!("collections/modlist-test-list")));
         assert_eq!(
-            fs::read_to_string(e.s.state_dir.join("collections/modlist-test-list/collection.json")).unwrap(),
+            fs::read_to_string(e.settings.state_dir.join("collections/modlist-test-list/collection.json")).unwrap(),
             fs::read_to_string(out(&result).join("collection.json")).unwrap()
         );
-        let mut installed = rglob(&e.s.mods_dir.join("test-list"), Some(".esp"));
+        let mut installed = rglob(&e.settings.mods_dir.join("test-list"), Some(".esp"));
         installed.sort();
         assert_eq!(installed, ["1-10.esp", "2-20.esp"]);
-        let cfg = fs::read_to_string(&e.s.openmw_cfg).unwrap();
+        let cfg = fs::read_to_string(&e.settings.openmw_cfg).unwrap();
         let content: Vec<&str> = cfg.lines().filter_map(|l| l.strip_prefix("content=")).collect();
         assert_eq!(content, ["Morrowind.esm", "2-20.esp", "1-10.esp"]); // the plox order of the build is kept
     }
@@ -1350,8 +1351,8 @@ mod tests {
             // rebuild: the skip path must also keep only the plugins
             build_with(&e, &client_with(archive(files)), quiet(), MOD1, &no_upload("Slim List")).unwrap();
         }
-        let mut found = rglob(&e.s.mods_dir, None);
-        found.extend(rglob(&e.s.state_dir.join("builds/slim-list/ModData"), None));
+        let mut found = rglob(&e.settings.mods_dir, None);
+        found.extend(rglob(&e.settings.state_dir.join("builds/slim-list/ModData"), None));
         assert_eq!(found, ["a.esp"]);
     }
 

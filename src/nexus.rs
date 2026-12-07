@@ -502,7 +502,7 @@ pub trait Nexus {
 
 /// Client for the Nexus APIs. It sends the API key only to api.nexusmods.com.
 pub struct NexusClient {
-    key: String,
+    api_key: String,
     user: OnceCell<User>, // the answer of the first user() call
     http: Box<dyn Http>,
     sleep: fn(Duration),
@@ -514,7 +514,7 @@ impl NexusClient {
     }
 
     pub fn with_http(api_key: &str, http: Box<dyn Http>) -> Self {
-        NexusClient { key: api_key.to_string(), user: OnceCell::new(), http, sleep: std::thread::sleep }
+        NexusClient { api_key: api_key.to_string(), user: OnceCell::new(), http, sleep: std::thread::sleep }
     }
 
     /// Call the API and parse the answer.
@@ -534,7 +534,7 @@ impl NexusClient {
         }
         let version = env!("CARGO_PKG_VERSION");
         let mut headers: Vec<(String, String)> = [
-            ("apikey", self.key.as_str()),
+            ("apikey", self.api_key.as_str()),
             ("accept", "application/json"),
             ("user-agent", &user_agent()),
             ("application-name", "mwpipe"),

@@ -240,8 +240,8 @@ pub type Plugins = IndexMap<String, PathBuf>;
 
 /// Runs the pipeline steps. `run` calls the steps in the order of `Step::ALL`.
 pub struct Pipeline {
-    pub s: Settings,
-    pub opts: Options,
+    pub settings: Settings,
+    pub options: Options,
     client_factory: Option<ClientFactory>,
     client: Option<Rc<dyn Nexus>>, // made by client_factory on first use
     runner: Rc<dyn Runner>,
@@ -254,14 +254,14 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn new(settings: Settings, opts: Options) -> Result<Self> {
+    pub fn new(settings: Settings, options: Options) -> Result<Self> {
         Ok(Pipeline {
             overrides: load_json_or_default(&settings.overrides_file)?,
             current_file: settings.state_dir.join("current.json"),
             manifest_file: settings.state_dir.join("manifest.json"),
             md5_cache_file: settings.cache_dir.join("md5-cache.json"),
-            s: settings,
-            opts,
+            settings,
+            options,
             client_factory: None,
             client: None,
             runner: Rc::new(SystemRunner),
@@ -301,16 +301,23 @@ impl Pipeline {
 
     fn collection_dir(&self) -> Result<PathBuf> {
         // stored relative to state_dir; absolute also works
-        Ok(self.s.state_dir.join(self.current()?.dir))
+        Ok(self.settings.state_dir.join(self.current()?.dir))
     }
 
     pub fn collection(&self) -> Result<Collection> {
-        Collection::load(&self.collection_dir()?.join("collection.json"), &self.overrides, self.opts.include_optional)
+        Collection::load(
+            &self.collection_dir()?.join("collection.json"),
+            &self.overrides,
+            self.options.include_optional,
+        )
     }
 
     /// The archives in the downloads directory, sorted, without unfinished downloads.
     fn download_files(&self) -> Vec<PathBuf> {
-        sorted_dir(&self.s.downloads_dir).into_iter().filter(|f| f.is_file() && ext_lower(f) != ".part").collect()
+        sorted_dir(&self.settings.downloads_dir)
+            .into_iter()
+            .filter(|f| f.is_file() && ext_lower(f) != ".part")
+            .collect()
     }
 
     /// Remove identical archives from the downloads directory.
@@ -347,9 +354,9 @@ impl Pipeline {
                     }
                 };
                 for f in drop {
-                    let verb = if self.s.dry_run { "would remove " } else { "removing " };
+                    let verb = if self.settings.dry_run { "would remove " } else { "removing " };
                     log::info!("{verb}duplicate {} == {}", file_name(&f), file_name(&keep));
-                    if !self.s.dry_run {
+                    if !self.settings.dry_run {
                         fs::remove_file(&f).ctx(&f)?;
                         self.md5_index = None; // the index can point at the removed file
                     }
@@ -407,16 +414,16 @@ impl Pipeline {
     }
 
     pub fn load_cfg(&self) -> Result<OpenMWConfig> {
-        let mut cfg = OpenMWConfig::load(&self.s.openmw_cfg)?;
+        let mut cfg = OpenMWConfig::load(&self.settings.openmw_cfg)?;
         if cfg.is_global() {
             log::warn!(
                 "{} is the global openmw.cfg of OpenMW. Set OPENMW_CONFIG_DIR to the directory of the user openmw.cfg \
                  (for example ~/.config/openmw). OpenMW reads both files, so data= and content= values in both files \
                  can cause problems.",
-                self.s.openmw_cfg.display()
+                self.settings.openmw_cfg.display()
             );
         }
-        let count = cfg.resolve_userdata(&self.s.data_dir);
+        let count = cfg.resolve_userdata(&self.settings.data_dir);
         if count > 0 {
             log::info!("openmw.cfg: replaced ?userdata? in {count} paths (some tools cannot read it)");
         }
@@ -424,11 +431,11 @@ impl Pipeline {
     }
 
     pub fn save_cfg(&self, cfg: &OpenMWConfig) -> Result<()> {
-        if self.s.dry_run {
-            log::info!("[dry-run] would write {}:\n{}", self.s.openmw_cfg.display(), cfg.render()?);
+        if self.settings.dry_run {
+            log::info!("[dry-run] would write {}:\n{}", self.settings.openmw_cfg.display(), cfg.render()?);
             return Ok(());
         }
-        cfg.save(&self.s.openmw_cfg, Some(&self.s.state_dir.join("backups")))
+        cfg.save(&self.settings.openmw_cfg, Some(&self.settings.state_dir.join("backups")))
     }
 
     // -- steps -------------------------------------------------------------------------------------
@@ -438,14 +445,14 @@ impl Pipeline {
         client.require_premium()?; // fail before downloading anything
         let CollectionArchive { url, revision, collection_name: name } = client.collection_archive(reference)?;
         let suffix = split_ext(&filename_from_url(&url, "x.7z")).1.to_string();
-        let archive = self.s.downloads_dir.join(format!("collection-{}-{revision}{suffix}", reference.slug));
+        let archive = self.settings.downloads_dir.join(format!("collection-{}-{revision}{suffix}", reference.slug));
         let previous = if archive.exists() { Some(md5sum(&archive)?) } else { None };
         client.download(&url, &archive, None)?; // always: Nexus edits a draft revision in place, so a cached copy goes stale
         if previous.is_some_and(|p| p != md5sum(&archive).unwrap_or_default()) {
             log::info!("collection {} revision {revision} changed upstream since the last run", reference.slug);
         }
-        let target = self.s.state_dir.join("collections").join(format!("{}-{revision}", reference.slug));
-        extract(&archive, &target, self.s.extract_limit)?;
+        let target = self.settings.state_dir.join("collections").join(format!("{}-{revision}", reference.slug));
+        extract(&archive, &target, self.settings.extract_limit)?;
         let mut manifests: Vec<PathBuf> =
             walk_files(&target).into_iter().filter(|p| file_name(p) == "collection.json").collect();
         manifests.sort_by_key(|p| p.components().count());
@@ -453,7 +460,7 @@ impl Pipeline {
             bail!("{} does not contain collection.json", file_name(&archive));
         };
         let dir = manifest.parent().unwrap_or(&target);
-        let rel = dir.strip_prefix(&self.s.state_dir).unwrap_or(dir);
+        let rel = dir.strip_prefix(&self.settings.state_dir).unwrap_or(dir);
         let current = Current {
             slug: reference.slug.clone(),
             game: reference.game.clone(),
@@ -484,10 +491,10 @@ impl Pipeline {
         if !missing.is_empty() {
             let report = format!(
                 "These mods are not hosted on Nexus. Download them by hand into {} (mwpipe matches them by MD5) and run again:\n{}",
-                self.s.downloads_dir.display(),
+                self.settings.downloads_dir.display(),
                 missing.join("\n")
             );
-            if !self.opts.allow_missing {
+            if !self.options.allow_missing {
                 return Err(Error::new(report));
             }
             log::warn!("{report}");
@@ -523,7 +530,7 @@ impl Pipeline {
                 let Some(bundled) = bundled else {
                     bail!("the bundled file for {} is not in the collection", module.name);
                 };
-                let dest = self.s.downloads_dir.join(file_name(&bundled));
+                let dest = self.settings.downloads_dir.join(file_name(&bundled));
                 fs::copy(&bundled, &dest).ctx(&bundled)?;
                 Ok(())
             }
@@ -542,11 +549,11 @@ impl Pipeline {
     fn download_url(&mut self, module: &Mod, url: &str) -> Result<()> {
         let key = module.key();
         let name = filename_from_url(url, &format!("{key}.archive"));
-        if self.s.dry_run {
+        if self.settings.dry_run {
             log::info!("[dry-run] would download {name}");
             return Ok(());
         }
-        let mut dest = self.s.downloads_dir.join(&name);
+        let mut dest = self.settings.downloads_dir.join(&name);
         if dest.exists() {
             dest = dest.with_file_name(format!("{key}-{name}")); // same name, different content: keep both
         }
@@ -564,22 +571,22 @@ impl Pipeline {
         let collection_dir = if current.name.is_empty() { current.slug } else { collection_dir_name(&current.name) };
         for module in &mods {
             let Some(archive) = self.find_archive(module)? else {
-                if self.opts.allow_missing {
+                if self.options.allow_missing {
                     log::warn!("not installed (archive is missing): {}", module.name);
                     continue;
                 }
                 bail!("The archive for {} is missing. Run the download step.", module.name);
             };
-            let mod_dir = self.s.mods_dir.join(&collection_dir).join(module.dir_name());
+            let mod_dir = self.settings.mods_dir.join(&collection_dir).join(module.dir_name());
             let spec = spec_hash(module, &self.md5(&archive)?);
             let key = module.key();
             if let Some(previous) = manifest.mods.get(&key).filter(|p| p.spec == spec)
                 && previous.roots.iter().all(|r| r.is_dir())
             {
-                if self.opts.plugins_only && !self.s.dry_run {
+                if self.options.plugins_only && !self.settings.dry_run {
                     prune_to_plugins(&previous.roots)?; // also slims installs from before this existed
                 }
-                if self.opts.show_options && !previous.options.is_empty() {
+                if self.options.show_options && !previous.options.is_empty() {
                     log::info!("{}", previous.options.join("\n")); // recorded when it was installed
                 }
                 installed.insert(key, previous.clone());
@@ -589,7 +596,7 @@ impl Pipeline {
                 log::warn!("{}: mwpipe does not apply the binary patches from the collection", module.name);
             }
             log::info!("installing {}", module.name);
-            if self.s.dry_run {
+            if self.settings.dry_run {
                 continue;
             }
             let mut hints = Vec::new();
@@ -597,16 +604,16 @@ impl Pipeline {
                 module,
                 &archive,
                 &mod_dir,
-                &self.s.cache_dir.join("scratch"),
-                self.opts.show_options.then_some(&mut hints),
-                self.s.extract_limit,
+                &self.settings.cache_dir.join("scratch"),
+                self.options.show_options.then_some(&mut hints),
+                self.settings.extract_limit,
             )?;
             if !hints.is_empty() {
                 log::info!("{}", hints.join("\n"));
             }
-            if self.opts.plugins_only {
+            if self.options.plugins_only {
                 prune_to_plugins(&roots)?;
-            } else if self.opts.lowercase_dds {
+            } else if self.options.lowercase_dds {
                 lowercase_textures(&mod_dir)?;
             }
             installed.insert(key, Installed { name: module.name.clone(), spec, roots, options: hints });
@@ -615,7 +622,7 @@ impl Pipeline {
             save_json(&self.manifest_file, &all)?;
         }
         // Store the data order for `configure`. Remove the mods that are no longer in the collection.
-        if !self.s.dry_run {
+        if !self.settings.dry_run {
             let order = mods.iter().filter_map(|m| installed.get(&m.key())).flat_map(|e| e.roots.clone()).collect();
             save_json(&self.manifest_file, &Manifest { order: Some(order), mods: installed })?;
         }
@@ -623,7 +630,7 @@ impl Pipeline {
     }
 
     fn morrowind_files(&self) -> HashSet<String> {
-        sorted_dir(&self.s.morrowind_data).iter().map(|p| file_name(p).to_lowercase()).collect()
+        sorted_dir(&self.settings.morrowind_data).iter().map(|p| file_name(p).to_lowercase()).collect()
     }
 
     /// Stop if Morrowind.esm is not in the vanilla data folder. Without it, every plugin misses a master.
@@ -633,7 +640,7 @@ impl Pipeline {
                 "Morrowind.esm is not in {}. Set MORROWIND_DATA_FILES in .env to the folder that contains Morrowind.esm \
                  and Morrowind.bsa. In Docker, mwpipe.sh mounts that folder; if you run 'docker compose' directly, use \
                  the compose.yaml of this version.",
-                self.s.morrowind_data.display()
+                self.settings.morrowind_data.display()
             );
         }
         Ok(())
@@ -651,25 +658,25 @@ impl Pipeline {
             }
             log::warn!(
                 "Morrowind.esm is not in {}. Set MORROWIND_DATA_FILES in .env.",
-                self.s.morrowind_data.display()
+                self.settings.morrowind_data.display()
             );
             return Ok(());
         }
-        log::info!("Morrowind installation: {}", self.s.morrowind_data.display());
+        log::info!("Morrowind installation: {}", self.settings.morrowind_data.display());
         let missing: Vec<&str> =
             BASE_MASTERS.iter().chain(BASE_ARCHIVES).filter(|n| !files.contains(&n.to_lowercase())).copied().collect();
         if !missing.is_empty() {
             log::warn!(
                 "{} does not have {}. Plugins that need them are skipped.",
-                self.s.morrowind_data.display(),
+                self.settings.morrowind_data.display(),
                 missing.join(", ")
             );
         }
-        if configure && !self.s.morrowind_ini.is_file() {
+        if configure && !self.settings.morrowind_ini.is_file() {
             log::warn!(
                 "Morrowind.ini is not at {}. mwpipe uses only the fallback= values in openmw.cfg. \
                  To change the path, set MORROWIND_INI in .env.",
-                self.s.morrowind_ini.display()
+                self.settings.morrowind_ini.display()
             );
         }
         Ok(())
@@ -681,13 +688,16 @@ impl Pipeline {
         self.check_morrowind_data()?;
         let mut cfg = self.load_cfg()?;
 
-        cfg.data = std::iter::once(self.s.morrowind_data.clone())
+        cfg.data = std::iter::once(self.settings.morrowind_data.clone())
             .chain(mod_roots.iter().cloned())
             .chain(self.overrides.extra_data.iter().cloned())
-            .chain(std::iter::once(self.s.generated_dir.clone()))
+            .chain(std::iter::once(self.settings.generated_dir.clone()))
             .collect();
-        cfg.archives =
-            BASE_ARCHIVES.iter().filter(|a| self.s.morrowind_data.join(a).exists()).map(|a| a.to_string()).collect();
+        cfg.archives = BASE_ARCHIVES
+            .iter()
+            .filter(|a| self.settings.morrowind_data.join(a).exists())
+            .map(|a| a.to_string())
+            .collect();
         for root in &mod_roots {
             cfg.archives.extend(sorted_dir(root).iter().filter(|p| ext_lower(p) == ".bsa").map(|p| file_name(p)));
         }
@@ -750,22 +760,22 @@ impl Pipeline {
         // values of Morrowind.ini (fonts, weather, ...). Thus add each Morrowind.ini value that is missing, and
         // keep the values that are in openmw.cfg. Without FontColor_* values, the OpenMW Lua UI does not start.
         let existing = cfg.fallbacks();
-        if self.s.morrowind_ini.is_file() {
+        if self.settings.morrowind_ini.is_file() {
             let mut added = 0;
-            for (name, value) in import_ini_fallbacks(&self.s.morrowind_ini)? {
+            for (name, value) in import_ini_fallbacks(&self.settings.morrowind_ini)? {
                 if !existing.contains_key(&name) {
                     cfg.set_fallback(&name, &value);
                     added += 1;
                 }
             }
             if added > 0 {
-                log::info!("openmw.cfg: added {added} fallback= values from {}", self.s.morrowind_ini.display());
+                log::info!("openmw.cfg: added {added} fallback= values from {}", self.settings.morrowind_ini.display());
             }
         } else if !existing.keys().any(|name| name.starts_with("FontColor_")) {
             log::warn!(
                 "openmw.cfg has no fallback= values from Morrowind.ini and {} was not found; \
                  OpenMW and its Lua scripts will not work correctly without them",
-                self.s.morrowind_ini.display()
+                self.settings.morrowind_ini.display()
             );
         }
         for (name, value) in &self.overrides.fallback {
@@ -786,8 +796,11 @@ impl Pipeline {
         let available = plugins_by_name(&cfg.data);
         let plugins: Vec<PathBuf> =
             cfg.content.iter().filter_map(|c| available.get(&c.to_lowercase()).cloned()).collect();
-        let mut targets: Vec<PathBuf> =
-            plugins.iter().filter(|p| ext_lower(p) == ".esp" && p.starts_with(&self.s.mods_dir)).cloned().collect();
+        let mut targets: Vec<PathBuf> = plugins
+            .iter()
+            .filter(|p| ext_lower(p) == ".esp" && p.starts_with(&self.settings.mods_dir))
+            .cloned()
+            .collect();
         targets.retain(|p| {
             let lua = needs_lua_records(p, &available, &mut HashSet::new());
             if lua {
@@ -802,9 +815,9 @@ impl Pipeline {
             self.runner.as_ref(),
             &targets,
             &plugins,
-            &self.s.state_dir.join("tes3cmd"),
-            &self.s.state_dir.join("uncleaned-originals"),
-            self.s.dry_run,
+            &self.settings.state_dir.join("tes3cmd"),
+            &self.settings.state_dir.join("uncleaned-originals"),
+            self.settings.dry_run,
         )?;
         log::info!("tes3cmd cleaned {} of {} plugins", changed.len(), targets.len());
         Ok(())
@@ -816,8 +829,8 @@ impl Pipeline {
         let generated: HashSet<String> = tools::GENERATED_CONTENT.iter().map(|g| g.to_lowercase()).collect();
         cfg.content.retain(|c| !generated.contains(&c.to_lowercase()));
         cfg.groundcover.retain(|g| g.to_lowercase() != tools::GROUNDCOVER_PLUGIN.to_lowercase());
-        if !cfg.data.contains(&self.s.generated_dir) {
-            cfg.data.push(self.s.generated_dir.clone());
+        if !cfg.data.contains(&self.settings.generated_dir) {
+            cfg.data.push(self.settings.generated_dir.clone());
         }
         self.save_cfg(&cfg)
     }
@@ -831,7 +844,7 @@ impl Pipeline {
         let has_order = self.current_file.exists() && self.collection()?.plugin_order().is_some();
         let rules = &self.overrides.plox_rules;
         let added = !self.overrides.extra_content.is_empty();
-        let mode = self.opts.sort_mode;
+        let mode = self.options.sort_mode;
         if mode == SortMode::Collection || (mode == SortMode::Auto && has_order && !added) {
             log::info!("keeping the load order of the collection");
             if !rules.is_empty() {
@@ -844,9 +857,9 @@ impl Pipeline {
         let before = self.load_cfg()?;
         tools::plox_sort(
             self.runner.as_ref(),
-            &self.s.openmw_cfg,
-            &self.s.cache_dir.join("plox"),
-            self.s.dry_run,
+            &self.settings.openmw_cfg,
+            &self.settings.cache_dir.join("plox"),
+            self.settings.dry_run,
             rules,
         )?;
         let after = self.load_cfg()?;
@@ -866,18 +879,23 @@ impl Pipeline {
     pub fn delta(&self) -> Result<()> {
         tools::delta_merge(
             self.runner.as_ref(),
-            &self.s.openmw_cfg,
-            &self.s.generated_dir,
-            &self.opts.delta_skip,
-            self.s.dry_run,
+            &self.settings.openmw_cfg,
+            &self.settings.generated_dir,
+            &self.options.delta_skip,
+            self.settings.dry_run,
         )?;
         self.register(&[tools::DELTA_OUTPUT], &[])
     }
 
     pub fn groundcover(&self) -> Result<()> {
-        tools::gocoverify(self.runner.as_ref(), &self.s.openmw_cfg, &self.s.generated_dir, self.s.dry_run)?;
+        tools::gocoverify(
+            self.runner.as_ref(),
+            &self.settings.openmw_cfg,
+            &self.settings.generated_dir,
+            self.settings.dry_run,
+        )?;
         self.register(&[tools::GROUNDCOVER_DELETED], &[tools::GROUNDCOVER_PLUGIN])?;
-        let settings_cfg = self.s.openmw_cfg.parent().unwrap_or(Path::new(".")).join("settings.cfg");
+        let settings_cfg = self.settings.openmw_cfg.parent().unwrap_or(Path::new(".")).join("settings.cfg");
         if !groundcover_enabled(&settings_cfg) {
             log::warn!("enable groundcover: add 'enabled = true' under [Groundcover] in {}", settings_cfg.display());
         }
@@ -886,13 +904,13 @@ impl Pipeline {
 
     /// The Lumenaire settings: yours, if you made one (read-only in Docker), or the built-in defaults.
     pub fn lumenaire_settings(&self) -> Result<PathBuf> {
-        let mine = self.s.config_dir.join("lumenaire.toml");
+        let mine = self.settings.config_dir.join("lumenaire.toml");
         if mine.is_file() {
             return Ok(mine);
         }
-        let defaults = self.s.cache_dir.join("lumenaire-defaults.toml");
+        let defaults = self.settings.cache_dir.join("lumenaire-defaults.toml");
         if fs::read_to_string(&defaults).ok().as_deref() != Some(LUMENAIRE_DEFAULTS) {
-            fs::create_dir_all(&self.s.cache_dir).ctx(&self.s.cache_dir)?;
+            fs::create_dir_all(&self.settings.cache_dir).ctx(&self.settings.cache_dir)?;
             fs::write(&defaults, LUMENAIRE_DEFAULTS).ctx(&defaults)?;
         }
         Ok(defaults)
@@ -902,11 +920,11 @@ impl Pipeline {
         let settings = self.lumenaire_settings()?;
         tools::lumenaire(
             self.runner.as_ref(),
-            &self.s.openmw_cfg,
-            &self.s.generated_dir,
+            &self.settings.openmw_cfg,
+            &self.settings.generated_dir,
             &settings,
-            self.opts.enlightened_flames,
-            self.s.dry_run,
+            self.options.enlightened_flames,
+            self.settings.dry_run,
         )?;
         self.register(&[tools::LIGHTS_OUTPUT], &[])
     }
@@ -922,15 +940,15 @@ impl Pipeline {
             .flat_map(|d| sorted_dir(d))
             .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
             .collect();
-        let result = scan_missing_textures(&cfg.data, &archives, &self.s.mods_dir);
-        report_textures(&result, Some(&self.s.state_dir.join("missing-textures.txt")), 3)
+        let result = scan_missing_textures(&cfg.data, &archives, &self.settings.mods_dir);
+        report_textures(&result, Some(&self.settings.state_dir.join("missing-textures.txt")), 3)
     }
 
     fn register(&self, content: &[&str], groundcover: &[&str]) -> Result<()> {
-        if !self.s.dry_run {
+        if !self.settings.dry_run {
             for name in content.iter().chain(groundcover) {
-                if !self.s.generated_dir.join(name).is_file() {
-                    bail!("{name} is not in {}, but the tool must create it", self.s.generated_dir.display());
+                if !self.settings.generated_dir.join(name).is_file() {
+                    bail!("{name} is not in {}, but the tool must create it", self.settings.generated_dir.display());
                 }
             }
         }
@@ -943,7 +961,7 @@ impl Pipeline {
     // -- driver ------------------------------------------------------------------------------------
 
     pub fn run(&mut self, steps: &[Step], reference: Option<&CollectionRef>) -> Result<()> {
-        self.s.ensure_dirs()?;
+        self.settings.ensure_dirs()?;
         self.check_installation(steps)?;
         let mut stripped = false;
         for step in Step::ALL.into_iter().filter(|s| steps.contains(s)) {
@@ -1342,7 +1360,7 @@ pub(crate) mod tests {
         let result = pipe.load_cfg().unwrap();
         assert_eq!(result.content, ["Morrowind.esm", "Mod.esp"]);
         assert_eq!(result.groundcover, ["Mine.esp"]);
-        assert!(result.data.contains(&pipe.s.generated_dir));
+        assert!(result.data.contains(&pipe.settings.generated_dir));
     }
 
     #[test]
@@ -1350,7 +1368,7 @@ pub(crate) mod tests {
         let dir = tmp();
         let runner = Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())));
         let pipe = pipeline(dir.path(), Options::default()).with_runner(runner.clone());
-        let module = pipe.s.mods_dir.join("coll/mod");
+        let module = pipe.settings.mods_dir.join("coll/mod");
         touch(&module.join("Plain.esp"), &tes3(&[]));
         touch(&module.join("Lua.esp"), &cat(&[tes3(&[]), b"LUAL".to_vec()]));
         touch(&module.join("Big.esm"), &tes3(&[]));
@@ -1374,7 +1392,7 @@ pub(crate) mod tests {
         let dir = tmp();
         let pipe = pipeline(dir.path(), Options::default());
         assert!(pipe.register(&["Missing.omwaddon"], &[]).is_err());
-        touch(&pipe.s.generated_dir.join("Made.omwaddon"), b"x");
+        touch(&pipe.settings.generated_dir.join("Made.omwaddon"), b"x");
         pipe.register(&["Made.omwaddon"], &[]).unwrap();
         assert_eq!(pipe.load_cfg().unwrap().content, ["Made.omwaddon"]);
     }
@@ -1388,7 +1406,7 @@ pub(crate) mod tests {
         let (result, logs) = crate::util::capture_logs(|| pipe.register(&["Missing.omwaddon"], &[]));
         result.unwrap();
         assert!(!logs.is_empty());
-        assert!(!pipe.s.openmw_cfg.exists());
+        assert!(!pipe.settings.openmw_cfg.exists());
     }
 
     #[test]
@@ -1398,8 +1416,8 @@ pub(crate) mod tests {
         let pipe = pipeline(dir.path(), Options::default());
         let err = pipe.configure().unwrap_err();
         assert!(err.to_string().contains("Morrowind.esm is not in"), "{err}");
-        assert!(!pipe.s.openmw_cfg.exists());
-        touch(&pipe.s.morrowind_data.join("MORROWIND.ESM"), b"x"); // the check ignores the case of the name
+        assert!(!pipe.settings.openmw_cfg.exists());
+        touch(&pipe.settings.morrowind_data.join("MORROWIND.ESM"), b"x"); // the check ignores the case of the name
         pipe.check_morrowind_data().unwrap();
     }
 
@@ -1415,8 +1433,8 @@ pub(crate) mod tests {
         assert!(result.unwrap_err().to_string().contains("No collection is fetched yet"));
         assert!(logs[0].1.contains("Morrowind.esm is not in"));
 
-        touch(&pipe.s.morrowind_data.join("Morrowind.esm"), b"x");
-        touch(&pipe.s.morrowind_data.join("Morrowind.bsa"), b"x");
+        touch(&pipe.settings.morrowind_data.join("Morrowind.esm"), b"x");
+        touch(&pipe.settings.morrowind_data.join("Morrowind.bsa"), b"x");
         let (result, logs) = crate::util::capture_logs(|| pipe.check_installation(&[Step::Configure]));
         result.unwrap();
         let text: Vec<&str> = logs.iter().map(|(_, l)| l.as_str()).collect();
@@ -1701,12 +1719,12 @@ pub(crate) mod tests {
         let pipe = pipeline(dir.path(), Options::default());
         let defaults = pipe.lumenaire_settings().unwrap();
         assert_eq!(fs::read_to_string(&defaults).unwrap(), LUMENAIRE_DEFAULTS);
-        assert!(!defaults.starts_with(&pipe.s.config_dir), "config is never written");
-        let mine = touch(&pipe.s.config_dir.join("lumenaire.toml"), b"# mine");
+        assert!(!defaults.starts_with(&pipe.settings.config_dir), "config is never written");
+        let mine = touch(&pipe.settings.config_dir.join("lumenaire.toml"), b"# mine");
         assert_eq!(pipe.lumenaire_settings().unwrap(), mine);
         let runner = noop();
         let pipe = pipe.with_runner(runner);
-        touch(&pipe.s.generated_dir.join(tools::LIGHTS_OUTPUT), b"x");
+        touch(&pipe.settings.generated_dir.join(tools::LIGHTS_OUTPUT), b"x");
         crate::util::capture_logs(|| pipe.lightfix()).0.unwrap();
     }
 
@@ -1727,7 +1745,7 @@ pub(crate) mod tests {
     fn dedupe_downloads() {
         let dir = tmp();
         let mut pipe = pipeline(dir.path(), Options::default());
-        let d = &pipe.s.downloads_dir.clone();
+        let d = &pipe.settings.downloads_dir.clone();
         touch(&d.join("Mod-1-0.7z"), b"same");
         touch(&d.join("5-50-Mod-1-0.7z"), b"same");
         touch(&d.join("other.7z"), b"different");
@@ -1755,7 +1773,7 @@ pub(crate) mod tests {
     fn fresh_download_identical_to_existing_is_merged() {
         let dir = tmp();
         let mut pipe = pipeline(dir.path(), Options::default());
-        let d = pipe.s.downloads_dir.clone();
+        let d = pipe.settings.downloads_dir.clone();
         touch(&d.join("Mod-1.7z"), b"same");
         touch(&d.join("Mod-1-copy.7z"), b"same");
         let kept = crate::util::capture_logs(|| pipe.dedupe_downloads(Some(&d.join("Mod-1-copy.7z")))).0.unwrap();
@@ -1767,7 +1785,7 @@ pub(crate) mod tests {
     fn md5_cache_keeps_its_format() {
         let dir = tmp();
         let mut pipe = pipeline(dir.path(), Options::default());
-        let archive = touch(&pipe.s.downloads_dir.join("a.7z"), b"abc");
+        let archive = touch(&pipe.settings.downloads_dir.join("a.7z"), b"abc");
         let md5 = pipe.md5(&archive).unwrap();
         let cache: Value = serde_json::from_str(&fs::read_to_string(&pipe.md5_cache_file).unwrap()).unwrap();
         let entry = cache["a.7z"].as_array().unwrap();
@@ -1779,7 +1797,7 @@ pub(crate) mod tests {
     fn dedupe_downloads_updates_the_md5_index() {
         let dir = tmp();
         let mut pipe = pipeline(dir.path(), Options::default());
-        let d = pipe.s.downloads_dir.clone();
+        let d = pipe.settings.downloads_dir.clone();
         touch(&d.join("a.7z"), b"same");
         touch(&d.join("b-copy.7z"), b"same"); // the index keeps the last file of a hash: this one
         let md5 = pipe.md5(&d.join("a.7z")).unwrap();

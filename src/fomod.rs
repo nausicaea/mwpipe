@@ -188,7 +188,7 @@ impl FomodInstaller {
             for choice in recorded {
                 let name = choice.name.as_deref();
                 let by_name = plugins.iter().find(|p| p.attribute("name").is_some_and(|n| Some(n) == name));
-                let idx = choice.idx.and_then(|i| usize::try_from(i).ok());
+                let idx = choice.index.and_then(|i| usize::try_from(i).ok());
                 match (by_name, idx) {
                     (Some(p), _) => chosen.push(*p),
                     (None, Some(i)) if i < plugins.len() => chosen.push(plugins[i]),

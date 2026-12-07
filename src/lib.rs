@@ -2,20 +2,20 @@
 //!
 //! The binary is a thin wrapper around [`cli::main`]. The other modules are the steps and their helpers.
 
-pub mod archives;
+mod archives;
 pub mod cli;
-pub mod collection;
-pub mod fomod;
-pub mod install;
-pub mod json;
-pub mod modlist;
-pub mod nexus;
-pub mod openmw_cfg;
-pub mod pipeline;
-pub mod publish;
-pub mod settings;
+mod collection;
+mod fomod;
+mod install;
+mod json;
+mod modlist;
+mod nexus;
+mod openmw_cfg;
+mod pipeline;
+mod publish;
+mod settings;
 #[cfg(test)]
 mod testutil;
-pub mod textures;
-pub mod tools;
-pub mod util;
+mod textures;
+mod tools;
+mod util;

@@ -93,7 +93,8 @@ pub struct Choice {
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
-    pub idx: Option<i64>,
+    #[serde(rename = "idx")]
+    pub index: Option<i64>,
 }
 
 /// One file of a Vortex "replicate" install.
