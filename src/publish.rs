@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bail;
-use crate::collection::{Choice, ChoiceGroup, ChoiceStep, Choices, LoadOrderEntry, ModOverrides, Overrides};
+use crate::collection::{
+    Choice, ChoiceGroup, ChoiceStep, Choices, LoadOrderEntry, ModOverrides, Overrides, SourceKind,
+};
 use crate::json::Id;
 use crate::modlist::{ModEntry, Pick, parse_mod_list};
 use crate::nexus::{CollectionData, ModFile, Nexus, filename_from_url, parse_collection_ref};
@@ -399,8 +401,8 @@ fn info_object(info: &Info, camel: bool) -> BTreeMap<String, String> {
     info.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (rename(k).to_string(), v.clone())).collect()
 }
 
-fn source_type(m: &ListedMod) -> &'static str {
-    if m.entry.is_nexus() { "nexus" } else { "direct" }
+fn source_type(m: &ListedMod) -> SourceKind {
+    if m.entry.is_nexus() { SourceKind::Nexus } else { SourceKind::Direct }
 }
 
 /// The `collection_manifest` object of the v3 API (snake_case, no load order fields).
@@ -424,7 +426,7 @@ pub struct V3Mod {
 #[derive(Debug, Clone, Serialize)]
 pub struct V3Source {
     #[serde(rename = "type")]
-    pub kind: &'static str,
+    pub kind: SourceKind,
     pub md5: Option<String>,
     pub update_policy: &'static str,
     pub logical_filename: String,
@@ -485,7 +487,7 @@ pub struct VortexMod {
 #[serde(rename_all = "camelCase")]
 pub struct VortexSource {
     #[serde(rename = "type")]
-    pub kind: &'static str,
+    pub kind: SourceKind,
     pub md5: Option<String>,
     pub update_policy: &'static str,
     pub logical_filename: String,

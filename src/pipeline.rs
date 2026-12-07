@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::archives::extract;
 use crate::bail;
-use crate::collection::{Collection, Mod, Overrides, mod_count};
+use crate::collection::{Collection, Mod, Overrides, SourceKind, mod_count};
 use crate::install::{install_mod, is_plugin, lowercase_textures, prune_to_plugins};
 use crate::nexus::{CollectionRef, Nexus, filename_from_url};
 use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
@@ -469,8 +469,8 @@ impl Pipeline {
 
     fn download_mod(&mut self, module: &Mod, game: &str, bundle_dir: &Path, missing: &mut Vec<String>) -> Result<()> {
         let source = &module.source;
-        match source.kind.as_str() {
-            "nexus" => {
+        match source.kind {
+            SourceKind::Nexus => {
                 let client = self.client()?;
                 client.require_premium()?;
                 let ids =
@@ -480,7 +480,7 @@ impl Pipeline {
                 };
                 self.download_url(module, &client.file_url(game, mod_id, file_id)?)
             }
-            "bundle" => {
+            SourceKind::Bundle => {
                 let expression = &source.file_expression;
                 if expression.contains(['/', '\\']) {
                     // a pattern with '..' could leave bundled/
@@ -499,7 +499,7 @@ impl Pipeline {
                 fs::copy(&bundled, &dest).ctx(&bundled)?;
                 Ok(())
             }
-            "direct" if source.url.as_deref().is_some_and(|u| u.starts_with("https://")) => {
+            SourceKind::Direct if source.url.as_deref().is_some_and(|u| u.starts_with("https://")) => {
                 self.download_url(module, source.url.as_deref().unwrap_or_default())
             }
             _ => {

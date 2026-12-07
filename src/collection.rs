@@ -19,12 +19,28 @@ use serde_json::Value;
 use crate::json::{Id, items, lenient, text, text_map, texts, truthy};
 use crate::util::{Error, Result, load_json, safe_name};
 
+/// The `type` of a mod source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    /// A mod file on Nexus Mods.
+    Nexus,
+    /// A file in the `bundled/` folder of the collection.
+    Bundle,
+    /// A file at a URL.
+    Direct,
+    /// Any other type (for example "browse" or "manual"): the user downloads the file.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 /// The `source` of a mod. Vortex writes camelCase keys, the v3 specification snake_case keys.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Source {
     #[serde(rename = "type", default, deserialize_with = "lenient")]
-    pub kind: String,
+    pub kind: SourceKind,
     #[serde(alias = "mod_id", default, deserialize_with = "lenient")]
     pub mod_id: Option<Id>,
     #[serde(alias = "file_id", default, deserialize_with = "lenient")]
@@ -43,7 +59,7 @@ pub struct Source {
 
 impl Source {
     pub fn is_nexus(&self) -> bool {
-        self.kind == "nexus"
+        self.kind == SourceKind::Nexus
     }
 }
 
@@ -171,11 +187,23 @@ pub struct Repo {
     pub file_id: Option<Id>,
 }
 
+/// The `type` of a mod rule. Only the load order rules have an effect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleKind {
+    Before,
+    After,
+    /// Any other type (for example "requires" or "conflicts").
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 /// A rule of the collection: `source` loads before or after `reference`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ModRule {
     #[serde(rename = "type", default, deserialize_with = "lenient")]
-    pub kind: String,
+    pub kind: RuleKind,
     #[serde(default, deserialize_with = "lenient")]
     pub source: ModReference,
     #[serde(default, deserialize_with = "lenient")]
@@ -395,10 +423,10 @@ impl Collection {
             self.mods.iter().filter(|m| m.matches(reference)).map(|m| m.index).collect()
         };
         for rule in &self.rules {
-            let after_rule = match rule.kind.as_str() {
-                "after" => true,
-                "before" => false,
-                _ => continue,
+            let after_rule = match rule.kind {
+                RuleKind::After => true,
+                RuleKind::Before => false,
+                RuleKind::Other => continue,
             };
             for src in by_ref(&rule.source) {
                 for dst in by_ref(&rule.reference) {
@@ -475,6 +503,18 @@ mod tests {
     use super::*;
     use crate::testutil::tmp;
     use serde_json::json;
+
+    #[test]
+    fn source_and_rule_kinds() {
+        let kind = |v| serde_json::from_value::<Source>(json!({"type": v})).unwrap().kind;
+        assert_eq!(kind(json!("nexus")), SourceKind::Nexus);
+        assert_eq!(kind(json!("bundle")), SourceKind::Bundle);
+        assert_eq!(kind(json!("browse")), SourceKind::Other);
+        assert_eq!(kind(json!(5)), SourceKind::Other);
+        let rule = |v| serde_json::from_value::<ModRule>(json!({"type": v})).unwrap().kind;
+        assert_eq!(rule(json!("after")), RuleKind::After);
+        assert_eq!(rule(json!("requires")), RuleKind::Other);
+    }
 
     #[test]
     fn rules_order_the_mods() {
