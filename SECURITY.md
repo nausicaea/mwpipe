@@ -21,7 +21,8 @@ controls (the details are in [README.md](README.md), "Input and secrets"):
 - TLS uses rustls with aws-lc-rs and the certificate verifier of the platform. The key exchange prefers the
   post-quantum hybrid X25519MLKEM768.
 - Archives, `collection.json` and FOMOD files are not trusted. mwpipe removes symlinks. The install stops if
-  an archive entry, a FOMOD path, a replicate-mode path or a bundled file name tries to leave its folder.
+  an archive entry, a FOMOD path, a replicate-mode path, a bundled file name or a data folder of a mod tries
+  to leave its folder.
 - The extracted size of one archive has a limit (10 GiB by default, `--extract-limit`).
 - mwpipe verifies each download by MD5 when the collection gives one.
 - mwpipe does not write a file name with a line break into `openmw.cfg`.

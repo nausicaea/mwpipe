@@ -202,6 +202,7 @@ if one of these paths tries to leave its folder:
 - a FOMOD source or destination
 - a replicate-mode path
 - a bundled file name
+- a data folder of a mod (`+` lines and the `mwpipe` key of `collection.json`)
 
 The extracted size of one archive has a limit of 10 GiB. A FOMOD install has the same limit. To
 change the limit, use `--extract-limit GIB` or set `MWPIPE_EXTRACT_LIMIT` in `.env`. For a moment,
