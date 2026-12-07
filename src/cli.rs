@@ -94,7 +94,8 @@ pub(crate) struct Cli {
 /// The options of the install pipeline. `run` and `build-collection --install` use them.
 #[derive(Debug, Clone, Args)]
 pub(crate) struct InstallArgs {
-    /// also run tes3cmd clean on the plugins of the collection
+    /// deprecated: also run tes3cmd clean on the plugins of the collection. A later version removes this option
+    /// (see docs/adr/0007-deprecate-clean.md)
     #[arg(long)]
     clean: bool,
     /// also report textures that meshes use and nothing provides (the textures step)

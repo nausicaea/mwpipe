@@ -378,7 +378,12 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Deprecated (ADR 0007): a later version removes the clean step.
     pub fn clean(&self) -> Result<()> {
+        log::warn!(
+            "the clean step (tes3cmd, --clean) is deprecated, and a later version removes it. The delta step \
+             already removes most dirty records. See docs/adr/0007-deprecate-clean.md"
+        );
         let cfg = self.load_cfg()?;
         let available = plugins_by_name(&cfg.data);
         let plugins: Vec<PathBuf> =

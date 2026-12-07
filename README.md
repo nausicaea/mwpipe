@@ -17,7 +17,7 @@ collection URL / nxm link
   -> download     get the mod archives through the Nexus API v3 (Premium is necessary)
   -> install      extract to ModData/<collection-name-slug>/ and apply the FOMOD choices
   -> configure    write openmw.cfg: data=, fallback-archive=, content=, groundcover=, fallback=
-  -> clean        run tes3cmd clean (optional: --clean)
+  -> clean        run tes3cmd clean (optional and deprecated: --clean)
   -> sort         keep the load order of the collection (use plox only when necessary)
   -> delta        run delta_plugin merge  -> Generated/delta-merged.omwaddon
   -> groundcover  run GOCoverify          -> Generated/
@@ -112,7 +112,7 @@ with the steps of `run`: download, install, configure, sort, delta, groundcover 
 
 ```sh
 ./mwpipe.sh build-collection modlist.txt --name "My Morrowind list" --install
-./mwpipe.sh build-collection modlist.txt --name "My Morrowind list" --install --clean --check-textures
+./mwpipe.sh build-collection modlist.txt --name "My Morrowind list" --install --check-textures
 ```
 
 - The mods go into `ModData/<name-slug>/`. mwpipe writes `openmw.cfg` (with a backup).
@@ -326,6 +326,19 @@ records, and each static uses a model in `meshes/grass/`. This is the rule that 
 | build args `GOCOVERIFY_SHA256`, `LUMENAIRE_SHA256` | Pin the Go tools to an exact build. |
 
 The light settings are in `config/lumenaire.toml`.
+
+### Deprecated: `--clean`
+
+`--clean` (the step `clean`) runs `tes3cmd clean` on all plugins of the collection. This option is
+deprecated, and a later version removes it. mwpipe writes a warning when the step runs. The reasons are in
+[ADR 0007](docs/adr/0007-deprecate-clean.md):
+
+- The `delta` step already removes most dirty records: the merged plugin does not have the records that
+  are the same as in their masters. It keeps the "evil GMSTs".
+- tes3cmd has had no change since 2016. It cannot read the OpenMW Lua records, so mwpipe does not clean
+  plugins that have them.
+- A collection or mod list must contain clean plugins. If a plugin is dirty, use a cleaned version of the
+  plugin, or ask the author of the list.
 
 ## Development
 

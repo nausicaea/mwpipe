@@ -85,6 +85,7 @@ fn clean_skips_lua_plugins_and_files_outside_moddata(dir: TempDir) {
     assert_eq!(cleaned, ["Plain.esp"]);
     assert!(logs.iter().any(|(_, l)| l.contains("not cleaning Lua.esp")));
     assert!(logs.iter().any(|(_, l)| l.contains("cleaned 0 of 1")));
+    assert!(logs.iter().any(|(level, l)| *level == log::Level::Warn && l.contains("is deprecated")));
 }
 
 #[rstest]

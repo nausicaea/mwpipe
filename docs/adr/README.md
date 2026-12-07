@@ -11,6 +11,7 @@ architecture decision record, ADR). Read the records before you propose a large 
 | [0004](0004-no-navmesh-generation.md) | Do not generate navigation meshes | Accepted |
 | [0005](0005-no-dependency-resolution.md) | Do not resolve dependencies between mods | Accepted |
 | [0006](0006-pinned-versions.md) | Use pinned mod versions, and do not check for updates | Accepted |
+| [0007](0007-deprecate-clean.md) | Deprecate `--clean` (tes3cmd) | Accepted |
 
 ## Procedure: add a decision
 
