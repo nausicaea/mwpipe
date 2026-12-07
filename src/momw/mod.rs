@@ -143,16 +143,28 @@ fn clean_path(path: &str) -> Option<String> {
     (!parts.contains(&"..")).then(|| parts.join("/"))
 }
 
-/// Percent-encode the characters of a URL path that cannot stand in a mod list line.
+/// Percent-encode the characters of a URL path that cannot stand in a URL or in a mod list line. A `%` with two
+/// hex digits after it is already encoded and stays.
 fn encode_path(path: &str) -> String {
+    let bytes = path.as_bytes();
     let mut out = String::new();
-    for byte in path.bytes() {
+    for (n, &byte) in bytes.iter().enumerate() {
+        let encoded = byte == b'%' && bytes.get(n + 1..n + 3).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
+            b'%' if encoded => out.push('%'),
             other => out.push_str(&format!("%{other:02X}")),
         }
     }
     out
+}
+
+/// The URL with an encoded path (see `encode_path`). Nexus gives preview links with spaces in the file name.
+fn encode_url(url: &str) -> String {
+    match url.split_once("://").and_then(|(scheme, rest)| rest.find('/').map(|n| (scheme, rest.split_at(n)))) {
+        Some((scheme, (host, path))) => format!("{scheme}://{host}{}", encode_path(path)),
+        None => url.to_string(),
+    }
 }
 
 /// A generic package of GitLab (the `packages` and `package_files` APIs).
@@ -261,10 +273,10 @@ impl Importer<'_> {
         }
         let host = UrlParts::split(link).hostname();
         let preview = if host.ends_with(PREVIEW_HOST_SUFFIX) {
-            match get_json::<Value>(self.http, link, JSON_LIMIT) {
+            match get_json::<Value>(self.http, &encode_url(link), JSON_LIMIT) {
                 Ok(value) => Some(Preview::parse(&value)),
                 Err(err) => {
-                    log::warn!("content preview {link}: {err}");
+                    log::warn!("content preview not read: {err}");
                     None
                 }
             }
@@ -392,9 +404,13 @@ impl Importer<'_> {
             let group: Vec<usize> = (0..archives.len())
                 .filter(|&i| archives[i].extract_to == owner && archives[i].line.is_some())
                 .collect();
+            // The data path is the shared folder itself, and no other data path is in it: each archive gives its root.
+            let only_root = folder == "."
+                && !data_paths.iter().filter_map(|p| clean_path(p)).any(|p| p.starts_with(&format!("{owner}/")));
             let targets: Vec<usize> = match group.as_slice() {
                 [] => continue, // the archive has a problem already
                 [one] => vec![*one],
+                several if only_root => several.to_vec(),
                 several => several
                     .iter()
                     .copied()

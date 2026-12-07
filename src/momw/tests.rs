@@ -101,7 +101,9 @@ const CFG_URL: &str = "https://modding-openmw.com/api/cfg-generator/test-list";
 const GO_HOME_PACKAGES: &str =
     "https://gitlab.com/api/v4/projects/modding-openmw%2Fgo-home/packages?sort=desc&per_page=100";
 const GO_HOME_FILES: &str = "https://gitlab.com/api/v4/projects/modding-openmw%2Fgo-home/packages/7/package_files";
-const PREVIEW_A: &str = "https://file-metadata.nexusmods.com/file/nexus-files-s3-meta/100/2/a.7z.json";
+/// Nexus gives the preview link with a space; the importer requests the encoded URL.
+const PREVIEW_A: &str = "https://file-metadata.nexusmods.com/file/nexus-files-s3-meta/100/2/a b.7z.json";
+const PREVIEW_A_SENT: &str = "https://file-metadata.nexusmods.com/file/nexus-files-s3-meta/100/2/a%20b.7z.json";
 const PREVIEW_B: &str = "https://file-metadata.nexusmods.com/file/nexus-files-s3-meta/100/2/b.7z.json";
 
 fn download(file_name: &str, extract_to: &str) -> Value {
@@ -121,6 +123,8 @@ fn momw_list() -> Value {
         {"name": "Shared Folder", "url": "https://www.nexusmods.com/morrowind/mods/2",
          "download_info": [download("Replacer", "Shared"), download("Core Files", "Shared")],
          "data_paths": ["Shared", "Shared/000 Core"]},
+        {"name": "Merged Folder", "url": "https://www.nexusmods.com/morrowind/mods/4",
+         "download_info": [download("Part A", "Merged"), download("Part B", "Merged")], "data_paths": ["Merged"]},
         {"name": "Harvest Lights", "url": "https://modding-openmw.gitlab.io/harvest-lights/",
          "download_info": [{"direct_download": "https://gitlab.com/modding-openmw/harvest-lights/-/package_files/9/download",
                             "file_name": null, "extract_to": "HarvestLights", "nexus_file_id": null, "pinned": false,
@@ -156,6 +160,7 @@ fn fake_nexus() -> FakeClient {
         |id, name: &str, link: &str| ModFile { content_preview_link: Some(link.into()), ..file(id, name, "MAIN", 1) };
     by_mod.insert(ModId(2), vec![with_preview(20, "Replacer", PREVIEW_A), with_preview(21, "Core Files", PREVIEW_B)]);
     by_mod.insert(ModId(3), vec![]);
+    by_mod.insert(ModId(4), vec![file(40, "Part A", "MAIN", 1), file(41, "Part B", "MAIN", 1)]);
     drop(by_mod);
     client
 }
@@ -168,7 +173,7 @@ fn http() -> UrlHttp {
     UrlHttp::with(&[
         (LIST_URL, momw_list()),
         (CFG_URL, cfg()),
-        (PREVIEW_A, json!({"children": [{"path": "Textures", "type": "directory", "children": []}]})),
+        (PREVIEW_A_SENT, json!({"children": [{"path": "Textures", "type": "directory", "children": []}]})),
         (PREVIEW_B, json!({"children": [{"path": "000 Core", "type": "directory", "children": []}]})),
         (GO_HOME_PACKAGES, json!([{"id": 7, "version": "1.2"}, {"id": 6, "version": "1.1"}])),
         (
@@ -195,6 +200,9 @@ fn import_writes_a_mod_list_that_build_collection_reads() {
     // two archives in one folder: the previews tell which archive has which data path
     assert!(has("+ https://www.nexusmods.com/morrowind/mods/2?file_id=20 | ."));
     assert!(has("+ https://www.nexusmods.com/morrowind/mods/2?file_id=21 | 000 Core"));
+    // two archives in one folder that is the only data path: each archive gives its root, without previews
+    assert!(has("+ https://www.nexusmods.com/morrowind/mods/4?file_id=40 | ."));
+    assert!(has("+ https://www.nexusmods.com/morrowind/mods/4?file_id=41 | ."));
     // a direct download; its action is not applied
     let direct = "https://gitlab.com/modding-openmw/harvest-lights/-/package_files/9/download";
     assert!(has(direct) && has(&format!("+ {direct} | .")));
@@ -220,19 +228,20 @@ fn import_writes_a_mod_list_that_build_collection_reads() {
     assert!(logs.iter().any(|(_, l)| l.contains("2 current Nexus files are named \"Plugins Patched\"")));
 
     let parsed = parse_mod_list(&text).unwrap();
-    assert_eq!(parsed.entries.len(), 6);
+    assert_eq!(parsed.entries.len(), 8);
     assert_eq!(
         parsed.load_order,
         ["Morrowind.esm", "adamantiumarmor.esp", "FMI_#Hash.esp", "harvest-lights.omwscripts"]
     );
     let folders: Vec<&PickTarget> = parsed.picks.iter().map(|p| &p.target).collect();
-    assert_eq!(folders.len(), 7);
+    assert_eq!(folders.len(), 9);
 }
 
 #[test]
 fn a_gitlab_variant_selects_the_package_by_version() {
     let mut list = momw_list();
-    list.as_array_mut().unwrap()[5]["url"] = json!("https://modding-openmw.gitlab.io/go-home/1.1");
+    let go_home = list.as_array_mut().unwrap().iter_mut().find(|m| m["name"] == "Go Home").unwrap();
+    go_home["url"] = json!("https://modding-openmw.gitlab.io/go-home/1.1");
     let mut http = http();
     http.answers.insert(LIST_URL.into(), (200, list));
     let six = GO_HOME_FILES.replace("/7/", "/6/");
@@ -267,4 +276,17 @@ fn an_unknown_list_names_the_lists() {
     let http = UrlHttp::with(&[("https://modding-openmw.com/api/lists", json!(["i-heart-vanilla", "total-overhaul"]))]);
     let err = import(&http).0.unwrap_err().to_string();
     assert!(err.contains("no list \"test-list\"") && err.contains("i-heart-vanilla, total-overhaul"), "{err}");
+}
+
+#[rstest]
+#[case::space("https://h.example/a/b c.7z.json", "https://h.example/a/b%20c.7z.json")]
+#[case::quote_and_parens(
+    "https://h.example/Ald'Ruhn (TR).rar.json",
+    "https://h.example/Ald%27Ruhn%20%28TR%29.rar.json"
+)]
+#[case::already_encoded("https://h.example/a%20b.json", "https://h.example/a%20b.json")]
+#[case::lone_percent("https://h.example/100% c.json", "https://h.example/100%25%20c.json")]
+#[case::no_path("https://h.example", "https://h.example")]
+fn urls_get_an_encoded_path(#[case] url: &str, #[case] expected: &str) {
+    assert_eq!(encode_url(url), expected);
 }
