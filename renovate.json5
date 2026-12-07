@@ -29,13 +29,13 @@
       ],
     },
     {
-      // Tool versions in workflow env values, annotated on the line above:
+      // Tool versions in workflow values, annotated on the line above (the "name@" prefix is optional):
       //   # renovate: datasource=crate depName=cargo-audit
-      //   CARGO_AUDIT_VERSION: 0.23.0
+      //   tool: cargo-audit@0.23.0
       customType: "regex",
       managerFilePatterns: ["/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/"],
       matchStrings: [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+: (?<currentValue>\\S+)",
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+: (?:[\\w-]+@)?(?<currentValue>\\S+)",
       ],
     },
     {
