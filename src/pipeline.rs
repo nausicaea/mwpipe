@@ -234,12 +234,13 @@ impl Pipeline {
         let meta = fs::metadata(path).ctx(path)?;
         let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
         let name = file_name(path);
-        if let Some(Value::Array(entry)) = cache.get(&name) {
-            if entry.len() == 3 && entry[0].as_u64() == Some(meta.len()) && entry[1].as_f64() == Some(mtime) {
-                if let Some(digest) = entry[2].as_str() {
-                    return Ok(digest.to_string());
-                }
-            }
+        if let Some(Value::Array(entry)) = cache.get(&name)
+            && entry.len() == 3
+            && entry[0].as_u64() == Some(meta.len())
+            && entry[1].as_f64() == Some(mtime)
+            && let Some(digest) = entry[2].as_str()
+        {
+            return Ok(digest.to_string());
         }
         let digest = md5sum(path)?;
         cache.insert(name, json!([meta.len(), mtime, digest]));
@@ -1057,12 +1058,12 @@ fn groundcover_enabled(settings_cfg: &Path) -> bool {
         let line = line.trim();
         if line.starts_with('[') && line.ends_with(']') {
             section = line[1..line.len() - 1].trim().to_string();
-        } else if section == "Groundcover" && !line.starts_with(['#', ';']) {
-            if let Some((key, value)) = line.split_once(['=', ':']) {
-                if key.trim().eq_ignore_ascii_case("enabled") {
-                    enabled = Some(value.trim().to_lowercase() == "true");
-                }
-            }
+        } else if section == "Groundcover"
+            && !line.starts_with(['#', ';'])
+            && let Some((key, value)) = line.split_once(['=', ':'])
+            && key.trim().eq_ignore_ascii_case("enabled")
+        {
+            enabled = Some(value.trim().to_lowercase() == "true");
         }
     }
     enabled.unwrap_or(false)

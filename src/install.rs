@@ -209,12 +209,12 @@ fn install_tree(
         return Ok(vec![mod_dir.to_path_buf()]);
     }
 
-    if let Some(Value::Array(hashes)) = &module.hashes {
-        if !hashes.is_empty() {
-            let count = install_from_hashes(tree, hashes, mod_dir)?;
-            log::info!("{}: replicated {count}/{} files", module.name, hashes.len());
-            return Ok(vec![mod_dir.to_path_buf()]);
-        }
+    if let Some(Value::Array(hashes)) = &module.hashes
+        && !hashes.is_empty()
+    {
+        let count = install_from_hashes(tree, hashes, mod_dir)?;
+        log::info!("{}: replicated {count}/{} files", module.name, hashes.len());
+        return Ok(vec![mod_dir.to_path_buf()]);
     }
 
     let mut roots = find_data_roots(tree);
@@ -285,11 +285,11 @@ pub fn lowercase_textures(root: &Path) -> Result<()> {
             continue;
         }
         let target = path.with_file_name(format!("{stem}.dds"));
-        if let (Ok(a), Ok(b)) = (fs::metadata(&target), fs::metadata(&path)) {
-            if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
-                log::warn!("not renaming {}: {} exists already", path.display(), file_name(&target));
-                continue;
-            }
+        if let (Ok(a), Ok(b)) = (fs::metadata(&target), fs::metadata(&path))
+            && (a.dev(), a.ino()) != (b.dev(), b.ino())
+        {
+            log::warn!("not renaming {}: {} exists already", path.display(), file_name(&target));
+            continue;
         }
         fs::rename(&path, &target).ctx(&path)?;
     }

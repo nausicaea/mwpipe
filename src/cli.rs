@@ -280,10 +280,11 @@ fn run(cli: Cli) -> Result<()> {
         dry_run: cli.dry_run,
         extract_limit: cli.extract_limit,
     })?;
-    if let Command::BuildCollection(build) = &cli.command {
-        if build.modlist == "-" && cli.api_key_stdin {
-            bail!("--api-key-stdin and a mod list on stdin both read stdin. Use a key file.");
-        }
+    if let Command::BuildCollection(build) = &cli.command
+        && build.modlist == "-"
+        && cli.api_key_stdin
+    {
+        bail!("--api-key-stdin and a mod list on stdin both read stdin. Use a key file.");
     }
     let stdin_key = if cli.api_key_stdin { Some(read_api_key(None, true)?) } else { None };
     let key_file = cli.api_key_file.clone();

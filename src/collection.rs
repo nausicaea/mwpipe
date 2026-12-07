@@ -101,21 +101,23 @@ impl Mod {
     /// Return true if a Vortex IModReference points to this mod.
     pub fn matches(&self, reference: &Value) -> bool {
         let repo = reference.get("repo").filter(|r| truthy(Some(r)));
-        if let Some(file_id) = repo.and_then(|r| r.get("fileId")).filter(|v| truthy(Some(v))) {
-            if py_str(Some(file_id)) == py_str(self.src("fileId")) {
-                return true;
-            }
+        if let Some(file_id) = repo.and_then(|r| r.get("fileId")).filter(|v| truthy(Some(v)))
+            && py_str(Some(file_id)) == py_str(self.src("fileId"))
+        {
+            return true;
         }
-        if let Some(md5) = reference.get("fileMD5").filter(|v| truthy(Some(v))) {
-            if Some(md5) == self.src("md5") {
-                return true;
-            }
+        if let Some(md5) = reference.get("fileMD5").filter(|v| truthy(Some(v)))
+            && Some(md5) == self.src("md5")
+        {
+            return true;
         }
         for (key, own) in [("logicalFileName", "logicalFilename"), ("fileExpression", "fileExpression")] {
-            if let (Some(theirs), own) = (get_str(reference, key), self.src_str(own)) {
-                if !theirs.is_empty() && !own.is_empty() && theirs.to_lowercase() == own.to_lowercase() {
-                    return true;
-                }
+            if let (Some(theirs), own) = (get_str(reference, key), self.src_str(own))
+                && !theirs.is_empty()
+                && !own.is_empty()
+                && theirs.to_lowercase() == own.to_lowercase()
+            {
+                return true;
             }
         }
         false

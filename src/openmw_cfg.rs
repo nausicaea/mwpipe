@@ -125,11 +125,11 @@ impl OpenMWConfig {
         for line in &mut self.other {
             if let Some((key, value)) = partition(line) {
                 let key = key.trim();
-                if key == "data-local" || key == "config" {
-                    if let Some(new) = resolve(&unquote(value)) {
-                        *line = format!("{key}={}", quote(&new));
-                        changed += 1;
-                    }
+                if (key == "data-local" || key == "config")
+                    && let Some(new) = resolve(&unquote(value))
+                {
+                    *line = format!("{key}={}", quote(&new));
+                    changed += 1;
                 }
             }
         }

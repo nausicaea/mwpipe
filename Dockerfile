@@ -50,7 +50,7 @@ ADD https://github.com/john-moonsugar/tes3cmd.git#${TES3CMD_COMMIT} /
 
 # ---- mwpipe itself: a static musl binary, built from this checkout with the locked dependencies -------
 FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS mwpipe
-# ring (TLS) compiles C and assembly code.
+# aws-lc-rs (TLS) compiles C code. It needs no CMake, Go or bindgen on x86_64 and aarch64 musl.
 RUN apk add --no-cache gcc musl-dev
 WORKDIR /build
 # The same Rust version as CI. Renovate updates rust-toolchain.toml; the base image gives only rustup and the C tools.

@@ -207,7 +207,7 @@ fn extract_zip(mut zip: zip::ZipArchive<fs::File>, archive: &Path, dest: &Path, 
     for i in 0..zip.len() {
         let entry = zip.by_index_raw(i).map_err(bad)?;
         total = total.saturating_add(entry.size());
-        names.push(entry.name().to_string());
+        names.push(entry.name().map_err(bad)?.to_string());
     }
     // The reader never gives more than the size in the header of an entry, so the headers are enough.
     if total > limit {

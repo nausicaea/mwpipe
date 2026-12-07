@@ -159,10 +159,10 @@ fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picke
     // files that share a display name are told apart by their file name or version
     let label = |f: &Value| {
         let mut name = display(f);
-        if names.iter().filter(|n| **n == name).count() > 1 {
-            if let Some(extra) = text(f, "file_name").or_else(|| text(f, "version")).filter(|e| *e != name) {
-                name = format!("{name} [{extra}]");
-            }
+        if names.iter().filter(|n| **n == name).count() > 1
+            && let Some(extra) = text(f, "file_name").or_else(|| text(f, "version")).filter(|e| *e != name)
+        {
+            name = format!("{name} [{extra}]");
         }
         format!("{name} ({})", py_str(f.get("file_id")))
     };

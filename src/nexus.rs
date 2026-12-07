@@ -115,9 +115,8 @@ pub struct UreqHttp {
 
 impl UreqHttp {
     pub fn new() -> Self {
-        // ring keeps the static musl build free of C build tools. It has no post-quantum key exchange.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        // aws-lc-rs prefers the post-quantum hybrid key exchange X25519MLKEM768.
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let tls = ureq::tls::TlsConfig::builder()
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .unversioned_rustls_crypto_provider(provider)
@@ -640,11 +639,11 @@ pub fn download(http: &dyn Http, url: &str, dest: &Path, md5: Option<&str>) -> R
         let _ = fs::remove_file(&tmp);
         bail!("Download of {} failed: {err}", file_name(dest));
     }
-    if let Some(md5) = md5.filter(|m| !m.is_empty()) {
-        if hex(&digest.finalize()) != md5.to_lowercase() {
-            let _ = fs::remove_file(&tmp);
-            bail!("{}: MD5 mismatch. The download is corrupted or the file changed upstream", file_name(dest));
-        }
+    if let Some(md5) = md5.filter(|m| !m.is_empty())
+        && hex(&digest.finalize()) != md5.to_lowercase()
+    {
+        let _ = fs::remove_file(&tmp);
+        bail!("{}: MD5 mismatch. The download is corrupted or the file changed upstream", file_name(dest));
     }
     fs::rename(&tmp, dest).ctx(dest)?;
     log::info!("downloaded {}", file_name(dest));
@@ -659,6 +658,12 @@ pub fn filename_from_url(url: &str, fallback: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn post_quantum_key_exchange_is_preferred() {
+        let groups = rustls::crypto::aws_lc_rs::default_provider().kx_groups;
+        assert_eq!(groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+    }
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::rc::Rc;
