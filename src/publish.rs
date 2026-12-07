@@ -19,17 +19,19 @@ use std::process::Command;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::bail;
+use crate::collection::{Choice, ChoiceGroup, ChoiceStep, Choices, LoadOrderEntry, ModOverrides, Overrides};
+use crate::json::Id;
 use crate::modlist::{ModEntry, Pick, parse_mod_list};
-use crate::nexus::{Nexus, filename_from_url, parse_collection_ref};
-use crate::pipeline::{BASE_MASTERS, Options, Pipeline, collection_dir_name, plugins_by_name};
+use crate::nexus::{CollectionData, ModFile, Nexus, filename_from_url, parse_collection_ref};
+use crate::pipeline::{BASE_MASTERS, Current, Options, Pipeline, SortMode, Step, collection_dir_name, plugins_by_name};
 use crate::settings::Settings;
 use crate::tools::Runner;
 use crate::util::{
-    Context, Error, Result, UrlParts, as_u64, file_name, get_str, load_json, path_str, py_str, save_json, split_ext,
-    unquote, which,
+    Context, Error, Result, UrlParts, file_name, load_json_or_default, path_str, save_json, split_ext, unquote, which,
 };
 
 const COLLECTION_SCHEMA_VORTEX: u64 = 1; // GraphQL docs: 1 = Vortex, 2 = Wabbajack
@@ -73,23 +75,26 @@ impl ListedMod {
     }
 
     /// The picks in the Vortex collection.json format (names only; the code does not know the Vortex option index).
-    pub fn choices(&self) -> Option<Value> {
-        let mut steps: IndexMap<&str, IndexMap<&str, Vec<Value>>> = IndexMap::new();
+    pub fn choices(&self) -> Option<Choices> {
+        let mut steps: IndexMap<&str, IndexMap<&str, Vec<Choice>>> = IndexMap::new();
         for (step, group, option) in &self.fomod {
-            steps.entry(step).or_default().entry(group).or_default().push(json!({"name": option}));
+            let choice = Choice { name: Some(option.clone()), idx: None };
+            steps.entry(step).or_default().entry(group).or_default().push(choice);
         }
         if steps.is_empty() {
             return None;
         }
-        let options: Vec<Value> = steps
+        let options = steps
             .into_iter()
-            .map(|(step, groups)| {
-                let groups: Vec<Value> =
-                    groups.into_iter().map(|(name, choices)| json!({"name": name, "choices": choices})).collect();
-                json!({"name": step, "groups": groups})
+            .map(|(step, groups)| ChoiceStep {
+                name: step.to_string(),
+                groups: groups
+                    .into_iter()
+                    .map(|(name, choices)| ChoiceGroup { name: name.to_string(), choices })
+                    .collect(),
             })
             .collect();
-        Some(json!({"type": "fomod", "options": options}))
+        Some(Choices { kind: Some("fomod".to_string()), options })
     }
 
     fn file_id_str(&self) -> String {
@@ -117,13 +122,6 @@ impl ListedMod {
     }
 }
 
-/// A JSON value as text, or None if it is missing, null, false or empty (like Python's `x or y`).
-fn text(value: &Value, key: &str) -> Option<String> {
-    let v = value.get(key)?;
-    let s = py_str(Some(v));
-    (!(v.is_null() || v == &json!(false) || s.is_empty())).then_some(s)
-}
-
 // -- resolving and downloading ---------------------------------------------------------------------
 
 /// A readable name for a URL that is not Nexus: the project in a GitLab or GitHub path, or else the file stem.
@@ -143,31 +141,27 @@ pub fn direct_name(url: &str) -> String {
 /// Write a hint if a line has no file_id, the code used the primary file, and the mod has other current files.
 fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picked: u64) {
     let (game, mod_id) = (entry.game.as_deref().unwrap_or(""), entry.mod_id.unwrap_or(0));
-    let files: Vec<Value> = client
+    let files: Vec<ModFile> = client
         .mod_files(game, mod_id)
         .into_iter()
-        .filter(|f| {
-            matches!(get_str(f, "category_name"), Some("MAIN" | "OPTIONAL"))
-                && f.get("file_id").is_some_and(|i| !i.is_null())
-        })
+        .filter(|f| matches!(f.category_name.as_deref(), Some("MAIN" | "OPTIONAL")) && f.file_id.is_some())
         .collect();
     if files.len() < 2 {
         return;
     }
-    let display = |f: &Value| text(f, "name").or_else(|| text(f, "file_name")).unwrap_or_else(|| "file".to_string());
+    let display = |f: &ModFile| f.name.clone().or_else(|| f.file_name.clone()).unwrap_or_else(|| "file".to_string());
     let names: Vec<String> = files.iter().map(display).collect();
     // files that share a display name are told apart by their file name or version
-    let label = |f: &Value| {
+    let label = |f: &ModFile| {
         let mut name = display(f);
         if names.iter().filter(|n| **n == name).count() > 1
-            && let Some(extra) = text(f, "file_name").or_else(|| text(f, "version")).filter(|e| *e != name)
+            && let Some(extra) = f.file_name.clone().or_else(|| f.version.clone()).filter(|e| *e != name)
         {
             name = format!("{name} [{extra}]");
         }
-        format!("{name} ({})", py_str(f.get("file_id")))
+        format!("{name} ({})", f.file_id.unwrap_or_default())
     };
-    let primary =
-        files.iter().find(|f| as_u64(f.get("file_id")) == Some(picked)).map_or_else(|| picked.to_string(), label);
+    let primary = files.iter().find(|f| f.file_id == Some(picked)).map_or_else(|| picked.to_string(), label);
     let mut shown = files.iter().take(6).map(label).collect::<Vec<_>>().join(", ");
     if files.len() > 6 {
         shown.push_str(&format!(", and {} more", files.len() - 6));
@@ -182,12 +176,11 @@ fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picke
 fn resolve_one(client: &dyn Nexus, entry: &ModEntry) -> Result<ListedMod> {
     let game = entry.game.as_deref().unwrap_or("");
     let page = client.mod_info(game, entry.mod_id.unwrap_or(0))?;
-    let name = py_str(page.get("name"));
+    let name = page.name.clone().unwrap_or_else(|| "None".to_string());
     let file_id = match entry.file_id {
         Some(file_id) => file_id,
         None => {
-            let main = page.get("main_file_version").filter(|m| truthy_object(m));
-            let Some(file_id) = main.and_then(|m| as_u64(m.get("game_scoped_id"))) else {
+            let Some(file_id) = page.main_file_version.as_ref().and_then(|m| m.game_scoped_id) else {
                 bail!("it has no main file that you can download (no file passed the security scan)");
             };
             file_choices_hint(client, entry, &name, file_id);
@@ -195,21 +188,14 @@ fn resolve_one(client: &dyn Nexus, entry: &ModEntry) -> Result<ListedMod> {
         }
     };
     let version = client.file_version(game, file_id)?;
-    let mut module = ListedMod::new(
-        entry.clone(),
-        name,
-        text(&version, "version").or_else(|| text(&page, "version")).unwrap_or_else(|| "unknown".to_string()),
-    );
-    module.author = text(&page, "author");
-    module.adult = crate::util::truthy(page.get("adult_content"));
+    let mut module =
+        ListedMod::new(entry.clone(), name, version.version.or(page.version).unwrap_or_else(|| "unknown".to_string()));
+    module.author = page.author;
+    module.adult = page.adult_content;
     module.file_id = Some(file_id);
-    module.size = as_u64(version.get("size_in_bytes"));
+    module.size = version.size_in_bytes;
     log::info!("resolved {} {} (file {file_id})", module.name, module.version);
     Ok(module)
-}
-
-fn truthy_object(value: &Value) -> bool {
-    value.as_object().is_some_and(|m| !m.is_empty())
 }
 
 pub fn resolve(client: &dyn Nexus, entries: &[ModEntry], allow_missing: bool) -> Result<Vec<ListedMod>> {
@@ -269,6 +255,15 @@ fn direct_candidates(downloads: &Path, stem: &str) -> Vec<String> {
     names
 }
 
+/// A file of the downloads cache in the archive index (cache/archives.json).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ArchiveRecord {
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub md5: String,
+}
+
 /// Set `archive` and `md5` for every mod. Download only the files that are not in the downloads cache.
 ///
 /// The index (mod to file) is in the cache directory. All collections use it. If the index is
@@ -281,19 +276,19 @@ pub fn fetch_archives(
     index_file: &Path,
     legacy_index: Option<&Path>,
 ) -> Result<()> {
-    let mut index = match legacy_index {
-        Some(legacy) => load_json(legacy, json!({}))?.as_object().cloned().unwrap_or_default(),
-        None => Map::new(),
+    let mut index: BTreeMap<String, ArchiveRecord> = match legacy_index {
+        Some(legacy) => load_json_or_default(legacy)?,
+        None => BTreeMap::new(),
     };
-    index.extend(load_json(index_file, json!({}))?.as_object().cloned().unwrap_or_default());
+    index.extend(load_json_or_default::<BTreeMap<String, ArchiveRecord>>(index_file)?);
     let downloads = pipe.s.downloads_dir.clone();
     for module in mods.iter_mut() {
         let key = module.cache_key();
         if let Some(record) = index.get(&key) {
-            let path = downloads.join(get_str(record, "file").unwrap_or(""));
-            if get_str(record, "file").is_some_and(|f| !f.is_empty()) && path.is_file() {
+            let path = downloads.join(&record.file);
+            if !record.file.is_empty() && path.is_file() {
                 let digest = pipe.md5(&path)?;
-                if Some(digest.as_str()) == get_str(record, "md5") {
+                if digest == record.md5 {
                     module.archive = Some(path);
                     module.md5 = Some(digest);
                     continue;
@@ -341,10 +336,10 @@ pub fn fetch_archives(
             }
         };
         let md5 = pipe.md5(&dest)?;
-        index.insert(key, json!({"file": file_name(&dest), "md5": md5}));
+        index.insert(key, ArchiveRecord { file: file_name(&dest), md5: md5.clone() });
         module.archive = Some(dest);
         module.md5 = Some(md5);
-        save_json(index_file, &Value::Object(index.clone()))?;
+        save_json(index_file, &index)?;
     }
     Ok(())
 }
@@ -394,49 +389,140 @@ pub fn apply_picks(picks: &[Pick], mods: &mut [ListedMod]) -> Result<()> {
 /// The collection information, in order: (snake_case key, value).
 type Info = Vec<(&'static str, String)>;
 
-fn info_object(info: &Info, camel: bool) -> Value {
-    let rename = |k: &str| {
-        match k {
-            "author_url" => "authorUrl",
-            "domain_name" => "domainName",
-            other => other,
-        }
-        .to_string()
+/// The collection information without empty values. Vortex uses camelCase keys.
+fn info_object(info: &Info, camel: bool) -> BTreeMap<String, String> {
+    let rename = |k: &'static str| match k {
+        "author_url" if camel => "authorUrl",
+        "domain_name" if camel => "domainName",
+        other => other,
     };
-    let map: Map<String, Value> = info
-        .iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(k, v)| (if camel { rename(k) } else { k.to_string() }, json!(v)))
-        .collect();
-    Value::Object(map)
+    info.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (rename(k).to_string(), v.clone())).collect()
+}
+
+fn source_type(m: &ListedMod) -> &'static str {
+    if m.entry.is_nexus() { "nexus" } else { "direct" }
 }
 
 /// The `collection_manifest` object of the v3 API (snake_case, no load order fields).
-pub fn v3_manifest(info: &Info, mods: &[ListedMod], game: &str) -> Value {
-    let entries: Vec<Value> = mods
-        .iter()
-        .map(|m| {
-            let mut source = json!({"type": if m.entry.is_nexus() { "nexus" } else { "direct" }, "md5": m.md5,
-                                    "update_policy": "exact", "logical_filename": m.archive_name()});
-            match m.entry.mod_id {
-                Some(mod_id) => {
-                    source["mod_id"] = json!(mod_id.to_string());
-                    source["file_id"] = json!(m.file_id_str());
-                }
-                None => source["url"] = json!(m.entry.url),
-            }
-            let mut entry =
-                json!({"name": m.name, "version": m.version, "optional": false, "domain_name": game, "source": source});
-            if let Some(author) = m.author.as_ref().filter(|a| !a.is_empty()) {
-                entry["author"] = json!(author);
-            }
-            entry
-        })
-        .collect();
-    json!({"info": info_object(info, false), "mods": entries})
+#[derive(Debug, Clone, Serialize)]
+pub struct V3Manifest {
+    pub info: BTreeMap<String, String>,
+    pub mods: Vec<V3Mod>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V3Mod {
+    pub name: String,
+    pub version: String,
+    pub optional: bool,
+    pub domain_name: String,
+    pub source: V3Source,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct V3Source {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub md5: Option<String>,
+    pub update_policy: &'static str,
+    pub logical_filename: String,
+    #[serde(flatten)]
+    pub location: V3Location,
+}
+
+/// Where a mod comes from: a Nexus mod file (string IDs in the v3 specification) or a URL.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum V3Location {
+    Nexus { mod_id: String, file_id: String },
+    Url { url: String },
+}
+
+/// Where a mod comes from: a Nexus mod file or a URL.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum Location {
+    Nexus {
+        #[serde(rename = "modId")]
+        mod_id: u64,
+        #[serde(rename = "fileId")]
+        file_id: Option<u64>,
+    },
+    Url {
+        url: String,
+    },
 }
 
 /// collection.json as it is in a collection bundle (camelCase, with the plox load order).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VortexManifest {
+    pub info: BTreeMap<String, String>,
+    pub mods: Vec<VortexMod>,
+    pub mod_rules: Vec<Value>,
+    pub load_order: Vec<LoadOrderEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VortexMod {
+    pub name: String,
+    pub version: String,
+    pub optional: bool,
+    pub domain_name: String,
+    pub author: String,
+    pub source: VortexSource,
+    /// Not part of the Vortex format: mwpipe reads it back, other tools ignore unknown keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mwpipe: Option<ModOverrides>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Choices>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VortexSource {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub md5: Option<String>,
+    pub update_policy: &'static str,
+    pub logical_filename: String,
+    #[serde(flatten)]
+    pub location: Location,
+}
+
+/// The `collection_manifest` object of the v3 API.
+pub fn v3_manifest(info: &Info, mods: &[ListedMod], game: &str) -> V3Manifest {
+    let mods = mods
+        .iter()
+        .map(|m| {
+            let location = match m.entry.mod_id {
+                // a missing file ID was "None" in older versions
+                Some(mod_id) => V3Location::Nexus { mod_id: mod_id.to_string(), file_id: m.file_id_str() },
+                None => V3Location::Url { url: m.entry.url.clone() },
+            };
+            V3Mod {
+                name: m.name.clone(),
+                version: m.version.clone(),
+                optional: false,
+                domain_name: game.to_string(),
+                source: V3Source {
+                    kind: source_type(m),
+                    md5: m.md5.clone(),
+                    update_policy: "exact",
+                    logical_filename: m.archive_name(),
+                    location,
+                },
+                author: m.author.clone().filter(|a| !a.is_empty()),
+            }
+        })
+        .collect();
+    V3Manifest { info: info_object(info, false), mods }
+}
+
+/// collection.json for a collection bundle.
 ///
 /// `mwpipe run` reads this format. If a loadOrder is present, it keeps the order without changes.
 pub fn vortex_manifest(
@@ -445,34 +531,41 @@ pub fn vortex_manifest(
     game: &str,
     load_order: &[String],
     disabled: &[String],
-) -> Value {
-    let entries: Vec<Value> = mods
+) -> VortexManifest {
+    let mods = mods
         .iter()
         .map(|m| {
-            let mut source = json!({"type": if m.entry.is_nexus() { "nexus" } else { "direct" }, "md5": m.md5,
-                                    "updatePolicy": "exact", "logicalFilename": m.archive_name()});
-            match m.entry.mod_id {
-                Some(mod_id) => {
-                    source["modId"] = json!(mod_id);
-                    source["fileId"] = json!(m.file_id);
-                }
-                None => source["url"] = json!(m.entry.url),
+            let location = match m.entry.mod_id {
+                Some(mod_id) => Location::Nexus { mod_id, file_id: m.file_id },
+                None => Location::Url { url: m.entry.url.clone() },
+            };
+            VortexMod {
+                name: m.name.clone(),
+                version: m.version.clone(),
+                optional: false,
+                domain_name: game.to_string(),
+                author: m.author.clone().unwrap_or_default(),
+                source: VortexSource {
+                    kind: source_type(m),
+                    md5: m.md5.clone(),
+                    update_policy: "exact",
+                    logical_filename: m.archive_name(),
+                    location,
+                },
+                mwpipe: (!m.data.is_empty())
+                    .then(|| ModOverrides { data: Some(m.data.clone()), ..ModOverrides::default() }),
+                choices: m.choices(),
             }
-            let mut entry = json!({"name": m.name, "version": m.version, "optional": false, "domainName": game,
-                                   "author": m.author.clone().unwrap_or_default(), "source": source});
-            if !m.data.is_empty() {
-                // not part of the Vortex format; mwpipe reads it back, other tools ignore unknown keys
-                entry["mwpipe"] = json!({"data": m.data});
-            }
-            if let Some(choices) = m.choices() {
-                entry["choices"] = choices;
-            }
-            entry
         })
         .collect();
-    let order = load_order.iter().map(|n| json!({"id": n, "name": n, "enabled": true}));
-    let off = disabled.iter().map(|n| json!({"id": n, "name": n, "enabled": false}));
-    json!({"info": info_object(info, true), "mods": entries, "modRules": [], "loadOrder": order.chain(off).collect::<Vec<_>>()})
+    let order = load_order.iter().map(|n| LoadOrderEntry::new(n, true));
+    let off = disabled.iter().map(|n| LoadOrderEntry::new(n, false));
+    VortexManifest {
+        info: info_object(info, true),
+        mods,
+        mod_rules: Vec::new(),
+        load_order: order.chain(off).collect(),
+    }
 }
 
 /// Pack out_dir/collection.json. Use .7z (the Vortex format) if 7-Zip is available. Otherwise use .zip.
@@ -516,13 +609,26 @@ fn make_bundle_with(out_dir: &Path, seven: Option<PathBuf>) -> Result<PathBuf> {
 
 // -- collection names ------------------------------------------------------------------------------
 
+/// A collection that build-collection uploaded (state/collections.json, by collection ID).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct KnownCollection {
+    #[serde(default, deserialize_with = "crate::json::text")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub game: Option<String>,
+}
+
+type KnownCollections = BTreeMap<String, KnownCollection>;
+
 /// The name of an existing collection, from the Nexus API or from an earlier run.
 fn known_collection_name(settings: &Settings, client: &dyn Nexus, game: &str, reference: &str) -> Result<String> {
-    let record = load_json(&settings.state_dir.join("collections.json"), json!({}))?;
+    let mut known: KnownCollections = load_json_or_default(&settings.state_dir.join("collections.json"))?;
     let name = client
         .collection_name(game, reference)
         .filter(|n| !n.is_empty())
-        .or_else(|| record.get(reference).and_then(|r| text(r, "name")));
+        .or_else(|| known.remove(reference).and_then(|r| r.name));
     let Some(name) = name else {
         bail!(
             "Cannot find the name of collection {reference:?}. Use --name one time. mwpipe then remembers it. \
@@ -574,7 +680,7 @@ pub struct BuildOptions {
     pub output_dir: Option<PathBuf>,
     pub allow_missing: bool,
     /// With Some: do not upload. Install the build into the real setup with these steps.
-    pub install_steps: Option<Vec<String>>,
+    pub install_steps: Option<Vec<Step>>,
     pub pipeline_options: Options,
 }
 
@@ -591,20 +697,41 @@ fn install_build(
     client: &Rc<dyn Nexus>,
     runner: &Rc<dyn Runner>,
     manifest: &Path,
-    mut current: Value,
-    steps: &[String],
+    mut current: Current,
+    steps: &[Step],
     options: &Options,
 ) -> Result<()> {
-    let slug = py_str(current.get("slug"));
-    let target = settings.state_dir.join("collections").join(format!("modlist-{slug}"));
+    let target = settings.state_dir.join("collections").join(format!("modlist-{}", current.slug));
     fs::create_dir_all(&target).ctx(&target)?;
     fs::copy(manifest, target.join("collection.json")).ctx(manifest)?;
     let pipe = Pipeline::new(settings.clone(), options.clone())?
         .with_client(client_factory(client))
         .with_runner(runner.clone());
-    current["dir"] = json!(path_str(target.strip_prefix(&settings.state_dir).unwrap_or(&target)));
+    current.dir = path_str(target.strip_prefix(&settings.state_dir).unwrap_or(&target));
     save_json(&pipe.current_file, &current)?;
     pipe.run(steps, None)
+}
+
+/// What build-collection did.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BuildResult {
+    pub mods: usize,
+    pub plugins: usize,
+    pub disabled: Vec<String>,
+    pub bundle: String,
+    pub output_dir: String,
+    /// The ModData folder of an install (--install).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The page of a new collection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// Build a collection from a mod list. Then upload it, or (with install_steps) install it into the real setup.
@@ -614,7 +741,7 @@ pub fn build_collection(
     runner: Rc<dyn Runner>,
     modlist: &str,
     opts: &BuildOptions,
-) -> Result<Value> {
+) -> Result<BuildResult> {
     if opts.summary.chars().count() > SUMMARY_LIMIT {
         bail!("The summary can have a maximum of {SUMMARY_LIMIT} characters.");
     }
@@ -657,13 +784,19 @@ pub fn build_collection(
     // (including a ModData/<collection name> from `mwpipe run`).
     fs::create_dir_all(&build_dir).ctx(&build_dir)?;
     apply_picks(&parsed.picks, &mut mods)?;
-    let chosen: Map<String, Value> =
-        mods.iter().filter(|m| !m.data.is_empty()).map(|m| (m.override_key(), json!({"data": m.data}))).collect();
+    let chosen = mods
+        .iter()
+        .filter(|m| !m.data.is_empty())
+        .map(|m| (m.override_key(), ModOverrides { data: Some(m.data.clone()), ..ModOverrides::default() }))
+        .collect();
     // the overrides.json of the user is not used
-    save_json(
-        &build_dir.join("overrides.json"),
-        &json!({"disable": parsed.disabled, "plox_rules": parsed.rules, "mods": chosen}),
-    )?;
+    let overrides = Overrides {
+        disable: parsed.disabled.clone(),
+        plox_rules: parsed.rules.clone(),
+        mods: chosen,
+        ..Overrides::default()
+    };
+    save_json(&build_dir.join("overrides.json"), &overrides)?;
     let scratch = Settings {
         openmw_cfg: build_dir.join("openmw.cfg"),
         state_dir: build_dir.clone(),
@@ -674,7 +807,7 @@ pub fn build_collection(
         ..settings.clone()
     };
     let scratch_options =
-        Options { sort_mode: "plox".into(), plugins_only: true, show_options: true, ..Options::default() };
+        Options { sort_mode: SortMode::Plox, plugins_only: true, show_options: true, ..Options::default() };
     let pipe = Pipeline::new(scratch.clone(), scratch_options)?
         .with_client(client_factory(&client))
         .with_runner(runner.clone());
@@ -695,9 +828,10 @@ pub fn build_collection(
     fs::create_dir_all(&draft_dir).ctx(&draft_dir)?;
     let draft = vortex_manifest(&vec![("name", name.clone())], &mods, &game, &[], &[]); // has the '+' picks that the install reads
     save_json(&draft_dir.join("collection.json"), &draft)?;
-    save_json(&pipe.current_file, &json!({"slug": slug, "game": game, "revision": 0, "name": name, "dir": "draft"}))?;
+    let current = Current { slug: slug.clone(), game: game.clone(), name: name.clone(), ..Current::default() };
+    save_json(&pipe.current_file, &Current { dir: "draft".to_string(), ..current.clone() })?;
     log::info!("== install, configure, sort (plox) ==");
-    pipe.run(&["install", "configure", "sort"].map(String::from), None)?;
+    pipe.run(&[Step::Install, Step::Configure, Step::Sort], None)?;
     let present = plugins_by_name(&pipe.load_cfg()?.data);
     for plugin in &parsed.disabled {
         if !present.contains_key(&plugin.to_lowercase()) {
@@ -711,8 +845,8 @@ pub fn build_collection(
     log::info!("plox load order: {plugin_count} plugins");
 
     let user = client.user()?;
-    let author_url = match user.get("user_id").filter(|u| crate::util::truthy(Some(u))) {
-        Some(id) => format!("https://www.nexusmods.com/users/{}", py_str(Some(id))),
+    let author_url = match user.user_id.filter(Id::is_set) {
+        Some(id) => format!("https://www.nexusmods.com/users/{id}"),
         None => String::new(),
     };
     let description = if opts.description.is_empty() {
@@ -721,28 +855,34 @@ pub fn build_collection(
         opts.description.clone()
     };
     let info: Info = vec![
-        ("author", text(&user, "name").unwrap_or_else(|| "unknown".to_string())),
+        ("author", user.name.unwrap_or_else(|| "unknown".to_string())),
         ("author_url", author_url),
         ("name", name.clone()),
         ("summary", opts.summary.clone()),
         ("description", description),
         ("domain_name", game.clone()),
     ];
-    let collection_data = json!({
-        "adult_content": mods.iter().any(|m| m.adult),
-        "collection_manifest": v3_manifest(&info, &mods, &game),
-        "collection_schema_id": COLLECTION_SCHEMA_VORTEX,
-    });
+    let collection_data = CollectionData {
+        adult_content: mods.iter().any(|m| m.adult),
+        collection_manifest: v3_manifest(&info, &mods, &game),
+        collection_schema_id: COLLECTION_SCHEMA_VORTEX,
+    };
     save_json(&out_dir.join("collection.json"), &vortex_manifest(&info, &mods, &game, &load_order, &parsed.disabled))?;
     save_json(&out_dir.join("collection-data.json"), &collection_data)?;
     let order_file = out_dir.join("load-order.txt");
     fs::write(&order_file, load_order.join("\n") + "\n").ctx(&order_file)?;
     let bundle = make_bundle(&out_dir)?;
-    let mut result = json!({"mods": mods.len(), "plugins": plugin_count, "disabled": parsed.disabled,
-                            "bundle": path_str(&bundle), "output_dir": path_str(&out_dir)});
+    let mut result = BuildResult {
+        mods: mods.len(),
+        plugins: plugin_count,
+        disabled: parsed.disabled.clone(),
+        bundle: path_str(&bundle),
+        output_dir: path_str(&out_dir),
+        ..BuildResult::default()
+    };
     if let Some(steps) = &opts.install_steps {
         log::info!("== install into {} (no upload) ==", settings.openmw_cfg.display());
-        let current = json!({"slug": slug, "game": game, "revision": 0, "name": name, "modlist": true});
+        let current = Current { modlist: true, ..current };
         install_build(
             settings,
             &client,
@@ -752,7 +892,7 @@ pub fn build_collection(
             steps,
             &opts.pipeline_options,
         )?;
-        result["installed"] = json!(path_str(&settings.mods_dir.join(&slug)));
+        result.installed = Some(path_str(&settings.mods_dir.join(&slug)));
         return Ok(result);
     }
     if opts.no_upload {
@@ -764,16 +904,17 @@ pub fn build_collection(
     let upload_id = client.upload_file(&bundle, &file_name(&bundle))?;
     let created = client.create_collection(&upload_id, &collection_data, collection_id.as_deref())?;
     let known_file = settings.state_dir.join("collections.json");
-    let mut known: BTreeMap<String, Value> =
-        serde_json::from_value(load_json(&known_file, json!({}))?).unwrap_or_default();
-    known.insert(py_str(created.get("id")), json!({"name": name, "slug": created.get("slug"), "game": game}));
-    save_json(&known_file, &json!(known))?;
-    result["collection_id"] = json!(collection_id.clone().unwrap_or_else(|| py_str(created.get("id"))));
-    result["revision"] = created.get("revision_number").cloned().unwrap_or(Value::Null);
-    result["status"] = created.get("revision_status").cloned().unwrap_or(Value::Null);
+    let mut known: KnownCollections = load_json_or_default(&known_file)?;
+    let created_id = Id::show(created.id.as_ref());
+    let record = KnownCollection { name: Some(name), slug: created.slug.clone(), game: Some(game.clone()) };
+    known.insert(created_id.clone(), record);
+    save_json(&known_file, &known)?;
+    result.collection_id = Some(collection_id.clone().unwrap_or(created_id));
+    result.revision = created.revision_number;
+    result.status = created.revision_status;
     if collection_id.is_none() {
-        result["url"] =
-            json!(format!("https://www.nexusmods.com/games/{game}/collections/{}", py_str(created.get("slug"))));
+        let slug = created.slug.as_deref().unwrap_or("None");
+        result.url = Some(format!("https://www.nexusmods.com/games/{game}/collections/{slug}"));
     }
     Ok(result)
 }
@@ -784,6 +925,7 @@ mod tests {
     use crate::collection::Collection;
     use crate::testutil::{FakeClient, settings, tmp, touch, zip_bytes};
     use crate::tools::tests::FnRunner;
+    use serde_json::json;
     use std::cell::RefCell;
 
     const MOD1: &str = "https://www.nexusmods.com/morrowind/mods/1\n";
@@ -832,7 +974,8 @@ mod tests {
         text: &str,
         o: &BuildOptions,
     ) -> Result<Value> {
-        crate::util::capture_logs(|| build_collection(&e.s, client.clone(), runner, text, o)).0
+        let result = crate::util::capture_logs(|| build_collection(&e.s, client.clone(), runner, text, o)).0;
+        result.map(|r| serde_json::to_value(r).unwrap())
     }
 
     fn run_build(e: &Env, text: &str, o: &BuildOptions) -> (Rc<FakeClient>, Result<Value>) {
@@ -855,8 +998,8 @@ mod tests {
         Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())))
     }
 
-    fn out(result: &Value) -> PathBuf {
-        PathBuf::from(result["output_dir"].as_str().unwrap())
+    fn out(result: &impl Serialize) -> PathBuf {
+        PathBuf::from(serde_json::to_value(result).unwrap()["output_dir"].as_str().unwrap())
     }
 
     fn read_words(path: &Path) -> Vec<String> {
@@ -1002,7 +1145,7 @@ mod tests {
         assert_eq!(listed, order);
 
         // The collection.json of the bundle is what `mwpipe run` reads back: ids and load order stay.
-        let coll = Collection::load(&out.join("collection.json"), &json!({}), false).unwrap();
+        let coll = Collection::load(&out.join("collection.json"), &Overrides::default(), false).unwrap();
         assert_eq!(coll.plugin_order().unwrap(), order);
         assert_eq!(coll.mods.iter().map(|m| m.key()).collect::<Vec<_>>(), ["1-10", "2-20"]);
     }
@@ -1036,12 +1179,15 @@ mod tests {
         names.sort();
         assert_eq!(names, ["core.esp", "patch.esp"]); // alt.esp was not installed
         // The choice is in the bundle, so that `mwpipe run` does it again, and overrides.json can still win.
-        let coll = Collection::load(&out.join("collection.json"), &json!({}), false).unwrap();
-        assert_eq!(coll.mods[0].overrides["data"], json!(["00 Core", "02 patch"]));
-        let coll =
-            Collection::load(&out.join("collection.json"), &json!({"mods": {"1-10": {"data": ["01 Alt"]}}}), false)
-                .unwrap();
-        assert_eq!(coll.mods[0].overrides["data"], json!(["01 Alt"]));
+        let coll = Collection::load(&out.join("collection.json"), &Overrides::default(), false).unwrap();
+        assert_eq!(coll.mods[0].data_override(), ["00 Core", "02 patch"]);
+        let coll = Collection::load(
+            &out.join("collection.json"),
+            &serde_json::from_value(json!({"mods": {"1-10": {"data": ["01 Alt"]}}})).unwrap(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(coll.mods[0].data_override(), ["01 Alt"]);
     }
 
     #[test]
@@ -1059,9 +1205,11 @@ mod tests {
                     + https://www.nexusmods.com/morrowind/mods/1?tab=files&file_id=10 | 01 1-10\n\
                     + https://www.nexusmods.com/morrowind/mods/1?file_id=11 | 00 1-11\n";
         let result = build_with(&e, &client_with(variants()), quiet(), text, &no_upload("Two Files")).unwrap();
-        let coll = Collection::load(&out(&result).join("collection.json"), &json!({}), false).unwrap();
-        let data: BTreeMap<String, Value> = coll.mods.iter().map(|m| (m.key(), m.overrides["data"].clone())).collect();
-        assert_eq!(data, BTreeMap::from([("1-10".into(), json!(["01 1-10"])), ("1-11".into(), json!(["00 1-11"]))]));
+        let coll = Collection::load(&out(&result).join("collection.json"), &Overrides::default(), false).unwrap();
+        let data: BTreeMap<String, Vec<String>> =
+            coll.mods.iter().map(|m| (m.key(), m.data_override().to_vec())).collect();
+        let expected = [("1-10".to_string(), vec!["01 1-10".to_string()]), ("1-11".into(), vec!["00 1-11".into()])];
+        assert_eq!(data, BTreeMap::from(expected));
         // a file id that the list does not have
         let bad = format!("{text}+ https://www.nexusmods.com/morrowind/mods/1?file_id=12 | x\n");
         let err = build_with(&e, &client_with(variants()), quiet(), &bad, &no_upload("Two Files")).unwrap_err();
@@ -1115,7 +1263,7 @@ mod tests {
         assert!(logs.iter().any(|(level, l)| *level == log::Level::Warn && l.contains("typo.esp")));
         let out = out(&result.unwrap());
         assert_eq!(fs::read_to_string(out.join("load-order.txt")).unwrap(), "Morrowind.esm\na.esp\n");
-        let coll = Collection::load(&out.join("collection.json"), &json!({}), false).unwrap();
+        let coll = Collection::load(&out.join("collection.json"), &Overrides::default(), false).unwrap();
         assert_eq!(coll.plugin_order().unwrap(), ["Morrowind.esm", "a.esp"]);
         assert!(coll.disabled_plugins().contains("a (louder).esp"));
     }
@@ -1123,7 +1271,7 @@ mod tests {
     #[test]
     fn install_puts_the_list_into_the_real_setup() {
         let e = env();
-        let steps = ["download", "install", "configure", "sort"].map(String::from).to_vec();
+        let steps = vec![Step::Download, Step::Install, Step::Configure, Step::Sort];
         let (client, result) =
             run_build(&e, MOD12, &BuildOptions { install_steps: Some(steps), ..opts(Some("Test List")) });
         let result = result.unwrap();
@@ -1218,7 +1366,7 @@ mod tests {
 
     fn hints(text: &str, files: Vec<Value>) -> Vec<String> {
         let client = FakeClient::default();
-        *client.files.borrow_mut() = files;
+        *client.files.borrow_mut() = files.into_iter().map(|f| serde_json::from_value(f).unwrap()).collect();
         let entries = parse_mod_list(text).unwrap().entries;
         let (result, logs) = crate::util::capture_logs(|| resolve(&client, &entries, false));
         result.unwrap();

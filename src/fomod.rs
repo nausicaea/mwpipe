@@ -10,11 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use roxmltree::{Document, Node, ParsingOptions};
-use serde_json::Value;
 
 use crate::archives::{gib, tree_size};
 use crate::bail;
-use crate::util::{Context, Error, Result, copy_tree, file_name, get_str, is_inside, norm_rel, resolve_ci, safe_join};
+use crate::collection::{Choice, ChoiceStep};
+use crate::util::{Context, Error, Result, copy_tree, file_name, is_inside, norm_rel, resolve_ci, safe_join};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
@@ -87,7 +87,7 @@ fn attr<'a>(node: Node<'a, '_>, name: &str, default: &'a str) -> &'a str {
 pub struct FomodInstaller {
     base: PathBuf, // paths in the XML are relative to this folder
     xml: String,
-    choices: Vec<Value>,
+    choices: Vec<ChoiceStep>,
     limit: u64, // bytes that `install` copies in total; one folder can be installed many times
     pub flags: HashMap<String, String>,
     pub planned: Vec<Install>,
@@ -96,7 +96,7 @@ pub struct FomodInstaller {
 }
 
 impl FomodInstaller {
-    pub fn new(module_config: &Path, choices: Option<&Value>, limit: u64) -> Result<Self> {
+    pub fn new(module_config: &Path, choices: &[ChoiceStep], limit: u64) -> Result<Self> {
         let base = module_config.parent().and_then(Path::parent).unwrap_or(Path::new(".")).to_path_buf();
         let xml = decode_xml(&fs::read(module_config).ctx(module_config)?);
         Document::parse_with_options(&xml, Self::options())
@@ -104,7 +104,7 @@ impl FomodInstaller {
         Ok(FomodInstaller {
             base,
             xml,
-            choices: choices.and_then(Value::as_array).cloned().unwrap_or_default(),
+            choices: choices.to_vec(),
             limit,
             flags: HashMap::new(),
             planned: Vec::new(),
@@ -114,7 +114,7 @@ impl FomodInstaller {
     }
 
     #[cfg(test)]
-    pub fn with_default_limit(module_config: &Path, choices: Option<&Value>) -> Result<Self> {
+    pub fn with_default_limit(module_config: &Path, choices: &[ChoiceStep]) -> Result<Self> {
         Self::new(module_config, choices, crate::archives::DEFAULT_LIMIT)
     }
 
@@ -161,17 +161,9 @@ impl FomodInstaller {
 
     // -- selection ---------------------------------------------------------------------------------
 
-    fn recorded(&self, step: &str, group: &str) -> Option<Vec<Value>> {
-        for s in &self.choices {
-            if get_str(s, "name") == Some(step) {
-                for g in s.get("groups").and_then(Value::as_array).into_iter().flatten() {
-                    if get_str(g, "name") == Some(group) {
-                        return Some(g.get("choices").and_then(Value::as_array).cloned().unwrap_or_default());
-                    }
-                }
-            }
-        }
-        None
+    fn recorded(&self, step: &str, group: &str) -> Option<Vec<Choice>> {
+        let steps = self.choices.iter().filter(|s| s.name == step);
+        steps.flat_map(|s| &s.groups).find(|g| g.name == group).map(|g| g.choices.clone())
     }
 
     fn select<'a, 'i>(&mut self, step: &str, group: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
@@ -181,9 +173,9 @@ impl FomodInstaller {
             self.used.insert((step.to_string(), group_name.to_string()));
             let mut chosen = Vec::new();
             for choice in recorded {
-                let name = get_str(&choice, "name");
+                let name = choice.name.as_deref();
                 let by_name = plugins.iter().find(|p| p.attribute("name").is_some_and(|n| Some(n) == name));
-                let idx = choice.get("idx").and_then(Value::as_i64).and_then(|i| usize::try_from(i).ok());
+                let idx = choice.idx.and_then(|i| usize::try_from(i).ok());
                 match (by_name, idx) {
                     (Some(p), _) => chosen.push(*p),
                     (None, Some(i)) if i < plugins.len() => chosen.push(plugins[i]),
@@ -266,8 +258,8 @@ impl FomodInstaller {
             }
         }
         for s in &self.choices {
-            for g in s.get("groups").and_then(Value::as_array).into_iter().flatten() {
-                let key = (get_str(s, "name").unwrap_or("").to_string(), get_str(g, "name").unwrap_or("").to_string());
+            for g in &s.groups {
+                let key = (s.name.clone(), g.name.clone());
                 if !self.used.contains(&key) {
                     log::warn!(
                         "FOMOD: no step {:?} with group {:?} (hidden or misspelled); mwpipe ignores the choices",
@@ -328,11 +320,10 @@ impl FomodInstaller {
 mod tests {
     use super::*;
     use crate::testutil::{names_in, tmp, touch};
-    use serde_json::json;
 
     fn installer(dir: &Path, xml: &str) -> FomodInstaller {
         let config = touch(&dir.join("fomod/ModuleConfig.xml"), xml.as_bytes());
-        FomodInstaller::with_default_limit(&config, None).unwrap()
+        FomodInstaller::with_default_limit(&config, &[]).unwrap()
     }
 
     fn with_doc<R>(xml: &str, f: impl FnOnce(Node) -> R) -> R {
@@ -405,10 +396,13 @@ mod tests {
   <files><file source="FLAG\F.esp" destination="F.esp"/></files></pattern></patterns></conditionalFileInstalls>
 </config>"#;
         let config = touch(&root.join("fomod/ModuleConfig.xml"), xml.as_bytes());
-        let choices = json!([{"name": "Main", "groups": [{"name": "Pick", "choices": [{"name": "B", "idx": 1}]}]}]);
-        FomodInstaller::with_default_limit(&config, Some(&choices)).unwrap().install(&dir.path().join("out")).unwrap();
+        let choices: Vec<ChoiceStep> = serde_json::from_value(serde_json::json!(
+            [{"name": "Main", "groups": [{"name": "Pick", "choices": [{"name": "B", "idx": 1}]}]}]
+        ))
+        .unwrap();
+        FomodInstaller::with_default_limit(&config, &choices).unwrap().install(&dir.path().join("out")).unwrap();
         assert_eq!(names_in(&dir.path().join("out")), ["B.esp", "Core.esp", "F.esp"]);
-        FomodInstaller::with_default_limit(&config, None).unwrap().install(&dir.path().join("defaults")).unwrap();
+        FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dir.path().join("defaults")).unwrap();
         assert_eq!(names_in(&dir.path().join("defaults")), ["A.esp", "Core.esp"]);
     }
 
@@ -420,7 +414,7 @@ mod tests {
         let mut bytes = vec![0xff, 0xfe];
         bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
         let config = touch(&dir.path().join("fomod/ModuleConfig.xml"), &bytes);
-        FomodInstaller::with_default_limit(&config, None).unwrap().install(&dir.path().join("out")).unwrap();
+        FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dir.path().join("out")).unwrap();
         assert_eq!(names_in(&dir.path().join("out")), ["a.esp"]);
     }
 
@@ -438,7 +432,7 @@ mod tests {
         let dir = tmp();
         let config = containment_tree(dir.path(), r#"<file source="a.esp" destination="../../escaped.esp"/>"#);
         let dest = dir.path().join("ModData/coll/mod");
-        assert!(FomodInstaller::with_default_limit(&config, None).unwrap().install(&dest).is_err());
+        assert!(FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest).is_err());
         assert!(!dir.path().join("ModData/escaped.esp").exists());
     }
 
@@ -450,7 +444,7 @@ mod tests {
         {
             let config = containment_tree(dir.path(), xml);
             let dest = dir.path().join("mod");
-            assert!(FomodInstaller::with_default_limit(&config, None).unwrap().install(&dest).is_err(), "{xml}");
+            assert!(FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest).is_err(), "{xml}");
             assert!(!dest.join("stolen.txt").exists() && !dest.join("stolen").exists());
         }
     }
@@ -460,7 +454,7 @@ mod tests {
         let dir = tmp();
         let config = containment_tree(dir.path(), r#"<file source="a.esp" destination="sub/../b.esp"/>"#);
         let dest = dir.path().join("mod");
-        FomodInstaller::with_default_limit(&config, None).unwrap().install(&dest).unwrap();
+        FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest).unwrap();
         assert_eq!(fs::read_to_string(dest.join("b.esp")).unwrap(), "a");
     }
 
@@ -473,7 +467,7 @@ mod tests {
         let copies: String = (0..5).map(|i| format!(r#"<file source="big.bsa" destination="c{i}.bsa"/>"#)).collect();
         let xml = format!("<config><requiredInstallFiles>{copies}</requiredInstallFiles></config>");
         let config = touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes());
-        assert!(FomodInstaller::new(&config, None, limit).unwrap().install(&dir.path().join("mod")).is_err());
+        assert!(FomodInstaller::new(&config, &[], limit).unwrap().install(&dir.path().join("mod")).is_err());
         assert!(tree_size(&dir.path().join("mod")) <= limit);
     }
 }

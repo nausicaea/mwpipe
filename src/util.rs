@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Once;
 
 use md5::{Digest, Md5};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 // -- errors -----------------------------------------------------------------------------------------
@@ -387,62 +389,33 @@ pub fn decode_cp1252(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The text of a JSON value as Python's `str()` shows it (None for a missing value or null).
-pub fn py_str(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null) => "None".to_string(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
-        Some(other) => other.to_string(),
-    }
-}
-
-/// Python truthiness of a JSON value: null, false, 0, "", [] and {} are false.
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Object(o)) => !o.is_empty(),
-    }
-}
-
-/// A string value, or None if the value is missing or not a string.
-pub fn get_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-/// A whole number from a JSON number or a numeric string ("123").
-pub fn as_u64(value: Option<&Value>) -> Option<u64> {
-    match value? {
-        Value::Number(n) => n.as_u64(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
-}
-
 // -- JSON state -------------------------------------------------------------------------------------
 
-/// Read a JSON file. Return `default` if the file does not exist.
-pub fn load_json(path: &Path, default: Value) -> Result<Value> {
+/// Read a JSON file. Return None if the file does not exist.
+pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match fs::read_to_string(path) {
-        Ok(text) => {
-            serde_json::from_str(&text).map_err(|err| Error::new(format!("{}: invalid JSON: {err}", path.display())))
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(default),
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|err| Error::new(format!("{}: invalid JSON: {err}", path.display()))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err).ctx(path),
     }
 }
 
+/// Read a JSON file. Return the default value if the file does not exist.
+pub fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    Ok(load_json(path)?.unwrap_or_default())
+}
+
 /// Write a JSON file atomically, with sorted keys and an indent of 2.
-pub fn save_json(path: &Path, data: &Value) -> Result<()> {
+pub fn save_json<T: Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).ctx(parent)?;
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    let text = serde_json::to_string_pretty(data).map_err(|err| Error::new(err.to_string()))?;
+    // through Value: its objects sort their keys
+    let value = serde_json::to_value(data).map_err(|err| Error::new(err.to_string()))?;
+    let text = serde_json::to_string_pretty(&value).map_err(|err| Error::new(err.to_string()))?;
     fs::write(&tmp, text).ctx(&tmp)?;
     fs::rename(&tmp, path).ctx(path)
 }

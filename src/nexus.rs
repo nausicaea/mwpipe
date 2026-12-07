@@ -20,10 +20,13 @@ use std::time::Duration;
 use base64::Engine;
 use md5::{Digest, Md5};
 use regex::Regex;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bail;
-use crate::util::{Context, Error, Result, UrlParts, file_name, get_str, hex, md5sum, py_str, quote, truthy, unquote};
+use crate::json::{Id, items, lenient, number, text, truthy};
+use crate::util::{Context, Error, Result, UrlParts, file_name, hex, md5sum, quote, unquote};
 
 pub const API_HOST: &str = "api.nexusmods.com";
 pub const API_ROOT: &str = "https://api.nexusmods.com";
@@ -244,18 +247,212 @@ pub struct CollectionInfo {
     pub revision: Option<u64>,
 }
 
+// -- API answers ------------------------------------------------------------------------------------
+
+/// The account of the API key (v1 /users/validate.json).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct User {
+    #[serde(default, deserialize_with = "text")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub user_id: Option<Id>,
+    #[serde(default, deserialize_with = "truthy")]
+    pub is_premium: bool,
+}
+
+/// A mod page (v3 /games/{game}/mods/{id}).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ModPage {
+    #[serde(default, deserialize_with = "text")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    pub version: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    pub author: Option<String>,
+    #[serde(default, deserialize_with = "truthy")]
+    pub adult_content: bool,
+    /// The primary main file that passed the security scan.
+    #[serde(default, deserialize_with = "lenient")]
+    pub main_file_version: Option<MainFile>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MainFile {
+    #[serde(default, deserialize_with = "number")]
+    pub game_scoped_id: Option<u64>,
+}
+
+/// A mod file version (v3 /games/{game}/mod-file-versions/{id}).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FileVersion {
+    #[serde(default, deserialize_with = "text")]
+    pub version: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    pub size_in_bytes: Option<u64>,
+}
+
+/// A file of a mod (v1 /games/{game}/mods/{id}/files.json).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ModFile {
+    #[serde(default, deserialize_with = "number")]
+    pub file_id: Option<u64>,
+    #[serde(default, deserialize_with = "text")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    pub file_name: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    pub version: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub category_name: Option<String>,
+}
+
+/// The collection or revision that the v3 API created.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct CreatedCollection {
+    #[serde(default, deserialize_with = "lenient")]
+    pub id: Option<Id>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub slug: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub revision_number: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub revision_status: Option<String>,
+}
+
+/// A GraphQL answer.
+#[derive(Debug, Deserialize)]
+struct GraphQl<T> {
+    data: Option<T>,
+    #[serde(default, deserialize_with = "items")]
+    errors: Vec<GraphQlError>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlError {
+    #[serde(default, deserialize_with = "text")]
+    message: Option<String>,
+}
+
+impl<T> GraphQl<T> {
+    fn error(&self) -> Option<String> {
+        self.errors.first().map(|e| e.message.clone().unwrap_or_else(|| "None".to_string()))
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionData {
+    #[serde(default, deserialize_with = "lenient")]
+    collection_revision: Option<Revision>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Revision {
+    #[serde(default, deserialize_with = "lenient")]
+    revision_number: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    download_link: String,
+    #[serde(default, deserialize_with = "lenient")]
+    collection: Option<CollectionNode>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CollectionNode {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<Id>,
+    #[serde(default, deserialize_with = "lenient")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    slug: String,
+    #[serde(default, deserialize_with = "lenient")]
+    game: Option<GameNode>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameNode {
+    #[serde(default, deserialize_with = "lenient")]
+    domain_name: String,
+}
+
+/// A download mirror (v1) or a link of the collection archive.
+#[derive(Debug, Default, Deserialize)]
+struct Mirror {
+    #[serde(rename = "URI", default, deserialize_with = "lenient")]
+    uri: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ArchiveLinks {
+    #[serde(default, deserialize_with = "items")]
+    download_links: Vec<Mirror>,
+    #[serde(default, deserialize_with = "lenient")]
+    download_link: Option<Mirror>,
+}
+
+/// The `data` of a v3 answer.
+#[derive(Debug, Default, Deserialize)]
+#[serde(bound(deserialize = "T: DeserializeOwned + Default"))]
+struct Data<T> {
+    #[serde(default, deserialize_with = "lenient")]
+    data: T,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Links {
+    #[serde(default, deserialize_with = "items")]
+    links: Vec<Link>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Link {
+    #[serde(default, deserialize_with = "lenient")]
+    url: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ModFiles {
+    #[serde(default, deserialize_with = "items")]
+    files: Vec<ModFile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Named {
+    #[serde(default, deserialize_with = "lenient")]
+    name: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UploadState {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<Id>,
+    #[serde(default, deserialize_with = "lenient")]
+    presigned_url: String,
+    #[serde(default, deserialize_with = "lenient")]
+    state: Option<String>,
+}
+
+/// The data of a new collection or revision (the body of v3 /collections).
+#[derive(Debug, Clone, Serialize)]
+pub struct CollectionData {
+    pub adult_content: bool,
+    pub collection_manifest: crate::publish::V3Manifest,
+    pub collection_schema_id: u64,
+}
+
 // -- the API ----------------------------------------------------------------------------------------
 
 /// The Nexus operations that mwpipe uses. `NexusClient` is the real implementation; tests use fakes.
 pub trait Nexus {
-    fn user(&self) -> Result<Value>;
+    fn user(&self) -> Result<User>;
 
     fn require_premium(&self) -> Result<()> {
         let user = self.user()?;
-        if !truthy(user.get("is_premium")) {
+        if !user.is_premium {
             bail!(
                 "Nexus account {} is not Premium. The API only hands out download links to Premium accounts.",
-                py_str(user.get("name"))
+                user.name.as_deref().unwrap_or("None")
             );
         }
         Ok(())
@@ -273,20 +470,23 @@ pub trait Nexus {
     /// The signed CDN URL for one mod file (the link expires after four hours).
     fn file_url(&self, game: &str, mod_id: u64, file_id: u64) -> Result<String>;
 
-    /// Mod page data. `main_file_version` is the primary main file that passed the scan.
-    fn mod_info(&self, game: &str, mod_id: u64) -> Result<Value>;
+    fn mod_info(&self, game: &str, mod_id: u64) -> Result<ModPage>;
 
-    fn file_version(&self, game: &str, file_id: u64) -> Result<Value>;
+    fn file_version(&self, game: &str, file_id: u64) -> Result<FileVersion>;
 
-    /// The files of the mod (v1: file_id, name, category_name, ...). Empty if the API does not give them.
-    fn mod_files(&self, game: &str, mod_id: u64) -> Vec<Value>;
+    /// The files of the mod. Empty if the API does not give them.
+    fn mod_files(&self, game: &str, mod_id: u64) -> Vec<ModFile>;
 
     /// Upload a file for a collection. Return the upload ID.
     fn upload_file(&self, path: &Path, filename: &str) -> Result<String>;
 
     /// Create a new collection, or a new revision of `collection_id`. Both start as a draft revision.
-    fn create_collection(&self, upload_id: &str, collection_data: &Value, collection_id: Option<&str>)
-    -> Result<Value>;
+    fn create_collection(
+        &self,
+        upload_id: &str,
+        collection_data: &CollectionData,
+        collection_id: Option<&str>,
+    ) -> Result<CreatedCollection>;
 
     /// Download a file (not from the API: no key is sent). Verify its MD5 if the MD5 is known.
     fn download(&self, url: &str, dest: &Path, md5: Option<&str>) -> Result<PathBuf>;
@@ -295,7 +495,7 @@ pub trait Nexus {
 /// Client for the Nexus APIs. It sends the API key only to api.nexusmods.com.
 pub struct NexusClient {
     key: String,
-    user: RefCell<Option<Value>>,
+    user: RefCell<Option<User>>,
     http: Box<dyn Http>,
     sleep: fn(Duration),
 }
@@ -307,6 +507,12 @@ impl NexusClient {
 
     pub fn with_http(api_key: &str, http: Box<dyn Http>) -> Self {
         NexusClient { key: api_key.to_string(), user: RefCell::new(None), http, sleep: std::thread::sleep }
+    }
+
+    /// Call the API and parse the answer.
+    fn api_as<T: DeserializeOwned>(&self, url: &str, body: Option<&Value>, method: Option<&str>) -> Result<T> {
+        let answer = self.api(url, body, method)?;
+        T::deserialize(answer).map_err(|err| Error::new(format!("{url}: unexpected answer: {err}")))
     }
 
     /// Call the API. Return the JSON answer, or an error with the HTTP status.
@@ -414,11 +620,11 @@ pub fn put_presigned(http: &dyn Http, url: &str, path: &Path, filename: &str, md
 }
 
 impl Nexus for NexusClient {
-    fn user(&self) -> Result<Value> {
+    fn user(&self) -> Result<User> {
         if let Some(user) = self.user.borrow().as_ref() {
             return Ok(user.clone());
         }
-        let user = self.api(&format!("{}/users/validate.json", api_v1()), None, None)?;
+        let user: User = self.api_as(&format!("{}/users/validate.json", api_v1()), None, None)?;
         *self.user.borrow_mut() = Some(user.clone());
         Ok(user)
     }
@@ -428,30 +634,25 @@ impl Nexus for NexusClient {
                      collectionRevision(slug: $slug, revision: $revision, viewAdultContent: $adult) \
                      { revisionNumber downloadLink collection { name } } }";
         let variables = json!({"slug": reference.slug, "revision": reference.revision, "adult": true});
-        let result = self.api(&graphql_url(), Some(&json!({"query": query, "variables": variables})), None)?;
-        if let Some(errors) = result.get("errors").filter(|e| truthy(Some(e))) {
-            bail!("The collection lookup failed: {}", py_str(errors.get(0).and_then(|e| e.get("message"))));
+        let result: GraphQl<RevisionData> =
+            self.api_as(&graphql_url(), Some(&json!({"query": query, "variables": variables})), None)?;
+        if let Some(error) = result.error() {
+            bail!("The collection lookup failed: {error}");
         }
-        let rev = &result["data"]["collectionRevision"];
-        let link = get_str(rev, "downloadLink").unwrap_or("");
+        let rev = result.data.and_then(|d| d.collection_revision).unwrap_or_default();
+        let link = &rev.download_link;
         let link_url = if link.contains("://") {
             link.to_string()
         } else {
             format!("{API_ROOT}/{}", link.trim_start_matches('/'))
         };
-        let links = self.api(&link_url, None, None)?;
-        let first = links
-            .get("download_links")
-            .and_then(|l| l.get(0))
-            .or_else(|| links.get("download_link"))
-            .and_then(|l| get_str(l, "URI"))
-            .filter(|u| !u.is_empty());
-        let Some(uri) = first else {
+        let links: ArchiveLinks = self.api_as(&link_url, None, None)?;
+        let first = links.download_links.into_iter().next().or(links.download_link).filter(|m| !m.uri.is_empty());
+        let Some(mirror) = first else {
             bail!("Nexus gave no download link for the collection archive.");
         };
-        let revision = rev.get("revisionNumber").and_then(Value::as_u64).unwrap_or(0);
-        let name = rev.get("collection").and_then(|c| get_str(c, "name")).unwrap_or("").to_string();
-        Ok((uri.to_string(), revision, name))
+        let name = rev.collection.and_then(|c| c.name).unwrap_or_default();
+        Ok((mirror.uri, rev.revision_number.unwrap_or(0), name))
     }
 
     fn collection_info(&self, reference: &CollectionRef) -> Result<CollectionInfo> {
@@ -459,31 +660,29 @@ impl Nexus for NexusClient {
                      collectionRevision(slug: $slug, revision: $revision, viewAdultContent: $adult) \
                      { revisionNumber collection { id name slug game { domainName } } } }";
         let variables = json!({"slug": reference.slug, "revision": reference.revision, "adult": true});
-        let result = self.api(&graphql_url(), Some(&json!({"query": query, "variables": variables})), None)?;
-        let rev = result.get("data").and_then(|d| d.get("collectionRevision")).filter(|r| truthy(Some(r)));
-        let coll = rev.and_then(|r| r.get("collection")).filter(|c| truthy(c.get("id")));
-        let errors = result.get("errors").filter(|e| truthy(Some(e)));
-        let (Some(rev), Some(coll), None) = (rev, coll, errors) else {
-            let detail = errors
-                .map(|e| py_str(e.get(0).and_then(|e| e.get("message"))))
-                .unwrap_or_else(|| "no such collection".to_string());
+        let result: GraphQl<RevisionData> =
+            self.api_as(&graphql_url(), Some(&json!({"query": query, "variables": variables})), None)?;
+        let error = result.error();
+        let rev = result.data.and_then(|d| d.collection_revision);
+        let found = rev.and_then(|r| {
+            let coll = r.collection.filter(|c| c.id.as_ref().is_some_and(Id::is_set))?;
+            Some((r.revision_number, coll))
+        });
+        let (Some((revision, coll)), None) = (found, &error) else {
+            let detail = error.unwrap_or_else(|| "no such collection".to_string());
             let what = match reference.revision {
                 Some(r) if r > 0 => format!("{} revision {r}", reference.slug),
                 _ => reference.slug.clone(),
             };
             bail!("Cannot find collection {what} on Nexus: {detail}");
         };
+        let or = |own: String, fallback: &str| if own.is_empty() { fallback.to_string() } else { own };
         Ok(CollectionInfo {
-            id: py_str(coll.get("id")),
-            name: get_str(coll, "name").map(String::from),
-            slug: get_str(coll, "slug").filter(|s| !s.is_empty()).unwrap_or(&reference.slug).to_string(),
-            game: coll
-                .get("game")
-                .and_then(|g| get_str(g, "domainName"))
-                .filter(|g| !g.is_empty())
-                .unwrap_or(&reference.game)
-                .to_string(),
-            revision: rev.get("revisionNumber").and_then(Value::as_u64),
+            id: Id::show(coll.id.as_ref()),
+            name: coll.name,
+            slug: or(coll.slug, &reference.slug),
+            game: or(coll.game.unwrap_or_default().domain_name, &reference.game),
+            revision,
         })
     }
 
@@ -494,16 +693,18 @@ impl Nexus for NexusClient {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        let data = self.api(&format!("{}/collections/{id}", api_v3()), None, None).ok()?;
-        let inner = data.get("data").filter(|d| truthy(Some(d))).unwrap_or(&data);
-        get_str(inner, "name").map(String::from)
+        let answer = self.api(&format!("{}/collections/{id}", api_v3()), None, None).ok()?;
+        // the name is in "data", or at the top level
+        let data = Data::<Named>::deserialize(&answer).unwrap_or_default().data;
+        data.name.or_else(|| Named::deserialize(&answer).ok()?.name)
     }
 
     fn file_url(&self, game: &str, mod_id: u64, file_id: u64) -> Result<String> {
-        let v3 = self.api(&format!("{}/games/{game}/mod-file-versions/{file_id}/download-link", api_v3()), None, None);
+        let v3: Result<Data<Links>> =
+            self.api_as(&format!("{}/games/{game}/mod-file-versions/{file_id}/download-link", api_v3()), None, None);
         let err = match v3 {
-            Ok(answer) => match answer["data"]["links"].get(0).and_then(|l| get_str(l, "url")) {
-                Some(url) => return Ok(url.to_string()), // the user's preferred CDN comes first
+            Ok(answer) => match answer.data.links.into_iter().next() {
+                Some(link) => return Ok(link.url), // the user's preferred CDN comes first
                 None => Error::api(format!("no v3 download links for file {file_id}"), 404),
             },
             Err(err) => err,
@@ -513,33 +714,30 @@ impl Nexus for NexusClient {
             return Err(err); // authentication and permission problems: the v1 endpoint fails in the same way
         }
         log::warn!("v3 download-link failed for file {file_id} ({err}); trying v1");
-        let mirrors = self.api(
+        let answer = self.api(
             &format!("{}/games/{game}/mods/{mod_id}/files/{file_id}/download_link.json", api_v1()),
             None,
             None,
         )?;
-        match mirrors.get(0).and_then(|m| get_str(m, "URI")) {
-            Some(uri) => Ok(uri.to_string()),
+        let mirrors: Vec<Mirror> = items(answer).unwrap_or_default();
+        match mirrors.into_iter().next() {
+            Some(mirror) => Ok(mirror.uri),
             None => bail!("There are no download mirrors for mod {mod_id} file {file_id}."),
         }
     }
 
-    fn mod_info(&self, game: &str, mod_id: u64) -> Result<Value> {
-        Ok(self.api(&format!("{}/games/{game}/mods/{mod_id}", api_v3()), None, None)?["data"].clone())
+    fn mod_info(&self, game: &str, mod_id: u64) -> Result<ModPage> {
+        Ok(self.api_as::<Data<ModPage>>(&format!("{}/games/{game}/mods/{mod_id}", api_v3()), None, None)?.data)
     }
 
-    fn file_version(&self, game: &str, file_id: u64) -> Result<Value> {
-        Ok(self.api(&format!("{}/games/{game}/mod-file-versions/{file_id}", api_v3()), None, None)?["data"].clone())
+    fn file_version(&self, game: &str, file_id: u64) -> Result<FileVersion> {
+        let url = format!("{}/games/{game}/mod-file-versions/{file_id}", api_v3());
+        Ok(self.api_as::<Data<FileVersion>>(&url, None, None)?.data)
     }
 
-    fn mod_files(&self, game: &str, mod_id: u64) -> Vec<Value> {
-        let Ok(data) = self.api(&format!("{}/games/{game}/mods/{mod_id}/files.json", api_v1()), None, None) else {
-            return Vec::new();
-        };
-        match data.get("files") {
-            Some(Value::Array(files)) => files.iter().filter(|f| f.is_object()).cloned().collect(),
-            _ => Vec::new(),
-        }
+    fn mod_files(&self, game: &str, mod_id: u64) -> Vec<ModFile> {
+        let url = format!("{}/games/{game}/mods/{mod_id}/files.json", api_v1());
+        self.api(&url, None, None).ok().and_then(|answer| ModFiles::deserialize(answer).ok()).unwrap_or_default().files
     }
 
     /// Create a single-part upload session, PUT to the presigned URL, then finalise.
@@ -554,17 +752,18 @@ impl Nexus for NexusClient {
         }
         let digest = md5sum(path)?;
         let body = json!({"size_bytes": size, "filename": filename, "md5": digest});
-        let session = self.api(&format!("{}/uploads", api_v3()), Some(&body), None)?["data"].clone();
-        let id = py_str(session.get("id"));
-        self.put_presigned(get_str(&session, "presigned_url").unwrap_or(""), path, filename, &digest)?;
-        let finalise = self.api(&format!("{}/uploads/{id}/finalise", api_v3()), Some(&json!({})), Some("POST"))?;
-        let mut state = py_str(finalise["data"].get("state"));
+        let session = self.api_as::<Data<UploadState>>(&format!("{}/uploads", api_v3()), Some(&body), None)?.data;
+        let id = Id::show(session.id.as_ref());
+        self.put_presigned(&session.presigned_url, path, filename, &digest)?;
+        let state_of = |answer: Data<UploadState>| answer.data.state.unwrap_or_else(|| "None".to_string());
+        let finalise = format!("{}/uploads/{id}/finalise", api_v3());
+        let mut state = state_of(self.api_as(&finalise, Some(&json!({})), Some("POST"))?);
         for _ in 0..30 {
             if state == "available" {
                 return Ok(id);
             }
             (self.sleep)(Duration::from_secs(2));
-            state = py_str(self.api(&format!("{}/uploads/{id}", api_v3()), None, None)?["data"].get("state"));
+            state = state_of(self.api_as(&format!("{}/uploads/{id}", api_v3()), None, None)?);
         }
         bail!("Upload {id} is still {state:?} after 60 s. Try again later.")
     }
@@ -572,15 +771,15 @@ impl Nexus for NexusClient {
     fn create_collection(
         &self,
         upload_id: &str,
-        collection_data: &Value,
+        collection_data: &CollectionData,
         collection_id: Option<&str>,
-    ) -> Result<Value> {
+    ) -> Result<CreatedCollection> {
         let url = match collection_id {
             Some(id) => format!("{}/collections/{id}/revisions", api_v3()),
             None => format!("{}/collections", api_v3()),
         };
         let body = json!({"upload_id": upload_id, "collection_data": collection_data});
-        Ok(self.api(&url, Some(&body), Some("POST"))?["data"].clone())
+        Ok(self.api_as::<Data<CreatedCollection>>(&url, Some(&body), Some("POST"))?.data)
     }
 
     fn download(&self, url: &str, dest: &Path, md5: Option<&str>) -> Result<PathBuf> {
@@ -779,7 +978,8 @@ pub(crate) mod tests {
     #[test]
     fn mod_files_parses_v1_and_tolerates_errors() {
         let (c, http) = client(vec![Ok((200, json!({"files": [{"file_id": 1, "name": "A"}, "junk"]})))]);
-        assert_eq!(c.mod_files("morrowind", 5), vec![json!({"file_id": 1, "name": "A"})]);
+        let file = ModFile { file_id: Some(1), name: Some("A".into()), ..ModFile::default() };
+        assert_eq!(c.mod_files("morrowind", 5), vec![file]);
         assert!(http.urls()[0].contains("/v1/games/morrowind/mods/5/files.json"));
         assert!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", 5).is_empty());
         assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", 5).is_empty());
