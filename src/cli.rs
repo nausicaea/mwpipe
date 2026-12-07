@@ -1,0 +1,415 @@
+//! Command-line interface. For help, run `mwpipe --help` or `docker compose run --rm mwpipe --help`.
+
+use std::ffi::OsString;
+use std::io::Read;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use crate::bail;
+use crate::nexus::{Nexus, NexusClient, parse_collection_ref};
+use crate::pipeline::{ALL_STEPS, ClientFactory, Options, POSTPROCESS_STEPS, Pipeline, default_steps};
+use crate::publish::{BuildOptions, build_collection};
+use crate::settings::{PathOptions, Settings, read_api_key};
+use crate::tools::SystemRunner;
+use crate::util::{Context, Result, file_name, init_logging, split_ext};
+
+const EPILOG: &str = "These environment variables are equivalent to the path flags: OPENMW_DATA_DIR, OPENMW_CONFIG_DIR, \
+    OPENMW_CONFIG, MORROWIND_DATA_FILES, MODS_DIR, DOWNLOADS_DIR, GENERATED_DIR, MWPIPE_CACHE_DIR, MWPIPE_STATE_DIR, \
+    MWPIPE_CONFIG_DIR. API key: use the Docker secret nexus_api_key, NEXUS_API_KEY_FILE or NEXUS_API_KEY.";
+const PATHS: &str = "paths (override environment variables)";
+const AUTH: &str = "Nexus authentication (do not give the key itself as an argument)";
+
+/// A comma-separated list of steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Steps(pub Vec<String>);
+
+pub fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
+    let steps: Vec<String> = text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+    let mut unknown: Vec<&str> = steps.iter().map(String::as_str).filter(|s| !ALL_STEPS.contains(s)).collect();
+    unknown.sort();
+    unknown.dedup();
+    if !unknown.is_empty() {
+        return Err(format!("unknown steps: {}", unknown.join(", ")));
+    }
+    Ok(Steps(steps))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SortMode {
+    Auto,
+    Collection,
+    Plox,
+}
+
+impl SortMode {
+    fn name(self) -> String {
+        format!("{self:?}").to_lowercase()
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "mwpipe",
+    version,
+    about = "Install a Nexus Mods collection for OpenMW. Then run the post-processing tools.",
+    after_help = EPILOG
+)]
+pub struct Cli {
+    #[arg(short, long)]
+    pub verbose: bool,
+    /// show the changes, but do not write them
+    #[arg(long)]
+    pub dry_run: bool,
+    /// maximum extracted size of one archive, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
+    #[arg(long, value_name = "GIB")]
+    pub extract_limit: Option<f64>,
+
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub data_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub openmw_cfg: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub morrowind_data: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub mods_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub generated_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub cache_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub state_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub config_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    pub downloads_dir: Option<PathBuf>,
+
+    #[arg(long, value_name = "PATH", help_heading = AUTH)]
+    pub api_key_file: Option<PathBuf>,
+    /// read the key from the first line of stdin
+    #[arg(long, help_heading = AUTH)]
+    pub api_key_stdin: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// The options of the install pipeline. `run` and `build-collection --install` use them.
+#[derive(Debug, Clone, Args)]
+pub struct InstallArgs {
+    /// also run tes3cmd clean on the plugins of the collection
+    #[arg(long)]
+    pub clean: bool,
+    /// also report textures that meshes use and nothing provides (the textures step)
+    #[arg(long)]
+    pub check_textures: bool,
+    /// change *.DDS texture names to lower case
+    #[arg(long)]
+    pub lowercase_dds: bool,
+    /// auto: keep the load order of the collection, and use plox only if the collection has no load order or the
+    /// overrides add plugins; collection: never sort; plox: always sort (only this mode applies plox_rules)
+    #[arg(long, value_enum, default_value = "auto")]
+    pub sort: SortMode,
+    /// do the Lumenaire candle conversion (this needs the Enlightened Flames textures)
+    #[arg(long)]
+    pub enlightened_flames: bool,
+    /// record types that delta_plugin does not merge
+    #[arg(long, default_value = "Cell,Dialogue,DialogueInfo")]
+    pub delta_skip: String,
+}
+
+impl InstallArgs {
+    /// The default steps, with the optional steps that the flags select.
+    pub fn steps(&self) -> Vec<String> {
+        let mut steps = default_steps();
+        if self.clean {
+            steps.push("clean".into());
+        }
+        if self.check_textures {
+            steps.push("textures".into());
+        }
+        steps
+    }
+
+    /// The pipeline options that these flags set.
+    pub fn options(&self) -> Options {
+        Options {
+            lowercase_dds: self.lowercase_dds,
+            sort_mode: self.sort.name(),
+            enlightened_flames: self.enlightened_flames,
+            delta_skip: self.delta_skip.split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
+            ..Options::default()
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// complete pipeline: fetch, download, install, configure, post-process
+    Run {
+        /// collection URL, nxm://.../collections/... link, or slug[@revision] (default: $MWPIPE_COLLECTION, or the
+        /// last fetched collection)
+        collection: Option<String>,
+        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,textures
+        #[arg(long, value_parser = parse_steps)]
+        steps: Option<Steps>,
+        /// steps to omit
+        #[arg(long, value_parser = parse_steps)]
+        skip: Option<Steps>,
+        /// install the mods that are marked optional
+        #[arg(long)]
+        include_optional: bool,
+        /// continue if some archives are missing
+        #[arg(long)]
+        allow_missing: bool,
+        #[command(flatten)]
+        install: InstallArgs,
+    },
+    /// run only these steps on the existing openmw.cfg: sort, delta, groundcover, lightfix
+    Postprocess {
+        #[arg(long, value_enum, default_value = "auto")]
+        sort: SortMode,
+        #[arg(long)]
+        enlightened_flames: bool,
+    },
+    /// remove identical archives from the downloads directory (this command obeys --dry-run)
+    DedupeDownloads,
+    /// change a list of mod URLs into a Nexus collection and upload it
+    #[command(
+        long_about = "Download the mods and sort their plugins with plox. Then upload the result as a draft collection \
+                      on the account of the API key."
+    )]
+    BuildCollection(BuildArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct BuildArgs {
+    /// file with one mod URL on each line ('#' starts a comment), or - for stdin
+    pub modlist: String,
+    /// collection name, 3 to 36 characters (default: the file name of the mod list)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// short summary, maximum 255 characters
+    #[arg(long, default_value = "", hide_default_value = true)]
+    pub summary: String,
+    #[arg(long, default_value = "", hide_default_value = true)]
+    pub description: String,
+    /// Nexus game domain (default: the domain in the URLs)
+    #[arg(long)]
+    pub game: Option<String>,
+    /// add a new revision to this collection and do not create a new collection. Give the numeric ID, the slug
+    /// (qheyjt), the slug and a revision (qheyjt@1) or the collection URL. The name comes from that collection,
+    /// unless you give --name
+    #[arg(long = "collection", alias = "collection-id", value_name = "COLLECTION")]
+    pub collection_id: Option<String>,
+    /// build the files and write them, but do not upload them
+    #[arg(long)]
+    pub no_upload: bool,
+    /// output directory for collection.json, the bundle and load-order.txt (default: <state>/builds/<name>/out)
+    #[arg(long, value_name = "PATH")]
+    pub output_dir: Option<PathBuf>,
+    /// omit the mods that mwpipe cannot resolve
+    #[arg(long)]
+    pub allow_missing: bool,
+    /// do not upload. Install the built collection into your setup (ModData and openmw.cfg) with the steps of 'run',
+    /// to test the mod list. The install options below apply only with --install
+    #[arg(long)]
+    pub install: bool,
+    #[command(flatten, next_help_heading = "install options (with --install)")]
+    pub options: InstallArgs,
+}
+
+impl BuildArgs {
+    /// The options of build_collection. `text` is the mod list.
+    pub fn build_options(&self) -> BuildOptions {
+        let mut name = self.name.clone();
+        if name.as_deref().is_none_or(str::is_empty) && self.collection_id.as_deref().is_none_or(str::is_empty) {
+            name = Some(if self.modlist == "-" {
+                "collection".to_string()
+            } else {
+                split_ext(&file_name(std::path::Path::new(&self.modlist))).0.to_string()
+            });
+        }
+        BuildOptions {
+            name,
+            summary: self.summary.clone(),
+            description: self.description.clone(),
+            game: self.game.clone(),
+            collection_id: self.collection_id.clone(),
+            no_upload: self.no_upload,
+            output_dir: self.output_dir.clone(),
+            allow_missing: self.allow_missing,
+            install_steps: self.install.then(|| self.options.steps().into_iter().filter(|s| s != "fetch").collect()),
+            pipeline_options: self.options.options(),
+        }
+    }
+}
+
+/// Run the command in `args` (with the program name first). Return the exit code: 0 for success, 1 for an error,
+/// 2 for a usage error.
+pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return err.exit_code();
+        }
+    };
+    init_logging(cli.verbose);
+    match run(cli) {
+        Ok(()) => 0,
+        Err(err) => {
+            log::error!("{err}");
+            1
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let settings = Settings::from_options(&PathOptions {
+        data_dir: cli.data_dir.clone(),
+        openmw_cfg: cli.openmw_cfg.clone(),
+        morrowind_data: cli.morrowind_data.clone(),
+        mods_dir: cli.mods_dir.clone(),
+        generated_dir: cli.generated_dir.clone(),
+        cache_dir: cli.cache_dir.clone(),
+        state_dir: cli.state_dir.clone(),
+        config_dir: cli.config_dir.clone(),
+        downloads_dir: cli.downloads_dir.clone(),
+        dry_run: cli.dry_run,
+        extract_limit: cli.extract_limit,
+    })?;
+    if let Command::BuildCollection(build) = &cli.command
+        && build.modlist == "-"
+        && cli.api_key_stdin
+    {
+        bail!("--api-key-stdin and a mod list on stdin both read stdin. Use a key file.");
+    }
+    let stdin_key = if cli.api_key_stdin { Some(read_api_key(None, true)?) } else { None };
+    let key_file = cli.api_key_file.clone();
+    let client = move || -> Result<Rc<dyn Nexus>> {
+        let key = match &stdin_key {
+            Some(key) => key.clone(),
+            None => read_api_key(key_file.as_deref(), false)?,
+        };
+        let nexus = NexusClient::new(&key);
+        let user = nexus.user()?;
+        log::info!("Nexus account: {}", crate::util::py_str(user.get("name")));
+        Ok(Rc::new(nexus))
+    };
+
+    match cli.command {
+        Command::Postprocess { sort, enlightened_flames } => {
+            let opts = Options { sort_mode: sort.name(), enlightened_flames, ..Options::default() };
+            let steps: Vec<String> = POSTPROCESS_STEPS.iter().map(|s| s.to_string()).collect();
+            Pipeline::new(settings, opts)?.run(&steps, None)
+        }
+        Command::DedupeDownloads => {
+            let dry_run = settings.dry_run;
+            let merged = Pipeline::new(settings, Options::default())?.dedupe_downloads(None)?;
+            log::info!("{} duplicate(s) {}", merged.len(), if dry_run { "found" } else { "removed" });
+            Ok(())
+        }
+        Command::BuildCollection(build) => {
+            let text = if build.modlist == "-" {
+                let mut text = String::new();
+                std::io::stdin().read_to_string(&mut text)?;
+                text
+            } else {
+                let path = PathBuf::from(&build.modlist);
+                std::fs::read_to_string(&path).ctx(&path)?
+            };
+            let result = build_collection(&settings, client()?, Rc::new(SystemRunner), &text, &build.build_options())?;
+            log::info!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+            Ok(())
+        }
+        Command::Run { collection, steps, skip, include_optional, allow_missing, install } => {
+            let skip = skip.map(|s| s.0).unwrap_or_default();
+            let mut steps: Vec<String> =
+                steps.map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or_else(|| install.steps());
+            steps.retain(|s| !skip.contains(s));
+            let collection = collection.or_else(|| std::env::var("MWPIPE_COLLECTION").ok()).filter(|c| !c.is_empty());
+            let reference = collection.map(|c| parse_collection_ref(&c, "morrowind")).transpose()?;
+            if reference.is_none() {
+                steps.retain(|s| s != "fetch"); // use the collection fetched the last time
+            }
+            let opts = Options { include_optional, allow_missing, ..install.options() };
+            let factory: ClientFactory = Box::new(client);
+            Pipeline::new(settings, opts)?.with_client(factory).run(&steps, reference.as_ref())?;
+            log::info!("done");
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> std::result::Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("mwpipe").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn steps_are_split_and_checked() {
+        assert_eq!(parse_steps("fetch, download,,sort").unwrap().0, ["fetch", "download", "sort"]);
+        let err = parse_steps("fetch,other,bogus").unwrap_err();
+        assert!(err.contains("bogus, other"), "{err}");
+    }
+
+    #[test]
+    fn parser_rejects_unknown_step_and_missing_command() {
+        for args in [&["run", "--steps", "bogus"][..], &[]] {
+            assert_eq!(parse(args).unwrap_err().exit_code(), 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn parser_defaults() {
+        let cli = parse(&["run"]).unwrap();
+        assert!(!cli.dry_run);
+        let Command::Run { skip, install, steps, .. } = cli.command else { panic!("not run") };
+        assert_eq!((install.sort, skip, steps), (SortMode::Auto, None, None));
+        assert_eq!(install.options().delta_skip, ["Cell", "Dialogue", "DialogueInfo"]);
+        assert_eq!(parse(&["--extract-limit", "3", "postprocess"]).unwrap().extract_limit, Some(3.0));
+        // global options go before the command
+        assert!(parse(&["postprocess", "--dry-run"]).is_err());
+    }
+
+    #[test]
+    fn build_collection_install_passes_the_run_steps() {
+        let build = |args: &[&str]| match parse(args).unwrap().command {
+            Command::BuildCollection(build) => build.build_options(),
+            _ => panic!("not build-collection"),
+        };
+        let first = build(&["build-collection", "list.txt", "--install", "--clean", "--sort", "plox"]);
+        let expected: Vec<String> =
+            default_steps().into_iter().filter(|s| s != "fetch").chain(["clean".to_string()]).collect();
+        assert_eq!(first.install_steps, Some(expected));
+        assert_eq!(first.pipeline_options.sort_mode, "plox");
+        assert_eq!(first.name.as_deref(), Some("list"));
+        let second = build(&["build-collection", "list.txt", "--collection-id", "42"]);
+        assert_eq!((second.install_steps, second.name, second.collection_id.as_deref()), (None, None, Some("42")));
+        assert_eq!(build(&["build-collection", "-"]).name.as_deref(), Some("collection"));
+    }
+
+    #[test]
+    fn stdin_cannot_carry_key_and_mod_list() {
+        let dir = crate::testutil::tmp();
+        let (data, cfg) = (dir.path().join("data"), dir.path().join("openmw.cfg"));
+        let args = [
+            "mwpipe",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--openmw-cfg",
+            cfg.to_str().unwrap(),
+            "--api-key-stdin",
+            "build-collection",
+            "-",
+        ];
+        let (code, logs) = crate::util::capture_logs(|| main(args.map(OsString::from)));
+        assert_eq!(code, 1);
+        assert!(logs[0].1.contains("both read stdin"), "{logs:?}");
+    }
+}

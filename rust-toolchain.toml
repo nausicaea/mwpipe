@@ -1,0 +1,5 @@
+# The Rust version of CI and of the mwpipe build stage in the Dockerfile. Renovate updates it.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

@@ -240,7 +240,7 @@ $OPENMW_DATA_DIR/
 
 The volumes stay after `run --rm`. `docker compose down -v` deletes them.
 
-Outside Docker (`pip install .`), the directories are specific to the user:
+Outside Docker (`cargo install --path .`), the directories are specific to the user:
 
 - Linux: `~/.cache/mwpipe`, `~/.local/state/mwpipe`, `~/.config/mwpipe`
 - macOS: `~/Library/Caches/mwpipe` and `~/Library/Application Support/mwpipe`
@@ -329,38 +329,46 @@ The light settings are in `config/lumenaire.toml`.
 
 ## Development
 
-mwpipe is a Python 3.11+ package. It has no runtime dependencies.
+mwpipe is a Rust program. `rust-toolchain.toml` pins the Rust version of CI and of the Docker build, and
+rustup installs it automatically. The Docker image contains a static musl binary.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -e .
-python3 -m unittest discover -s tests       # offline
+cargo install --path .                      # installs mwpipe in ~/.cargo/bin
+cargo test                                  # offline
+cargo fmt --check && cargo clippy --all-targets -- -D warnings
 ```
 
-Code map (`src/mwpipe/`):
+Code map (`src/`):
 
 | File | Contents |
 | --- | --- |
-| `cli.py` | arguments |
-| `settings.py` | paths and secrets |
-| `nexus.py` | Nexus API |
-| `modlist.py`, `publish.py` | change a mod list to a collection |
-| `archives.py` | extraction |
-| `install.py` | detection of data folders |
-| `fomod.py` | FOMOD |
-| `collection.py` | collection.json and mod order |
-| `openmw_cfg.py` | config file |
-| `tools.py` | external tools |
-| `pipeline.py` | steps |
+| `cli.rs` | arguments |
+| `settings.rs` | paths and secrets |
+| `nexus.rs` | Nexus API |
+| `modlist.rs`, `publish.rs` | change a mod list to a collection |
+| `archives.rs` | extraction |
+| `install.rs` | detection of data folders |
+| `fomod.rs` | FOMOD |
+| `collection.rs` | collection.json and mod order |
+| `openmw_cfg.rs` | config file |
+| `textures.rs` | missing texture report |
+| `tools.rs` | external tools |
+| `pipeline.rs` | steps |
+| `util.rs` | shared helpers (errors, paths, JSON, URLs) |
+
+The unit tests are next to the code. `tests/scripts.rs` tests the shell scripts, the workflows and the
+container settings. The built-in Lumenaire defaults and the fallback key list are in `data/`.
 
 ## Dependency updates and releases
 
 The external versions are in annotated `ARG` lines in the `Dockerfile`. Renovate updates them
-(`renovate.json5`, `config:best-practices`). `tes3cmd` is pinned to a `master` commit. The Alpine
+(`renovate.json5`, `config:best-practices`). Renovate also updates the Rust version in `rust-toolchain.toml`
+and the crates in `Cargo.toml` and `Cargo.lock`. `tes3cmd` is pinned to a `master` commit. The Alpine
 packages are not pinned on purpose. The digest of the base image changes them.
 
 `.github/workflows/docker.yml` does these tasks:
 
-- It runs the tests.
+- It runs the tests and `cargo audit` (RustSec advisories).
 - It builds for linux/amd64 and linux/arm64.
 - On a push to `main` and on `vX.Y.Z` tags, it publishes a multi-arch image to
   `ghcr.io/<owner>/<repo>` with provenance attestation.

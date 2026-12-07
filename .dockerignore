@@ -2,4 +2,4 @@
 secrets/
 .git/
 tests/
-**/__pycache__
+target/

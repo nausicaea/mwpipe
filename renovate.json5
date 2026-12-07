@@ -29,6 +29,16 @@
       ],
     },
     {
+      // Tool versions in workflow values, annotated on the line above (the "name@" prefix is optional):
+      //   # renovate: datasource=crate depName=cargo-audit
+      //   tool: cargo-audit@0.23.0
+      customType: "regex",
+      managerFilePatterns: ["/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+: (?:[\\w-]+@)?(?<currentValue>\\S+)",
+      ],
+    },
+    {
       // Git commit pins, which follow the head of a branch:
       //   # renovate: datasource=git-refs depName=x packageName=<git url> branch=<branch>
       //   ARG SOMETHING_COMMIT=<40 hex chars>
@@ -42,11 +52,6 @@
   ],
 
   packageRules: [
-    {
-      // The python image and .python-version (used by CI) must move together.
-      matchPackageNames: ["python"],
-      groupName: "python",
-    },
     {
       // These tools come from GitLab CI artifacts; a new tag can lack one, and the pinned SHA-256 values change.
       matchDatasources: ["gitlab-tags"],

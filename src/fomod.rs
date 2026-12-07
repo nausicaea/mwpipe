@@ -1,0 +1,479 @@
+//! A small FOMOD (fomod/ModuleConfig.xml) interpreter. It applies the choices of the collection author again.
+//!
+//! Vortex records the choices in this format: [{name: step, groups: [{name: group, choices: [{name, idx}]}]}].
+//! A group with no recorded choices uses the installer defaults (Required/Recommended).
+//! Supported: requiredInstallFiles, installSteps with visibility, plugin types, condition flags and
+//! conditionalFileInstalls. Not supported (rare for Morrowind): script-based installers.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use roxmltree::{Document, Node, ParsingOptions};
+use serde_json::Value;
+
+use crate::archives::{gib, tree_size};
+use crate::bail;
+use crate::util::{Context, Error, Result, copy_tree, file_name, get_str, is_inside, norm_rel, resolve_ci, safe_join};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Install {
+    pub source: String,
+    pub destination: String,
+    pub priority: i64,
+    pub is_folder: bool,
+}
+
+/// One group of the installer as the user saw it: (step, group, type, [(option, chosen)]).
+pub type ReportLine = (String, String, String, Vec<(String, bool)>);
+
+pub fn find_module_config(root: &Path) -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = crate::util::walk_files(root)
+        .into_iter()
+        .filter(|p| {
+            file_name(p).eq_ignore_ascii_case("moduleconfig.xml")
+                && p.parent().is_some_and(|d| file_name(d).eq_ignore_ascii_case("fomod"))
+        })
+        .collect();
+    found.sort_by_key(|p| p.components().count()); // stable: the shallowest first
+    found.into_iter().next()
+}
+
+/// Decode an XML file. FOMOD files are often UTF-16 with a byte order mark.
+fn decode_xml(bytes: &[u8]) -> String {
+    let utf16 = |bytes: &[u8], le: bool| {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, true),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, false),
+        [b'<', 0, ..] => utf16(bytes, true),
+        [0, b'<', ..] => utf16(bytes, false),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+fn children<'a, 'i>(node: Node<'a, 'i>, tag: &'a str) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
+    node.children().filter(move |c| c.is_element() && c.tag_name().name() == tag)
+}
+
+fn child<'a, 'i>(node: Node<'a, 'i>, tag: &'a str) -> Option<Node<'a, 'i>> {
+    children(node, tag).next()
+}
+
+/// The elements at a path of tags below `node` (ElementTree's `findall("a/b")`).
+fn find_all<'a, 'i>(node: Node<'a, 'i>, path: &[&'a str]) -> Vec<Node<'a, 'i>> {
+    let mut nodes = vec![node];
+    for tag in path {
+        nodes = nodes.into_iter().flat_map(|n| children(n, tag)).collect();
+    }
+    nodes
+}
+
+fn attr<'a>(node: Node<'a, '_>, name: &str, default: &'a str) -> &'a str {
+    node.attribute(name).unwrap_or(default)
+}
+
+/// Read a FOMOD ModuleConfig.xml and find the files that the recorded choices install.
+///
+/// Use `plan` to get the list of files and `install` to copy them.
+pub struct FomodInstaller {
+    base: PathBuf, // paths in the XML are relative to this folder
+    xml: String,
+    choices: Vec<Value>,
+    limit: u64, // bytes that `install` copies in total; one folder can be installed many times
+    pub flags: HashMap<String, String>,
+    pub planned: Vec<Install>,
+    pub report: Vec<ReportLine>,
+    used: HashSet<(String, String)>, // (step, group) pairs that recorded choices applied to
+}
+
+impl FomodInstaller {
+    pub fn new(module_config: &Path, choices: Option<&Value>, limit: u64) -> Result<Self> {
+        let base = module_config.parent().and_then(Path::parent).unwrap_or(Path::new(".")).to_path_buf();
+        let xml = decode_xml(&fs::read(module_config).ctx(module_config)?);
+        Document::parse_with_options(&xml, Self::options())
+            .map_err(|err| Error::new(format!("{}: {err}", module_config.display())))?;
+        Ok(FomodInstaller {
+            base,
+            xml,
+            choices: choices.and_then(Value::as_array).cloned().unwrap_or_default(),
+            limit,
+            flags: HashMap::new(),
+            planned: Vec::new(),
+            report: Vec::new(),
+            used: HashSet::new(),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn with_default_limit(module_config: &Path, choices: Option<&Value>) -> Result<Self> {
+        Self::new(module_config, choices, crate::archives::DEFAULT_LIMIT)
+    }
+
+    fn options<'a>() -> ParsingOptions<'a> {
+        ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }
+    }
+
+    // -- conditions --------------------------------------------------------------------------------
+
+    fn deps_met(&self, deps: Option<Node>) -> bool {
+        let Some(deps) = deps else { return true };
+        let results: Vec<bool> = deps
+            .children()
+            .filter(Node::is_element)
+            .map(|c| match c.tag_name().name() {
+                "flagDependency" => {
+                    self.flags.get(attr(c, "flag", "")).map_or("", String::as_str) == attr(c, "value", "")
+                }
+                "fileDependency" => {
+                    let wanted = norm_rel(attr(c, "file", "")).to_lowercase();
+                    let present = self.planned.iter().any(|i| norm_rel(&i.destination).to_lowercase() == wanted);
+                    present == (attr(c, "state", "Active") == "Active")
+                }
+                "dependencies" => self.deps_met(Some(c)),
+                _ => true, // gameDependency, fommDependency, ... always satisfied here
+            })
+            .collect();
+        if attr(deps, "operator", "And") == "And" { results.iter().all(|r| *r) } else { results.iter().any(|r| *r) }
+    }
+
+    fn plugin_type(&self, plugin: Node) -> String {
+        let Some(desc) = child(plugin, "typeDescriptor") else { return "Optional".into() };
+        if let Some(plain) = child(desc, "type") {
+            return attr(plain, "name", "Optional").into();
+        }
+        let dep = child(desc, "dependencyType");
+        for pattern in dep.map(|d| find_all(d, &["patterns", "pattern"])).unwrap_or_default() {
+            if self.deps_met(child(pattern, "dependencies")) {
+                return child(pattern, "type").map_or("Optional", |t| attr(t, "name", "Optional")).into();
+            }
+        }
+        dep.and_then(|d| child(d, "defaultType")).map_or("Optional", |t| attr(t, "name", "Optional")).into()
+    }
+
+    // -- selection ---------------------------------------------------------------------------------
+
+    fn recorded(&self, step: &str, group: &str) -> Option<Vec<Value>> {
+        for s in &self.choices {
+            if get_str(s, "name") == Some(step) {
+                for g in s.get("groups").and_then(Value::as_array).into_iter().flatten() {
+                    if get_str(g, "name") == Some(group) {
+                        return Some(g.get("choices").and_then(Value::as_array).cloned().unwrap_or_default());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn select<'a, 'i>(&mut self, step: &str, group: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+        let plugins = find_all(group, &["plugins", "plugin"]);
+        let group_name = attr(group, "name", "");
+        if let Some(recorded) = self.recorded(step, group_name) {
+            self.used.insert((step.to_string(), group_name.to_string()));
+            let mut chosen = Vec::new();
+            for choice in recorded {
+                let name = get_str(&choice, "name");
+                let by_name = plugins.iter().find(|p| p.attribute("name").is_some_and(|n| Some(n) == name));
+                let idx = choice.get("idx").and_then(Value::as_i64).and_then(|i| usize::try_from(i).ok());
+                match (by_name, idx) {
+                    (Some(p), _) => chosen.push(*p),
+                    (None, Some(i)) if i < plugins.len() => chosen.push(plugins[i]),
+                    _ => log::warn!("FOMOD: option {:?} not found in {step} > {group_name}", name.unwrap_or("")),
+                }
+            }
+            return chosen;
+        }
+        let kind = attr(group, "type", "SelectAny");
+        if kind == "SelectAll" {
+            return plugins;
+        }
+        let mut defaults: Vec<Node> = plugins
+            .iter()
+            .copied()
+            .filter(|p| matches!(self.plugin_type(*p).as_str(), "Required" | "Recommended"))
+            .collect();
+        if matches!(kind, "SelectExactlyOne" | "SelectAtLeastOne") && defaults.is_empty() {
+            defaults = plugins.iter().copied().filter(|p| self.plugin_type(*p) != "NotUsable").take(1).collect();
+        }
+        if matches!(kind, "SelectExactlyOne" | "SelectAtMostOne") {
+            defaults.truncate(1);
+        }
+        defaults
+    }
+
+    fn queue_files(&mut self, files: Option<Node>) {
+        let Some(files) = files else { return };
+        for item in files.children().filter(Node::is_element) {
+            let tag = item.tag_name().name();
+            if tag != "file" && tag != "folder" {
+                continue;
+            }
+            let source = attr(item, "source", "").to_string();
+            let destination = match item.attribute("destination") {
+                None if tag == "file" => source.clone(),
+                dest => dest.unwrap_or("").to_string(),
+            };
+            let priority = attr(item, "priority", "0").trim().parse().unwrap_or(0);
+            self.planned.push(Install { source, destination, priority, is_folder: tag == "folder" });
+        }
+    }
+
+    // -- run ---------------------------------------------------------------------------------------
+
+    pub fn plan(&mut self) -> Result<Vec<Install>> {
+        let xml = self.xml.clone();
+        let doc = Document::parse_with_options(&xml, Self::options()).map_err(|err| Error::new(err.to_string()))?;
+        let root = doc.root_element();
+        self.queue_files(child(root, "requiredInstallFiles"));
+        for step in find_all(root, &["installSteps", "installStep"]) {
+            if !self.deps_met(child(step, "visible")) {
+                continue;
+            }
+            let step_name = attr(step, "name", "");
+            for group in find_all(step, &["optionalFileGroups", "group"]) {
+                let selected = self.select(step_name, group);
+                let options = find_all(group, &["plugins", "plugin"])
+                    .into_iter()
+                    .map(|p| (attr(p, "name", "").to_string(), selected.contains(&p)))
+                    .collect();
+                self.report.push((
+                    step_name.to_string(),
+                    attr(group, "name", "").to_string(),
+                    attr(group, "type", "SelectAny").to_string(),
+                    options,
+                ));
+                for plugin in selected {
+                    self.queue_files(child(plugin, "files"));
+                    for flag in find_all(plugin, &["conditionFlags", "flag"]) {
+                        self.flags
+                            .insert(attr(flag, "name", "").to_string(), flag.text().unwrap_or("").trim().to_string());
+                    }
+                }
+            }
+        }
+        for pattern in find_all(root, &["conditionalFileInstalls", "patterns", "pattern"]) {
+            if self.deps_met(child(pattern, "dependencies")) {
+                self.queue_files(child(pattern, "files"));
+            }
+        }
+        for s in &self.choices {
+            for g in s.get("groups").and_then(Value::as_array).into_iter().flatten() {
+                let key = (get_str(s, "name").unwrap_or("").to_string(), get_str(g, "name").unwrap_or("").to_string());
+                if !self.used.contains(&key) {
+                    log::warn!(
+                        "FOMOD: no step {:?} with group {:?} (hidden or misspelled); mwpipe ignores the choices",
+                        key.0,
+                        key.1
+                    );
+                }
+            }
+        }
+        Ok(self.planned.clone())
+    }
+
+    pub fn install(&mut self, dest: &Path) -> Result<()> {
+        fs::create_dir_all(dest).ctx(dest)?;
+        let mut copied = 0u64;
+        let mut plan = self.plan()?;
+        // Lower priority first, so that files with higher priority overwrite them. The sort is stable for equal priority.
+        plan.sort_by_key(|i| i.priority);
+        for item in plan {
+            let src =
+                if item.source.is_empty() { Some(self.base.clone()) } else { resolve_ci(&self.base, &item.source) };
+            let Some(src) = src else {
+                log::warn!("FOMOD: missing source {:?}", item.source);
+                continue;
+            };
+            if !is_inside(&self.base, &src) {
+                // a malicious ModuleConfig.xml can name '../..' or a symlinked folder
+                bail!("FOMOD: the source {:?} is outside the archive", item.source);
+            }
+            let target = safe_join(dest, &item.destination).map_err(|_| {
+                Error::new(format!("FOMOD: the destination {:?} is outside the mod folder", item.destination))
+            })?;
+            copied += if src.is_dir() { tree_size(&src) } else { fs::metadata(&src).ctx(&src)?.len() };
+            if copied > self.limit {
+                bail!(
+                    "FOMOD: the installed files are larger than the limit of {} GiB. \
+                     If the installer is correct, increase the limit with --extract-limit.",
+                    gib(self.limit)
+                );
+            }
+            if src.is_dir() {
+                copy_tree(&src, &target)?;
+            } else {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).ctx(parent)?;
+                }
+                fs::copy(&src, &target).ctx(&src)?;
+            }
+        }
+        if fs::read_dir(dest).ctx(dest)?.next().is_none() {
+            bail!("The FOMOD installer produced no files. Examine the recorded choices.");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{names_in, tmp, touch};
+    use serde_json::json;
+
+    fn installer(dir: &Path, xml: &str) -> FomodInstaller {
+        let config = touch(&dir.join("fomod/ModuleConfig.xml"), xml.as_bytes());
+        FomodInstaller::with_default_limit(&config, None).unwrap()
+    }
+
+    fn with_doc<R>(xml: &str, f: impl FnOnce(Node) -> R) -> R {
+        let doc = Document::parse(xml).unwrap();
+        f(doc.root_element())
+    }
+
+    #[test]
+    fn flag_dependencies_with_and_or() {
+        let dir = tmp();
+        let mut inst = installer(dir.path(), "<config/>");
+        inst.flags.insert("a".into(), "On".into());
+        let both = r#"<dependencies><flagDependency flag="a" value="On"/><flagDependency flag="b" value="On"/></dependencies>"#;
+        let either = r#"<dependencies operator="Or"><flagDependency flag="a" value="On"/><flagDependency flag="b" value="On"/></dependencies>"#;
+        assert!(!with_doc(both, |n| inst.deps_met(Some(n))));
+        assert!(with_doc(either, |n| inst.deps_met(Some(n))));
+        assert!(inst.deps_met(None));
+    }
+
+    #[test]
+    fn plugin_type_plain_conditional_and_missing() {
+        let dir = tmp();
+        let mut inst = installer(dir.path(), "<config/>");
+        let plain = r#"<plugin><typeDescriptor><type name="Required"/></typeDescriptor></plugin>"#;
+        let cond = r#"<plugin><typeDescriptor><dependencyType><defaultType name="Optional"/><patterns><pattern><dependencies><flagDependency flag="x" value="1"/></dependencies><type name="Recommended"/></pattern></patterns></dependencyType></typeDescriptor></plugin>"#;
+        assert_eq!(with_doc(plain, |n| inst.plugin_type(n)), "Required");
+        assert_eq!(with_doc("<plugin/>", |n| inst.plugin_type(n)), "Optional");
+        assert_eq!(with_doc(cond, |n| inst.plugin_type(n)), "Optional");
+        inst.flags.insert("x".into(), "1".into());
+        assert_eq!(with_doc(cond, |n| inst.plugin_type(n)), "Recommended");
+    }
+
+    #[test]
+    fn plan_lists_required_files() {
+        let dir = tmp();
+        touch(&dir.path().join("core/Core.esp"), b"x");
+        let mut inst = installer(
+            dir.path(),
+            r#"<config><requiredInstallFiles><folder source="core" destination=""/></requiredInstallFiles></config>"#,
+        );
+        assert_eq!(inst.plan().unwrap().iter().map(|i| i.source.as_str()).collect::<Vec<_>>(), ["core"]);
+    }
+
+    #[test]
+    fn empty_installer_is_an_error() {
+        let dir = tmp();
+        assert!(installer(dir.path(), "<config/>").install(&dir.path().join("out")).is_err());
+    }
+
+    #[test]
+    fn choices_flags_and_defaults() {
+        let dir = tmp();
+        let root = dir.path().join("arc");
+        for f in ["core/Core.esp", "opt_a/A.esp", "opt_b/B.esp", "flag/F.esp"] {
+            touch(&root.join(f), b"x");
+        }
+        let xml = r#"<?xml version="1.0"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+ <requiredInstallFiles><folder source="core" destination=""/></requiredInstallFiles>
+ <installSteps><installStep name="Main"><optionalFileGroups>
+  <group name="Pick" type="SelectExactlyOne"><plugins>
+   <plugin name="A"><files><folder source="opt_a" destination=""/></files>
+     <typeDescriptor><type name="Recommended"/></typeDescriptor></plugin>
+   <plugin name="B"><files><folder source="opt_b" destination=""/></files>
+     <conditionFlags><flag name="b">On</flag></conditionFlags>
+     <typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+  </plugins></group></optionalFileGroups></installStep></installSteps>
+ <conditionalFileInstalls><patterns><pattern>
+  <dependencies><flagDependency flag="b" value="On"/></dependencies>
+  <files><file source="FLAG\F.esp" destination="F.esp"/></files></pattern></patterns></conditionalFileInstalls>
+</config>"#;
+        let config = touch(&root.join("fomod/ModuleConfig.xml"), xml.as_bytes());
+        let choices = json!([{"name": "Main", "groups": [{"name": "Pick", "choices": [{"name": "B", "idx": 1}]}]}]);
+        FomodInstaller::with_default_limit(&config, Some(&choices)).unwrap().install(&dir.path().join("out")).unwrap();
+        assert_eq!(names_in(&dir.path().join("out")), ["B.esp", "Core.esp", "F.esp"]);
+        FomodInstaller::with_default_limit(&config, None).unwrap().install(&dir.path().join("defaults")).unwrap();
+        assert_eq!(names_in(&dir.path().join("defaults")), ["A.esp", "Core.esp"]);
+    }
+
+    #[test]
+    fn utf16_files_are_read() {
+        let dir = tmp();
+        touch(&dir.path().join("a.esp"), b"a");
+        let xml = r#"<?xml version="1.0" encoding="UTF-16"?><config><requiredInstallFiles><file source="a.esp"/></requiredInstallFiles></config>"#;
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+        let config = touch(&dir.path().join("fomod/ModuleConfig.xml"), &bytes);
+        FomodInstaller::with_default_limit(&config, None).unwrap().install(&dir.path().join("out")).unwrap();
+        assert_eq!(names_in(&dir.path().join("out")), ["a.esp"]);
+    }
+
+    fn containment_tree(dir: &Path, files_xml: &str) -> PathBuf {
+        let tree = dir.join("tree");
+        let _ = fs::remove_dir_all(&tree);
+        touch(&tree.join("a.esp"), b"a");
+        touch(&dir.join("secret"), b"secret");
+        let xml = format!("<config><requiredInstallFiles>{files_xml}</requiredInstallFiles></config>");
+        touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes())
+    }
+
+    #[test]
+    fn destination_outside_the_mod_folder_is_rejected() {
+        let dir = tmp();
+        let config = containment_tree(dir.path(), r#"<file source="a.esp" destination="../../escaped.esp"/>"#);
+        let dest = dir.path().join("ModData/coll/mod");
+        assert!(FomodInstaller::with_default_limit(&config, None).unwrap().install(&dest).is_err());
+        assert!(!dir.path().join("ModData/escaped.esp").exists());
+    }
+
+    #[test]
+    fn source_outside_the_archive_is_rejected() {
+        let dir = tmp();
+        for xml in
+            [r#"<file source="../secret" destination="stolen.txt"/>"#, r#"<folder source=".." destination="stolen"/>"#]
+        {
+            let config = containment_tree(dir.path(), xml);
+            let dest = dir.path().join("mod");
+            assert!(FomodInstaller::with_default_limit(&config, None).unwrap().install(&dest).is_err(), "{xml}");
+            assert!(!dest.join("stolen.txt").exists() && !dest.join("stolen").exists());
+        }
+    }
+
+    #[test]
+    fn inside_paths_still_work() {
+        let dir = tmp();
+        let config = containment_tree(dir.path(), r#"<file source="a.esp" destination="sub/../b.esp"/>"#);
+        let dest = dir.path().join("mod");
+        FomodInstaller::with_default_limit(&config, None).unwrap().install(&dest).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("b.esp")).unwrap(), "a");
+    }
+
+    #[test]
+    fn copies_count_against_the_limit() {
+        let dir = tmp();
+        let limit = 1 << 20;
+        let tree = dir.path().join("tree");
+        touch(&tree.join("big.bsa"), &vec![0u8; (limit / 3) as usize]);
+        let copies: String = (0..5).map(|i| format!(r#"<file source="big.bsa" destination="c{i}.bsa"/>"#)).collect();
+        let xml = format!("<config><requiredInstallFiles>{copies}</requiredInstallFiles></config>");
+        let config = touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes());
+        assert!(FomodInstaller::new(&config, None, limit).unwrap().install(&dir.path().join("mod")).is_err());
+        assert!(tree_size(&dir.path().join("mod")) <= limit);
+    }
+}

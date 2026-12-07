@@ -1,0 +1,177 @@
+//! Helpers for the unit tests.
+
+use std::cell::RefCell;
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::archives::DEFAULT_LIMIT;
+use crate::bail;
+use crate::nexus::{CollectionInfo, CollectionRef, Nexus};
+use crate::pipeline::{Options, Pipeline};
+use crate::settings::Settings;
+use crate::util::{Result, file_name, save_json, split_ext};
+
+pub fn tmp() -> tempfile::TempDir {
+    tempfile::tempdir().expect("a temporary directory")
+}
+
+/// Write a file. Make the parent directories first.
+pub fn touch(path: &Path, data: &[u8]) -> PathBuf {
+    fs::create_dir_all(path.parent().expect("a parent")).unwrap();
+    fs::write(path, data).unwrap();
+    path.to_path_buf()
+}
+
+pub fn write_json(path: &Path, value: &Value) {
+    fs::create_dir_all(path.parent().expect("a parent")).unwrap();
+    save_json(path, value).unwrap();
+}
+
+/// A zip archive in memory (the same bytes for the same files).
+pub fn zip_bytes(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in files {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+pub fn make_zip(path: &Path, files: &[(&str, &str)]) -> PathBuf {
+    touch(path, &zip_bytes(files))
+}
+
+/// The names of the entries in a directory, sorted.
+pub fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+pub fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+/// Settings below `dir`. They do not use environment variables.
+pub fn settings(dir: &Path) -> Settings {
+    let data = dir.join("data");
+    let morrowind = data.join("Morrowind");
+    Settings {
+        openmw_cfg: dir.join("cfg/openmw.cfg"),
+        morrowind_data: morrowind.join("Data Files"),
+        morrowind_ini: morrowind.join("Morrowind.ini"),
+        mods_dir: data.join("ModData"),
+        generated_dir: data.join("Generated"),
+        cache_dir: dir.join("cache"),
+        state_dir: dir.join("state"),
+        config_dir: dir.join("config"),
+        downloads_dir: dir.join("cache/downloads"),
+        overrides_file: dir.join("config/overrides.json"),
+        data_dir: data,
+        dry_run: false,
+        extract_limit: DEFAULT_LIMIT,
+    }
+}
+
+/// A pipeline on `settings(dir)`, with its directories made.
+pub fn pipeline(dir: &Path, opts: Options) -> Pipeline {
+    let s = settings(dir);
+    s.ensure_dirs().unwrap();
+    Pipeline::new(s, opts).unwrap()
+}
+
+pub type DownloadFn = Box<dyn Fn(&str, &Path)>;
+
+/// No network: a client that answers lookups from tables and records what it would send.
+#[derive(Default)]
+pub struct FakeClient {
+    /// ("upload", Some(file name), is_file) and ("create", collection id, collection data)
+    pub sent: RefCell<Vec<(String, Option<String>, Value)>>,
+    pub downloads: RefCell<Vec<String>>,
+    /// Writes the archive. Without it, each archive is a zip with one plugin named after the URL.
+    pub download_fn: RefCell<Option<DownloadFn>>,
+    pub files: RefCell<Vec<Value>>,
+}
+
+/// The default archive of a download: one plugin.
+pub fn plugin_zip(stem: &str) -> Vec<u8> {
+    let name = format!("Data Files/{stem}.esp");
+    zip_bytes(&[(name.as_str(), stem)])
+}
+
+impl Nexus for FakeClient {
+    fn user(&self) -> Result<Value> {
+        Ok(json!({"name": "Tester", "user_id": 7, "is_premium": true}))
+    }
+
+    fn collection_archive_url(&self, reference: &CollectionRef) -> Result<(String, u64, String)> {
+        Ok(("https://example.org/dl".into(), reference.revision.unwrap_or(1), "C".into()))
+    }
+
+    fn collection_info(&self, reference: &CollectionRef) -> Result<CollectionInfo> {
+        if reference.slug != "qheyjt" {
+            bail!("Cannot find collection {} on Nexus: no such collection", reference.slug);
+        }
+        Ok(CollectionInfo {
+            id: "77".into(),
+            name: Some("Fetcher's Almanac".into()),
+            slug: "qheyjt".into(),
+            game: "morrowind".into(),
+            revision: Some(reference.revision.unwrap_or(3)),
+        })
+    }
+
+    fn collection_name(&self, _game: &str, _collection_id: &str) -> Option<String> {
+        None // like a v3 API without a read endpoint
+    }
+
+    fn file_url(&self, _game: &str, mod_id: u64, file_id: u64) -> Result<String> {
+        Ok(format!("https://cdn.example/{mod_id}-{file_id}.zip"))
+    }
+
+    fn mod_info(&self, _game: &str, mod_id: u64) -> Result<Value> {
+        let main = if mod_id == 4 { Value::Null } else { json!({"game_scoped_id": (mod_id * 10).to_string()}) };
+        Ok(json!({"name": format!("Mod {mod_id}"), "version": "1.0", "author": "Someone", "adult_content": mod_id == 2,
+                  "main_file_version": main}))
+    }
+
+    fn file_version(&self, _game: &str, file_id: u64) -> Result<Value> {
+        let size = plugin_zip(&format!("{}-{file_id}", file_id / 10)).len();
+        Ok(json!({"version": format!("v{file_id}"), "size_in_bytes": size}))
+    }
+
+    fn mod_files(&self, _game: &str, _mod_id: u64) -> Vec<Value> {
+        self.files.borrow().clone()
+    }
+
+    fn upload_file(&self, path: &Path, filename: &str) -> Result<String> {
+        self.sent.borrow_mut().push(("upload".into(), Some(filename.into()), json!(path.is_file())));
+        Ok("11111111-1111-1111-1111-111111111111".into())
+    }
+
+    fn create_collection(
+        &self,
+        _upload_id: &str,
+        collection_data: &Value,
+        collection_id: Option<&str>,
+    ) -> Result<Value> {
+        self.sent.borrow_mut().push(("create".into(), collection_id.map(String::from), collection_data.clone()));
+        Ok(json!({"id": "42", "slug": "abc123", "revision_number": 1, "revision_status": "draft"}))
+    }
+
+    fn download(&self, url: &str, dest: &Path, _md5: Option<&str>) -> Result<PathBuf> {
+        self.downloads.borrow_mut().push(url.to_string());
+        match self.download_fn.borrow().as_ref() {
+            Some(f) => f(url, dest),
+            None => {
+                let stem = split_ext(&file_name(Path::new(url))).0.to_string();
+                touch(dest, &plugin_zip(&stem));
+            }
+        }
+        Ok(dest.to_path_buf())
+    }
+}
