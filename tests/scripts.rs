@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// `docker info` writes $FAKE_INFO (the runtime type); other commands are logged with the IDs.
 const FAKE_DOCKER: &str = "#!/bin/sh\n[ \"$1\" = info ] && { printf \"%s\\n\" \"${FAKE_INFO:-}\"; exit 0; }\n\
-    printf \"%s\\n\" \"$*\" >> \"$FAKE_LOG\"\nprintf \"PUID=%s PGID=%s\\n\" \"$PUID\" \"$PGID\" >> \"$FAKE_LOG\"\n";
+    printf \"%s\\n\" \"$*\" >> \"$FAKE_LOG\"\nprintf \"PUID=%s PGID=%s\\n\" \"$PUID\" \"$PGID\" >> \"$FAKE_LOG\"\n\
+    printf \"stdout of %s\\n\" \"$2\"\n";
 /// Every download is "data". The first match of `case` can change that.
 const WRITE_DATA: &str = "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && printf data > \"$2\"; shift; done\n";
 
@@ -135,8 +136,12 @@ fn existing_secret_is_not_changed_and_path_can_be_set() {
 #[test]
 fn default_builds_locally_and_passes_arguments_and_ids() {
     let w = Wrapper::new().with_env_file();
-    assert!(w.run(&["run", "--dry-run", "a b"], &[]).status.success());
-    assert_eq!(w.calls(), ["compose run --rm -T --build mwpipe run --dry-run a b"]);
+    let output = w.run(&["run", "--dry-run", "a b"], &[]);
+    assert!(output.status.success());
+    assert_eq!(w.calls(), ["compose build mwpipe", "compose run --rm -T mwpipe run --dry-run a b"]);
+    // only mwpipe writes to stdout; the build output goes to stderr
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "stdout of run\n");
+    assert_eq!(stderr(&output), "stdout of build\n");
     assert!(w.log_text().contains(&format!("PUID={} PGID={}", id("-u"), id("-g"))));
 }
 
@@ -159,8 +164,10 @@ fn ids_from_the_environment_are_kept() {
 #[test]
 fn published_image_is_pulled_and_not_built() {
     let w = Wrapper::new().with_env_file();
-    assert!(w.run(&["postprocess"], &[("MWPIPE_IMAGE", "ghcr.io/x/mwpipe:latest")]).status.success());
+    let output = w.run(&["postprocess"], &[("MWPIPE_IMAGE", "ghcr.io/x/mwpipe:latest")]);
+    assert!(output.status.success());
     assert_eq!(w.calls(), ["compose pull --quiet mwpipe", "compose run --rm -T mwpipe postprocess"]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "stdout of run\n");
 }
 
 // -- docker/fetch-gitlab-tool.sh -------------------------------------------------------------------

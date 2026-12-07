@@ -40,7 +40,8 @@ pub trait Runner {
     fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, dry_run: bool) -> Result<()>;
 }
 
-/// Runs the tools as processes.
+/// Runs the tools as processes. The output of a tool goes to stderr, with the log: stdout is only for the
+/// result of a command (for example, the mod list of `import-momw`).
 pub struct SystemRunner;
 
 impl Runner for SystemRunner {
@@ -59,6 +60,7 @@ impl Runner for SystemRunner {
             .current_dir(&pwd)
             .env("PWD", &pwd)
             .env("OPENMW_CONFIG", cfg)
+            .stdout(std::io::stderr())
             .status()
             .map_err(|err| crate::util::Error::new(format!("{}: {err}", cmd[0])))?;
         if !status.success() {

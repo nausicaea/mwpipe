@@ -53,7 +53,8 @@ both read-only in Docker.
 ./mwpipe.sh --dry-run run             # show the openmw.cfg that mwpipe would write
 ```
 
-`mwpipe.sh` runs `docker compose run --rm --build mwpipe` with your UID and GID.
+`mwpipe.sh` builds the image and runs `docker compose run --rm mwpipe` with your UID and GID. Only mwpipe
+writes to stdout. The build output, the log and the output of the tools go to stderr.
 To pull a prebuilt image, set `MWPIPE_IMAGE=ghcr.io/<owner>/mwpipe:latest` in `.env`.
 For all options, see `./mwpipe.sh --help` and `./mwpipe.sh run --help`.
 
@@ -117,8 +118,8 @@ list for `build-collection`. The community of Modding-OpenMW.com maintains these
 ./mwpipe.sh build-collection "$OPENMW_DATA_DIR/i-heart-vanilla.txt" --name "I Heart Vanilla" --install
 ```
 
-Use `-o` with a path below `$OPENMW_DATA_DIR`. Without `-o`, the command writes the mod list to stdout. In a
-terminal, Docker then mixes it with the log.
+Use `-o` with a path below `$OPENMW_DATA_DIR`. Without `-o`, the command writes the mod list to stdout, and
+`./mwpipe.sh import-momw i-heart-vanilla > i-heart-vanilla.txt` also works.
 
 The list name is the last part of the list URL: `https://modding-openmw.com/lists/i-heart-vanilla/`
 is the list `i-heart-vanilla`. The command does these steps:
