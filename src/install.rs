@@ -21,8 +21,8 @@ use crate::util::{
 };
 
 pub const PLUGIN_EXTS: &[&str] = &[".esm", ".esp", ".omwaddon", ".omwgame", ".omwscripts"];
-const ARCHIVE_EXTS: &[&str] = &[".bsa", ".ba2"];
-const ASSET_DIRS: &[&str] = &[
+pub const ARCHIVE_EXTS: &[&str] = &[".bsa", ".ba2"];
+pub const ASSET_DIRS: &[&str] = &[
     "meshes",
     "textures",
     "icons",
@@ -243,14 +243,17 @@ pub fn move_roots(roots: &[PathBuf], mod_dir: &Path) -> Result<Vec<PathBuf>> {
         move_path(root, mod_dir)?;
         return Ok(vec![mod_dir.to_path_buf()]);
     }
-    let mut result = Vec::new();
-    for (n, root) in roots.iter().enumerate() {
-        let target = mod_dir.join(format!("{n:02} {}", file_name(root)));
-        fs::create_dir_all(mod_dir).ctx(mod_dir)?;
-        move_path(root, &target)?;
-        result.push(target);
+    // A root can contain another root (for example "." and "00 Core"). Move the deeper roots first. Then the
+    // move of a parent does not take them away.
+    let mut by_depth: Vec<usize> = (0..roots.len()).collect();
+    by_depth.sort_by_key(|&n| std::cmp::Reverse(roots[n].components().count()));
+    fs::create_dir_all(mod_dir).ctx(mod_dir)?;
+    let targets: Vec<PathBuf> =
+        roots.iter().enumerate().map(|(n, root)| mod_dir.join(format!("{n:02} {}", file_name(root)))).collect();
+    for n in by_depth {
+        move_path(&roots[n], &targets[n])?;
     }
-    Ok(result)
+    Ok(targets)
 }
 
 /// Keep only the plugin files that are directly in each data folder. Delete everything else.
@@ -402,6 +405,15 @@ mod tests {
         let mut module = Mod::new(0, "Mod");
         module.overrides.data = Some(folders.iter().map(|f| f.to_string()).collect());
         module
+    }
+
+    #[rstest]
+    fn override_data_can_pick_the_root_and_a_folder_in_it(dir: TempDir) {
+        let members = [("textures/t.dds", "t"), ("000 Core/A.esp", "a")];
+        let roots = install(dir.path(), &members, Some(with_data(&[".", "000 core"])), None).unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(roots[0].join("textures/t.dds").exists(), "the root keeps its position: {roots:?}");
+        assert!(roots[1].join("A.esp").exists());
     }
 
     #[rstest]
