@@ -29,6 +29,16 @@
       ],
     },
     {
+      // Tool versions in workflow env values, annotated on the line above:
+      //   # renovate: datasource=crate depName=cargo-audit
+      //   CARGO_AUDIT_VERSION: 0.23.0
+      customType: "regex",
+      managerFilePatterns: ["/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+: (?<currentValue>\\S+)",
+      ],
+    },
+    {
       // Git commit pins, which follow the head of a branch:
       //   # renovate: datasource=git-refs depName=x packageName=<git url> branch=<branch>
       //   ARG SOMETHING_COMMIT=<40 hex chars>

@@ -32,6 +32,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: cargo audit
+        env:
+          # renovate: datasource=crate depName=cargo-audit
+          CARGO_AUDIT_VERSION: 0.23.0
+        run: |
+          cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
+          cargo audit --deny warnings
 
   build:
     needs: test

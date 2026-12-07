@@ -368,7 +368,7 @@ packages are not pinned on purpose. The digest of the base image changes them.
 
 `.github/workflows/docker.yml` does these tasks:
 
-- It runs the tests.
+- It runs the tests and `cargo audit` (RustSec advisories).
 - It builds for linux/amd64 and linux/arm64.
 - On a push to `main` and on `vX.Y.Z` tags, it publishes a multi-arch image to
   `ghcr.io/<owner>/<repo>` with provenance attestation.

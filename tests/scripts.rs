@@ -406,4 +406,5 @@ fn ci_and_docker_use_the_pinned_toolchain() {
     let workflow = read(".github/workflows/docker.yml");
     assert!(workflow.contains("rustup toolchain install\n"));
     assert!(!workflow.contains("stable"));
+    assert!(workflow.contains("cargo audit --deny warnings"));
 }
