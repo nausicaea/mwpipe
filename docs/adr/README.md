@@ -12,6 +12,7 @@ architecture decision record, ADR). Read the records before you propose a large 
 | [0005](0005-no-dependency-resolution.md) | Do not resolve dependencies between mods | Accepted |
 | [0006](0006-pinned-versions.md) | Use pinned mod versions, and do not check for updates | Accepted |
 | [0007](0007-keep-clean-and-delta-skip.md) | Keep `--clean`, and do not merge cells and dialogue with delta_plugin | Accepted |
+| [0008](0008-keep-plox.md) | Keep plox, and do not replace it with libloot | Accepted |
 
 ## Procedure: add a decision
 
