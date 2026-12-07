@@ -259,18 +259,20 @@ pub fn import_ini_fallbacks(ini: &Path) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{tmp, touch};
+    use crate::testutil::dir;
+    use crate::testutil::touch;
+    use rstest::rstest;
+    use tempfile::TempDir;
 
-    #[test]
-    fn quote_roundtrip() {
-        for value in ["/Users/x/Library/Application Support/openmw", "odd\"&name"] {
-            assert_eq!(unquote(&quote(value)), value);
-        }
+    #[rstest]
+    #[case::spaces("/Users/x/Library/Application Support/openmw")]
+    #[case::quote_and_ampersand("odd\"&name")]
+    fn quote_roundtrip(#[case] value: &str) {
+        assert_eq!(unquote(&quote(value)), value);
     }
 
-    #[test]
-    fn preserves_unmanaged_lines() {
-        let dir = tmp();
+    #[rstest]
+    fn preserves_unmanaged_lines(dir: TempDir) {
         let path = touch(
             &dir.path().join("openmw.cfg"),
             b"encoding=win1252\nfallback=A_B,1\ndata=\"/old\"\ncontent=Old.esp\nno-sound=0\n",
@@ -287,9 +289,8 @@ mod tests {
         assert_eq!(OpenMWConfig::load(&path).unwrap().render().unwrap(), text); // stable on reload
     }
 
-    #[test]
-    fn userdata_token_is_replaced() {
-        let dir = tmp();
+    #[rstest]
+    fn userdata_token_is_replaced(dir: TempDir) {
         let path = touch(
             &dir.path().join("openmw.cfg"),
             b"encoding=win1252\ndata-local=\"?userdata?data\"\nconfig=?userdata?/extra\ndata=\"?userdata?data\"\ndata=\"?local?x\"\n",
@@ -303,18 +304,16 @@ mod tests {
         assert_eq!(cfg.resolve_userdata(Path::new("/u d")), 0);
     }
 
-    #[test]
-    fn user_data_setting_has_priority_for_the_userdata_token() {
-        let dir = tmp();
+    #[rstest]
+    fn user_data_setting_has_priority_for_the_userdata_token(dir: TempDir) {
         let path = touch(&dir.path().join("openmw.cfg"), b"user-data=\"/mine\"\ndata=\"?userdata?data\"\n");
         let mut cfg = OpenMWConfig::load(&path).unwrap();
         cfg.resolve_userdata(Path::new("/default"));
         assert_eq!(cfg.data, vec![PathBuf::from("/mine/data")]);
     }
 
-    #[test]
-    fn ini_import() {
-        let dir = tmp();
+    #[rstest]
+    fn ini_import(dir: TempDir) {
         let ini = touch(
             &dir.path().join("Morrowind.ini"),
             b"[Weather Thunderstorm]\nThunder Sound ID 0=Thunder0\n[General]\nWerewolf FOV=100 ; comment\nMax FPS=240\n[Level Up]\nLevel2=Hi\n",
@@ -334,16 +333,12 @@ mod tests {
         assert!(!with("encoding=win1252").is_global());
     }
 
-    #[test]
-    fn managed_value_with_a_line_break_is_rejected() {
-        let cases = [
-            OpenMWConfig { content: vec!["x.esp\ndata=\"/injected\"".into()], ..Default::default() },
-            OpenMWConfig { archives: vec!["a.bsa\rcontent=b.esp".into()], ..Default::default() },
-            OpenMWConfig { data: vec![PathBuf::from("/a\u{2028}b")], ..Default::default() },
-        ];
-        for cfg in cases {
-            assert!(cfg.render().is_err(), "{cfg:?}");
-        }
+    #[rstest]
+    #[case::content(OpenMWConfig { content: vec!["x.esp\ndata=\"/injected\"".into()], ..Default::default() })]
+    #[case::archive(OpenMWConfig { archives: vec!["a.bsa\rcontent=b.esp".into()], ..Default::default() })]
+    #[case::data(OpenMWConfig { data: vec![PathBuf::from("/a\u{2028}b")], ..Default::default() })]
+    fn managed_value_with_a_line_break_is_rejected(#[case] cfg: OpenMWConfig) {
+        assert!(cfg.render().is_err());
     }
 
     #[test]

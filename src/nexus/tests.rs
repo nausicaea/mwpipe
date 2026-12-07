@@ -1,0 +1,236 @@
+use super::http::{Response, encode_url, redirect};
+use super::*;
+use rstest::rstest;
+
+#[test]
+fn post_quantum_key_exchange_is_preferred() {
+    let groups = rustls::crypto::aws_lc_rs::default_provider().kx_groups;
+    assert_eq!(groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+}
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+/// An `Http` that gives queued answers and records the requests: (method, url, headers, body).
+pub type Sent = (String, String, Vec<(String, String)>, Option<Value>);
+pub type Answers = Rc<RefCell<VecDeque<Result<(u16, Vec<u8>)>>>>;
+
+#[derive(Clone, Default)]
+pub struct FakeHttp {
+    pub answers: Answers,
+    pub sent: Rc<RefCell<Vec<Sent>>>,
+}
+
+impl FakeHttp {
+    pub fn new(answers: Vec<Result<(u16, Value)>>) -> Self {
+        let fake = FakeHttp::default();
+        for answer in answers {
+            fake.answers.borrow_mut().push_back(answer.map(|(s, v)| (s, v.to_string().into_bytes())));
+        }
+        fake
+    }
+
+    pub fn urls(&self) -> Vec<String> {
+        self.sent.borrow().iter().map(|s| s.1.clone()).collect()
+    }
+}
+
+impl Http for FakeHttp {
+    fn send(&self, request: Request) -> Result<Response> {
+        let body = match &request.body {
+            Body::Bytes(b) => serde_json::from_slice(b).ok(),
+            _ => None,
+        };
+        self.sent.borrow_mut().push((request.method, request.url, request.headers, body));
+        let (status, bytes) = self.answers.borrow_mut().pop_front().unwrap_or(Ok((200, b"{}".to_vec())))?;
+        Ok(Response { status, body: Box::new(std::io::Cursor::new(bytes)) })
+    }
+}
+
+fn client(answers: Vec<Result<(u16, Value)>>) -> (NexusClient, FakeHttp) {
+    let http = FakeHttp::new(answers);
+    let mut client = NexusClient::with_http("key", Box::new(http.clone()));
+    client.sleep = |_| {};
+    (client, http)
+}
+
+#[rstest]
+#[case::url("https://www.nexusmods.com/games/morrowind/collections/8euesh", None)]
+#[case::nxm_link("nxm://morrowind/collections/8euesh/revisions/1", Some(1))]
+#[case::next_site("https://next.nexusmods.com/morrowind/collections/8euesh?tab=mods", None)]
+#[case::revision_query("https://www.nexusmods.com/morrowind/collections/8euesh?revision=4", Some(4))]
+#[case::slug_and_revision("8euesh@3", Some(3))]
+fn collection_refs(#[case] text: &str, #[case] revision: Option<u64>) {
+    let expected = CollectionRef { game: "morrowind".into(), slug: "8euesh".into(), revision };
+    assert_eq!(parse_collection_ref(text, "morrowind").unwrap(), expected);
+}
+
+#[test]
+fn bad_collection_ref() {
+    assert!(parse_collection_ref("not a slug", "morrowind").is_err());
+}
+
+#[test]
+fn collection_info() {
+    let found = json!({"data": {"collectionRevision": {"revisionNumber": 1, "collection": {
+        "id": 1234, "name": "Fetcher's Almanac", "slug": "qheyjt", "game": {"domainName": "morrowind"}}}}});
+    let (c, http) = client(vec![Ok((200, found))]);
+    let info = c
+        .collection_info(&CollectionRef { game: "morrowind".into(), slug: "qheyjt".into(), revision: Some(1) })
+        .unwrap();
+    assert_eq!(
+        info,
+        CollectionInfo {
+            id: "1234".into(),
+            name: Some("Fetcher's Almanac".into()),
+            slug: "qheyjt".into(),
+            game: "morrowind".into(),
+            revision: Some(1)
+        }
+    );
+    assert_eq!(http.sent.borrow()[0].3.as_ref().unwrap()["variables"]["revision"], 1);
+    for answer in
+        [json!({"data": {"collectionRevision": null}}), json!({"errors": [{"message": "Not found"}], "data": null})]
+    {
+        let (c, _) = client(vec![Ok((200, answer))]);
+        let err = c
+            .collection_info(&CollectionRef { game: "morrowind".into(), slug: "qheyjt".into(), revision: None })
+            .unwrap_err();
+        assert!(err.to_string().contains("Cannot find collection qheyjt"), "{err}");
+    }
+}
+
+#[test]
+fn v3_download_link() {
+    let (c, http) =
+        client(vec![Ok((200, json!({"data": {"links": [{"url": "https://cdn/a"}, {"url": "https://cdn/b"}]}})))]);
+    assert_eq!(c.file_url("morrowind", 1, 2).unwrap(), "https://cdn/a");
+    assert!(http.urls()[0].contains("/v3/games/morrowind/mod-file-versions/2/download-link"));
+}
+
+#[test]
+fn falls_back_to_v1_on_404() {
+    let (c, http) = client(vec![Ok((404, json!("gone"))), Ok((200, json!([{"URI": "https://cdn/v1"}])))]);
+    let (url, _) = crate::util::capture_logs(|| c.file_url("morrowind", 1, 2));
+    assert_eq!(url.unwrap(), "https://cdn/v1");
+    assert!(http.urls()[1].contains("/v1/games/morrowind/mods/1/files/2/download_link.json"));
+}
+
+#[test]
+fn permission_errors_are_not_retried_on_v1() {
+    let (c, http) = client(vec![Ok((403, json!("forbidden")))]);
+    assert_eq!(c.file_url("morrowind", 1, 2).unwrap_err().status(), Some(403));
+    assert_eq!(http.sent.borrow().len(), 1);
+}
+
+#[test]
+fn mod_files_parses_v1_and_tolerates_errors() {
+    let (c, http) = client(vec![Ok((200, json!({"files": [{"file_id": 1, "name": "A"}, "junk"]})))]);
+    let file = ModFile { file_id: Some(1), name: Some("A".into()), ..ModFile::default() };
+    assert_eq!(c.mod_files("morrowind", 5), vec![file]);
+    assert!(http.urls()[0].contains("/v1/games/morrowind/mods/5/files.json"));
+    assert!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", 5).is_empty());
+    assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", 5).is_empty());
+}
+
+#[rstest]
+fn the_key_goes_to_the_api_host_only(
+    #[values("https://cdn.example/x", "https://api.nexusmods.com.evil.example/x", "https://evil.example/x")] url: &str,
+) {
+    let (c, http) = client(vec![]);
+    assert!(c.api(url, None, None).is_err());
+    assert!(http.sent.borrow().is_empty());
+}
+
+#[rstest]
+fn rejected_key_is_reported(#[values(401, 403)] code: u16) {
+    let (c, _) = client(vec![Ok((code, json!("detail")))]);
+    assert_eq!(c.api(&format!("{API_ROOT}/v1/users/validate.json"), None, None).unwrap_err().status(), Some(code));
+}
+
+#[test]
+fn server_error_is_reported() {
+    let (c, _) = client(vec![Ok((500, json!("server broke")))]);
+    let err = c.api(&format!("{API_ROOT}/v1/x"), None, None).unwrap_err();
+    assert_eq!(err.status(), Some(500));
+    assert!(err.to_string().contains("server broke"));
+}
+
+#[test]
+fn rate_limit_is_retried_and_then_reported() {
+    let (mut c, http) = client(vec![Ok((429, json!(""))), Ok((429, json!(""))), Ok((429, json!("")))]);
+    thread_local!(static SLEEPS: RefCell<usize> = const { RefCell::new(0) });
+    c.sleep = |_| SLEEPS.with(|s| *s.borrow_mut() += 1);
+    assert_eq!(c.api(&format!("{API_ROOT}/v1/x"), None, None).unwrap_err().status(), Some(429));
+    assert_eq!(SLEEPS.with(|s| *s.borrow()), 2);
+    assert_eq!(http.sent.borrow().len(), 3);
+}
+
+#[test]
+fn redirects() {
+    let key = vec![("apikey".to_string(), "KEY".to_string())];
+    assert!(redirect("https://api.nexusmods.com/v1/x", "http://api.nexusmods.com/v1/x", &key).is_err());
+    let (url, headers) = redirect("https://api.nexusmods.com/v1/x", "https://cdn.example/x", &key).unwrap();
+    assert_eq!((url.as_str(), headers.len()), ("https://cdn.example/x", 0));
+    let (url, headers) = redirect("https://api.nexusmods.com/v1/x", "/v1/y", &key).unwrap();
+    assert_eq!((url.as_str(), headers), ("https://api.nexusmods.com/v1/y", key));
+}
+
+#[test]
+fn presigned_upload_needs_https_and_sends_no_api_key() {
+    let dir = crate::testutil::tmp();
+    let path = crate::testutil::touch(&dir.path().join("f.7z"), b"data");
+    let http = FakeHttp::default();
+    assert!(put_presigned(&http, "http://storage.example/x", &path, "f.7z", &"0".repeat(32)).is_err());
+    put_presigned(&http, "https://storage.example/x", &path, "f.7z", &"0".repeat(32)).unwrap();
+    let sent = http.sent.borrow();
+    assert!(sent[0].2.iter().all(|(name, _)| name != "apikey"));
+    assert!(sent[0].2.contains(&("content-md5".to_string(), "AAAAAAAAAAAAAAAAAAAAAA==".to_string())));
+}
+
+#[test]
+fn upload_sequence() {
+    let (c, http) = client(vec![
+        Ok((200, json!({"data": {"id": "u1", "presigned_url": "https://s3.example/put", "state": "created"}}))),
+        Ok((200, json!({}))), // the PUT to storage
+        Ok((200, json!({"data": {"state": "created"}}))),
+        Ok((200, json!({"data": {"state": "available"}}))),
+    ]);
+    let dir = crate::testutil::tmp();
+    let path = crate::testutil::touch(&dir.path().join("collection.7z"), b"hello");
+    assert_eq!(c.upload_file(&path, "collection.7z").unwrap(), "u1");
+    let sent = http.sent.borrow();
+    let body = sent[0].3.as_ref().unwrap();
+    assert_eq!(body["md5"], "5d41402abc4b2a76b9719d911017c592");
+    assert_eq!(body["size_bytes"], 5);
+    let paths: Vec<String> = sent.iter().map(|s| s.1.rsplit("/v3").next().unwrap().to_string()).collect();
+    assert_eq!(paths, ["/uploads", "https://s3.example/put", "/uploads/u1/finalise", "/uploads/u1"]);
+    assert_eq!(sent[1].0, "PUT");
+}
+
+#[test]
+fn download_urls() {
+    let url = "https://cdn.example/cdn/100/43931/Unofficial Morrowind-43931-3-3-0.7z?expires=1&md5=a_b-c&user_id=2";
+    assert_eq!(
+        encode_url(url),
+        "https://cdn.example/cdn/100/43931/Unofficial%20Morrowind-43931-3-3-0.7z?expires=1&md5=a_b-c&user_id=2"
+    );
+    let encoded = "https://cdn.example/a%20b/c.7z?x=1%2B2";
+    assert_eq!(encode_url(encoded), encoded);
+    assert_eq!(filename_from_url("https://x/a/b%20c.7z?y=1", "f"), "b c.7z");
+    assert_eq!(filename_from_url("https://x/", "f"), "f");
+}
+
+#[test]
+fn download_errors() {
+    let dir = crate::testutil::tmp();
+    let http = FakeHttp::new(vec![Err(Error::new("boom"))]);
+    let err = download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), None).unwrap_err();
+    assert!(err.to_string().contains("Download of x.7z failed: boom"));
+    assert!(download(&http, "http://cdn.example/x.7z", &dir.path().join("x.7z"), None).is_err());
+    let http = FakeHttp::new(vec![Ok((200, json!("data")))]);
+    let (result, _) =
+        crate::util::capture_logs(|| download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), Some("00")));
+    assert!(result.unwrap_err().to_string().contains("MD5 mismatch"));
+    assert!(!dir.path().join("x.7z.part").exists());
+}

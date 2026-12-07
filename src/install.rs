@@ -123,9 +123,10 @@ fn fomod_hints(module: &Mod, archive_name: &str, installer: &FomodInstaller) -> 
         module.name,
         module.list_url()
     )];
-    for (step, group, kind, options) in &installer.report {
-        for (name, chosen) in options {
-            lines.push(format!("  [{}] {step} > {group} > {name}   ({kind})", if *chosen { 'x' } else { ' ' }));
+    for line in &installer.report {
+        for option in &line.options {
+            let mark = if option.chosen { 'x' } else { ' ' };
+            lines.push(format!("  [{mark}] {} > {} > {}   ({})", line.step, line.group, option.name, line.kind));
         }
     }
     lines
@@ -295,27 +296,33 @@ pub fn lowercase_textures(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::dir;
     use crate::testutil::{make_zip, names_in, tmp, touch};
+    use rstest::rstest;
+    use tempfile::TempDir;
 
-    #[test]
-    fn looks_like_data_root_cases() {
-        let dir = tmp();
-        let t = dir.path();
-        touch(&t.join("with_plugin/A.esp"), b"x");
-        touch(&t.join("with_bsa/A.bsa"), b"x");
-        touch(&t.join("with_meshes/Meshes/a.nif"), b"x");
-        touch(&t.join("other/readme.txt"), b"x");
-        fs::create_dir(t.join("Data Files")).unwrap();
-        assert!(looks_like_data_root(&t.join("Data Files")));
-        for name in ["with_plugin", "with_bsa", "with_meshes"] {
-            assert!(looks_like_data_root(&t.join(name)), "{name}");
+    #[rstest]
+    #[case::named_data_files("Data Files", None, true)]
+    #[case::plugin("with_plugin", Some("A.esp"), true)]
+    #[case::archive("with_bsa", Some("A.bsa"), true)]
+    #[case::asset_folder("with_meshes", Some("Meshes/a.nif"), true)]
+    #[case::other_files("other", Some("readme.txt"), false)]
+    fn looks_like_data_root_cases(
+        dir: TempDir,
+        #[case] folder: &str,
+        #[case] file: Option<&str>,
+        #[case] expected: bool,
+    ) {
+        let root = dir.path().join(folder);
+        match file {
+            Some(file) => drop(touch(&root.join(file), b"x")),
+            None => fs::create_dir(&root).unwrap(),
         }
-        assert!(!looks_like_data_root(&t.join("other")));
+        assert_eq!(looks_like_data_root(&root), expected);
     }
 
-    #[test]
-    fn only_the_shallowest_level_and_no_ignored_folders() {
-        let dir = tmp();
+    #[rstest]
+    fn only_the_shallowest_level_and_no_ignored_folders(dir: TempDir) {
         let t = dir.path();
         for f in ["a/Data Files/A.esp", "a/deeper/Data Files/B.esp", "fomod/C.esp", "docs/D.esp"] {
             touch(&t.join(f), b"x");
@@ -323,9 +330,8 @@ mod tests {
         assert_eq!(find_data_roots(t), vec![t.join("a/Data Files")]);
     }
 
-    #[test]
-    fn data_roots() {
-        let dir = tmp();
+    #[rstest]
+    fn data_roots(dir: TempDir) {
         let t = dir.path();
         for f in ["Mod v1/00 Core/meshes/a.nif", "Mod v1/01 Patch/Patch.esp", "Mod v1/readme.txt"] {
             touch(&t.join(f), b"x");
@@ -336,9 +342,8 @@ mod tests {
         assert_eq!(find_data_roots(other.path()).iter().map(|r| file_name(r)).collect::<Vec<_>>(), ["Data Files"]);
     }
 
-    #[test]
-    fn move_roots_one_or_many() {
-        let dir = tmp();
+    #[rstest]
+    fn move_roots_one_or_many(dir: TempDir) {
         let t = dir.path();
         touch(&t.join("src/one/A.esp"), b"x");
         assert_eq!(move_roots(&[t.join("src/one")], &t.join("out/m")).unwrap(), vec![t.join("out/m")]);
@@ -361,18 +366,16 @@ mod tests {
         install_mod(&module, &archive, &dir.join("mods/m"), &dir.join("scratch"), hints, crate::archives::DEFAULT_LIMIT)
     }
 
-    #[test]
-    fn heuristic_single_data_folder() {
-        let dir = tmp();
+    #[rstest]
+    fn heuristic_single_data_folder(dir: TempDir) {
         let roots = install(dir.path(), &[("Mod/Data Files/A.esp", "a"), ("Mod/readme.txt", "r")], None, None).unwrap();
         assert_eq!(roots, vec![dir.path().join("mods/m")]);
         assert!(dir.path().join("mods/m/A.esp").exists());
         assert!(!dir.path().join("scratch/extract").exists());
     }
 
-    #[test]
-    fn several_candidates_are_all_installed_and_hinted() {
-        let dir = tmp();
+    #[rstest]
+    fn several_candidates_are_all_installed_and_hinted(dir: TempDir) {
         let mut hints = Vec::new();
         let (roots, logs) = crate::util::capture_logs(|| {
             install(dir.path(), &[("00 Core/A.esp", "a"), ("01 Alt/B.esp", "b")], None, Some(&mut hints)).unwrap()
@@ -382,9 +385,8 @@ mod tests {
         assert!(hints.join("\n").contains("[x] 00 Core"));
     }
 
-    #[test]
-    fn no_layout_uses_the_archive_root() {
-        let dir = tmp();
+    #[rstest]
+    fn no_layout_uses_the_archive_root(dir: TempDir) {
         let (roots, logs) =
             crate::util::capture_logs(|| install(dir.path(), &[("notes.txt", "n")], None, None).unwrap());
         assert_eq!(roots, vec![dir.path().join("mods/m")]);
@@ -401,9 +403,8 @@ mod tests {
         module
     }
 
-    #[test]
-    fn override_data_picks_folders_ignoring_case() {
-        let dir = tmp();
+    #[rstest]
+    fn override_data_picks_folders_ignoring_case(dir: TempDir) {
         let roots = install(
             dir.path(),
             &[("00 Core/A.esp", "a"), ("02 Patch/P.esp", "p")],
@@ -416,17 +417,15 @@ mod tests {
         assert!(!dir.path().join("mods/m/A.esp").exists());
     }
 
-    #[test]
-    fn override_with_missing_folder_is_an_error() {
-        let dir = tmp();
+    #[rstest]
+    fn override_with_missing_folder_is_an_error(dir: TempDir) {
         let err = install(dir.path(), &[("00 Core/A.esp", "a")], Some(with_data(&["Nope"])), None).unwrap_err();
-        assert!(err.message.contains("\"Nope\""), "{err}");
+        assert!(err.to_string().contains("\"Nope\""), "{err}");
         assert!(!dir.path().join("scratch/extract").exists());
     }
 
-    #[test]
-    fn replicate_mode_copies_only_listed_files() {
-        let dir = tmp();
+    #[rstest]
+    fn replicate_mode_copies_only_listed_files(dir: TempDir) {
         let mut module = Mod::new(0, "Mod");
         module.hashes = vec![path("Data Files\\A.esp")];
         install(dir.path(), &[("x/Data Files/A.esp", "a"), ("x/Data Files/B.esp", "b")], Some(module), None).unwrap();
@@ -434,9 +433,8 @@ mod tests {
         assert!(!dir.path().join("mods/m/Data Files/B.esp").exists());
     }
 
-    #[test]
-    fn hashes_copy_by_suffix() {
-        let dir = tmp();
+    #[rstest]
+    fn hashes_copy_by_suffix(dir: TempDir) {
         let t = dir.path();
         touch(&t.join("arc/Mod/Data Files/Meshes/A.nif"), b"x");
         touch(&t.join("arc/Mod/Data Files/Extra.esp"), b"x");
@@ -445,9 +443,8 @@ mod tests {
         assert!(!t.join("out/Extra.esp").exists());
     }
 
-    #[test]
-    fn replicate_path_outside_the_mod_folder_is_rejected() {
-        let dir = tmp();
+    #[rstest]
+    fn replicate_path_outside_the_mod_folder_is_rejected(dir: TempDir) {
         let tree = dir.path().join("tree");
         touch(&tree.join("x../evil.esp"), b"e");
         let dest = dir.path().join("mods/mod");
@@ -455,17 +452,15 @@ mod tests {
         assert!(!dir.path().join("mods/evil.esp").exists());
     }
 
-    #[test]
-    fn existing_mod_dir_is_replaced() {
-        let dir = tmp();
+    #[rstest]
+    fn existing_mod_dir_is_replaced(dir: TempDir) {
         touch(&dir.path().join("mods/m/old.esp"), b"x");
         install(dir.path(), &[("Data Files/A.esp", "a")], None, None).unwrap();
         assert!(!dir.path().join("mods/m/old.esp").exists());
     }
 
-    #[test]
-    fn prune_keeps_only_plugins_in_each_folder() {
-        let dir = tmp();
+    #[rstest]
+    fn prune_keeps_only_plugins_in_each_folder(dir: TempDir) {
         let d = dir.path().join("d");
         for f in ["A.ESP", "b.omwaddon", "readme.txt", "meshes/a.nif"] {
             touch(&d.join(f), b"x");
@@ -474,9 +469,8 @@ mod tests {
         assert_eq!(names_in(&d), ["A.ESP", "b.omwaddon"]);
     }
 
-    #[test]
-    fn lowercase_textures_changes_only_the_extension() {
-        let dir = tmp();
+    #[rstest]
+    fn lowercase_textures_changes_only_the_extension(dir: TempDir) {
         let t = dir.path().join("t/Textures");
         touch(&t.join("Tx_Hair.DDS"), b"1");
         touch(&t.join("ok.dds"), b"2");
@@ -485,9 +479,8 @@ mod tests {
         assert_eq!(names_in(&t), ["Tx_Hair.dds", "Tx_Keep.TGA", "ok.dds"]);
     }
 
-    #[test]
-    fn lowercase_textures_never_overwrites() {
-        let dir = tmp();
+    #[rstest]
+    fn lowercase_textures_never_overwrites(dir: TempDir) {
         let t = dir.path().join("t");
         touch(&t.join("Hair.DDS"), b"upper");
         touch(&t.join("Hair.dds"), b"lower");

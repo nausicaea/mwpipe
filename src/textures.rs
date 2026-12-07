@@ -17,17 +17,26 @@ const TEXTURE_EXTS: &[&str] = &["dds", "tga", "bmp", "jpg", "png"]; // OpenMW fa
 /// The result of a texture scan: the missing textures, and the mods and meshes that use them.
 #[derive(Debug, Default, PartialEq)]
 pub struct MissingTextures {
-    /// texture (lower case, "textures/" stripped, no extension) -> [(mod, mesh path inside the data folder)]
-    pub missing: BTreeMap<String, Vec<(String, String)>>,
+    /// texture (lower case, "textures/" stripped, no extension) -> the meshes that use it
+    pub missing: BTreeMap<String, Vec<TextureUser>>,
     pub meshes: usize,
+}
+
+/// A mesh that uses a missing texture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextureUser {
+    /// The mod (data folder) of the mesh.
+    pub module: String,
+    /// The path of the mesh below `meshes/` (lower case).
+    pub mesh: PathBuf,
 }
 
 impl MissingTextures {
     pub fn by_mod(&self) -> BTreeMap<String, Vec<String>> {
         let mut mods: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (texture, users) in &self.missing {
-            for (module, _) in users {
-                mods.entry(module.clone()).or_default().insert(texture.clone());
+            for user in users {
+                mods.entry(user.module.clone()).or_default().insert(texture.clone());
             }
         }
         mods.into_iter().map(|(m, names)| (m, names.into_iter().collect())).collect()
@@ -146,7 +155,8 @@ pub fn scan_missing_textures(data_dirs: &[PathBuf], archives: &[PathBuf], mods_d
         let mut refs: Vec<String> = texture_refs(&bytes).into_iter().filter(|r| !available.contains(r)).collect();
         refs.sort();
         for texture in refs {
-            result.missing.entry(texture).or_default().push((mod_name(root, mods_dir), rel.clone()));
+            let user = TextureUser { module: mod_name(root, mods_dir), mesh: PathBuf::from(rel) };
+            result.missing.entry(texture).or_default().push(user);
         }
     }
     result
@@ -187,8 +197,8 @@ pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize
     if let Some(out_file) = out_file {
         let mut text = String::from("texture\tmod\tmesh\n");
         for (texture, users) in &result.missing {
-            for (module, mesh) in users {
-                text.push_str(&format!("{texture}\t{module}\t{mesh}\n"));
+            for user in users {
+                text.push_str(&format!("{texture}\t{}\t{}\n", user.module, user.mesh.display()));
             }
         }
         if let Some(parent) = out_file.parent() {
@@ -203,7 +213,10 @@ pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testutil::{tmp, touch};
+    use crate::testutil::dir;
+    use crate::testutil::touch;
+    use rstest::rstest;
+    use tempfile::TempDir;
 
     /// A stand-in for a NIF: binary noise around length-prefixed texture names.
     pub fn nif(textures: &[&str]) -> Vec<u8> {
@@ -250,26 +263,23 @@ pub(crate) mod tests {
         assert_eq!(refs, expected);
     }
 
-    #[test]
-    fn folder_outside_moddata_is_labelled_with_its_parent() {
-        let dir = tmp();
+    #[rstest]
+    fn folder_outside_moddata_is_labelled_with_its_parent(dir: TempDir) {
         let game = dir.path().join("Morrowind/Data Files");
         touch(&game.join("meshes/m.nif"), &nif(&["gone.dds"]));
         let result = scan_missing_textures(&[game], &[], &dir.path().join("ModData"));
         assert_eq!(result.by_mod(), BTreeMap::from([("Morrowind/Data Files".to_string(), vec!["gone".to_string()])]));
     }
 
-    #[test]
-    fn bsa_names_are_read() {
-        let dir = tmp();
+    #[rstest]
+    fn bsa_names_are_read(dir: TempDir) {
         let path = touch(&dir.path().join("a.bsa"), &bsa(&["textures\\tx_a.dds", "meshes\\m.nif"]));
         assert_eq!(bsa_names(&path), ["textures\\tx_a.dds", "meshes\\m.nif"]);
         assert!(bsa_names(&touch(&dir.path().join("junk.bsa"), b"x")).is_empty());
     }
 
-    #[test]
-    fn missing_found_per_mod_and_shadowed_meshes_ignored() {
-        let dir = tmp();
+    #[rstest]
+    fn missing_found_per_mod_and_shadowed_meshes_ignored(dir: TempDir) {
         let mods = dir.path().join("ModData");
         let (a, b) = (mods.join("coll/000 A"), mods.join("coll/001 B"));
         touch(&a.join("Meshes/hair.nif"), &nif(&["hair_ok.tga", "hair_gone.dds"]));
@@ -279,7 +289,7 @@ pub(crate) mod tests {
         let archive = touch(&dir.path().join("base.bsa"), &bsa(&["textures\\tx_bsa.dds"]));
         let result = scan_missing_textures(&[a, b], &[archive], &mods);
         assert_eq!(result.missing.keys().collect::<Vec<_>>(), ["hair_gone"]);
-        assert_eq!(result.missing["hair_gone"], [("000 A".to_string(), "hair.nif".to_string())]);
+        assert_eq!(result.missing["hair_gone"], [TextureUser { module: "000 A".into(), mesh: "hair.nif".into() }]);
     }
 
     #[test]
@@ -290,10 +300,9 @@ pub(crate) mod tests {
         assert!(logs[0].1.contains("4 scanned meshes"));
     }
 
-    #[test]
-    fn missing_textures_are_grouped_by_mod_and_written_to_a_file() {
-        let dir = tmp();
-        let user = |m: &str, mesh: &str| vec![(m.to_string(), mesh.to_string())];
+    #[rstest]
+    fn missing_textures_are_grouped_by_mod_and_written_to_a_file(dir: TempDir) {
+        let user = |m: &str, mesh: &str| vec![TextureUser { module: m.into(), mesh: mesh.into() }];
         let result = MissingTextures {
             meshes: 2,
             missing: BTreeMap::from([

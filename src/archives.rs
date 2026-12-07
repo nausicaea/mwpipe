@@ -267,14 +267,16 @@ pub fn sanitise(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{make_zip, tmp};
+    use crate::testutil::dir;
+    use crate::testutil::make_zip;
+    use rstest::rstest;
     use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
 
     const LIMIT: u64 = 1 << 20; // 1 MiB keeps the tests fast
 
-    #[test]
-    fn symlinks_are_removed_and_never_followed() {
-        let dir = tmp();
+    #[rstest]
+    fn symlinks_are_removed_and_never_followed(dir: TempDir) {
         let root = dir.path().join("x");
         let outside = dir.path().join("secret.txt");
         fs::write(&outside, "secret").unwrap();
@@ -291,9 +293,8 @@ mod tests {
         assert!(root.join("ok.txt").exists());
     }
 
-    #[test]
-    fn permissions_are_normalised() {
-        let dir = tmp();
+    #[rstest]
+    fn permissions_are_normalised(dir: TempDir) {
         let f = dir.path().join("d/f.esp");
         fs::create_dir(dir.path().join("d")).unwrap();
         fs::write(&f, "x").unwrap();
@@ -303,30 +304,27 @@ mod tests {
         assert_eq!(fs::metadata(dir.path().join("d")).unwrap().permissions().mode() & 0o777, 0o755);
     }
 
-    #[test]
-    fn zip_fallback_extracts_files() {
-        let dir = tmp();
+    #[rstest]
+    fn zip_fallback_extracts_files(dir: TempDir) {
         let archive = make_zip(&dir.path().join("a.zip"), &[("Data Files/a.esp", "x")]);
         let dest = extract_with(&archive, &dir.path().join("out"), DEFAULT_LIMIT, &[], POLL).unwrap();
         assert_eq!(fs::read_to_string(dest.join("Data Files/a.esp")).unwrap(), "x");
     }
 
-    #[test]
-    fn zip_entry_that_leaves_the_directory_is_rejected() {
-        let dir = tmp();
+    #[rstest]
+    fn zip_entry_that_leaves_the_directory_is_rejected(dir: TempDir) {
         let archive = make_zip(&dir.path().join("evil.zip"), &[("../escaped.txt", "x")]);
         let err = extract_with(&archive, &dir.path().join("out"), DEFAULT_LIMIT, &[], POLL).unwrap_err();
-        assert!(err.message.contains("leaves the extraction directory"), "{err}");
+        assert!(err.to_string().contains("leaves the extraction directory"), "{err}");
         assert!(!dir.path().join("escaped.txt").exists());
     }
 
-    #[test]
-    fn unknown_format_without_extractor_is_an_error() {
-        let dir = tmp();
+    #[rstest]
+    fn unknown_format_without_extractor_is_an_error(dir: TempDir) {
         let archive = dir.path().join("a.7z");
         fs::write(&archive, "not an archive").unwrap();
         let err = extract_with(&archive, &dir.path().join("out"), DEFAULT_LIMIT, &[], POLL).unwrap_err();
-        assert!(err.message.contains("no extractor available"), "{err}");
+        assert!(err.to_string().contains("no extractor available"), "{err}");
     }
 
     #[test]
@@ -335,10 +333,9 @@ mod tests {
         assert!(!is_p7zip("7-Zip (z) 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29"));
     }
 
-    #[test]
-    fn p7zip_is_not_used_and_7zip_is_used() {
+    #[rstest]
+    fn p7zip_is_not_used_and_7zip_is_used(dir: TempDir) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tmp();
         let program = |name: &str, banner: &str| {
             let path =
                 crate::testutil::touch(&dir.path().join(name), format!("#!/bin/sh\necho '{banner}'\n").as_bytes());
@@ -359,39 +356,34 @@ mod tests {
         run_limited(&cmd, dest, LIMIT, poll).unwrap()
     }
 
-    #[test]
-    fn small_extraction_passes_and_errors_are_returned() {
-        let dir = tmp();
+    #[rstest]
+    fn small_extraction_passes_and_errors_are_returned(dir: TempDir) {
         assert_eq!(run(dir.path(), r#"head -c 1000 /dev/zero > "$1/a"; echo warn >&2"#, POLL).unwrap().0, 0);
         let (code, stderr) = run(dir.path(), "echo broken archive >&2; exit 2", POLL).unwrap();
         assert_eq!((code, stderr.trim()), (2, "broken archive"));
     }
 
-    #[test]
-    fn one_file_larger_than_the_limit_stops_the_extractor() {
-        let dir = tmp();
+    #[rstest]
+    fn one_file_larger_than_the_limit_stops_the_extractor(dir: TempDir) {
         assert!(run(dir.path(), r#"exec head -c 3145728 /dev/zero > "$1/big""#, POLL).is_none());
         assert!(fs::metadata(dir.path().join("big")).unwrap().len() <= LIMIT);
     }
 
-    #[test]
-    fn cut_file_is_found_when_the_extractor_continues() {
-        let dir = tmp();
+    #[rstest]
+    fn cut_file_is_found_when_the_extractor_continues(dir: TempDir) {
         assert!(run(dir.path(), r#"head -c 3145728 /dev/zero > "$1/big"; exit 0"#, POLL).is_none());
     }
 
-    #[test]
-    fn many_files_larger_than_the_limit_stop_the_extractor() {
-        let dir = tmp();
+    #[rstest]
+    fn many_files_larger_than_the_limit_stop_the_extractor(dir: TempDir) {
         let script =
             r#"i=0; while [ $i -lt 400 ]; do head -c 65536 /dev/zero > "$1/f$i"; i=$((i + 1)); sleep 0.01; done"#;
         assert!(run(dir.path(), script, Duration::from_millis(50)).is_none());
         assert!(fs::read_dir(dir.path()).unwrap().count() < 400);
     }
 
-    #[test]
-    fn extract_removes_the_files_and_reports_the_limit() {
-        let dir = tmp();
+    #[rstest]
+    fn extract_removes_the_files_and_reports_the_limit(dir: TempDir) {
         let dest = dir.path().join("out");
         let cmd: Vec<String> =
             ["sh", "-c", r#"head -c 3145728 /dev/zero > "$1/big""#, "sh", &dest.display().to_string()]
@@ -399,13 +391,12 @@ mod tests {
                 .to_vec();
         let never = vec!["false".to_string()]; // a second extractor must not run
         let err = extract_with(&dir.path().join("a.7z"), &dest, LIMIT, &[cmd, never], POLL).unwrap_err();
-        assert!(err.message.contains("--extract-limit"), "{err}");
+        assert!(err.to_string().contains("--extract-limit"), "{err}");
         assert!(!dest.exists());
     }
 
-    #[test]
-    fn zip_fallback_checks_the_sizes_in_the_headers() {
-        let dir = tmp();
+    #[rstest]
+    fn zip_fallback_checks_the_sizes_in_the_headers(dir: TempDir) {
         let archive = dir.path().join("bomb.zip");
         let zeros = "\0".repeat(2 * LIMIT as usize);
         make_zip(&archive, &[("zeros.bin", zeros.as_str())]);

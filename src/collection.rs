@@ -11,20 +11,36 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json::{Id, items, lenient, text, text_map, texts, truthy};
+use crate::json::{Id, items, lenient, paths, text, text_map, texts, truthy};
 use crate::util::{Error, Result, load_json, safe_name};
+
+/// The `type` of a mod source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    /// A mod file on Nexus Mods.
+    Nexus,
+    /// A file in the `bundled/` folder of the collection.
+    Bundle,
+    /// A file at a URL.
+    Direct,
+    /// Any other type (for example "browse" or "manual"): the user downloads the file.
+    #[default]
+    #[serde(other)]
+    Other,
+}
 
 /// The `source` of a mod. Vortex writes camelCase keys, the v3 specification snake_case keys.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Source {
     #[serde(rename = "type", default, deserialize_with = "lenient")]
-    pub kind: String,
+    pub kind: SourceKind,
     #[serde(alias = "mod_id", default, deserialize_with = "lenient")]
     pub mod_id: Option<Id>,
     #[serde(alias = "file_id", default, deserialize_with = "lenient")]
@@ -43,7 +59,7 @@ pub struct Source {
 
 impl Source {
     pub fn is_nexus(&self) -> bool {
-        self.kind == "nexus"
+        self.kind == SourceKind::Nexus
     }
 }
 
@@ -77,7 +93,8 @@ pub struct Choice {
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
-    pub idx: Option<i64>,
+    #[serde(rename = "idx")]
+    pub index: Option<i64>,
 }
 
 /// One file of a Vortex "replicate" install.
@@ -122,8 +139,8 @@ pub struct Overrides {
     pub disable: Vec<String>,
     #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]
     pub groundcover: Vec<String>,
-    #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]
-    pub extra_data: Vec<String>,
+    #[serde(default, deserialize_with = "paths", skip_serializing_if = "Vec::is_empty")]
+    pub extra_data: Vec<PathBuf>,
     #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]
     pub extra_content: Vec<String>,
     #[serde(default, deserialize_with = "texts", skip_serializing_if = "Vec::is_empty")]
@@ -171,11 +188,23 @@ pub struct Repo {
     pub file_id: Option<Id>,
 }
 
+/// The `type` of a mod rule. Only the load order rules have an effect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleKind {
+    Before,
+    After,
+    /// Any other type (for example "requires" or "conflicts").
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 /// A rule of the collection: `source` loads before or after `reference`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ModRule {
     #[serde(rename = "type", default, deserialize_with = "lenient")]
-    pub kind: String,
+    pub kind: RuleKind,
     #[serde(default, deserialize_with = "lenient")]
     pub source: ModReference,
     #[serde(default, deserialize_with = "lenient")]
@@ -395,10 +424,10 @@ impl Collection {
             self.mods.iter().filter(|m| m.matches(reference)).map(|m| m.index).collect()
         };
         for rule in &self.rules {
-            let after_rule = match rule.kind.as_str() {
-                "after" => true,
-                "before" => false,
-                _ => continue,
+            let after_rule = match rule.kind {
+                RuleKind::After => true,
+                RuleKind::Before => false,
+                RuleKind::Other => continue,
             };
             for src in by_ref(&rule.source) {
                 for dst in by_ref(&rule.reference) {
@@ -473,12 +502,32 @@ impl Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::tmp;
+    use crate::testutil::dir;
+    use rstest::rstest;
+    use tempfile::TempDir;
+
     use serde_json::json;
 
-    #[test]
-    fn rules_order_the_mods() {
-        let dir = tmp();
+    #[rstest]
+    #[case::nexus(json!("nexus"), SourceKind::Nexus)]
+    #[case::bundle(json!("bundle"), SourceKind::Bundle)]
+    #[case::direct(json!("direct"), SourceKind::Direct)]
+    #[case::unknown(json!("browse"), SourceKind::Other)]
+    #[case::not_a_string(json!(5), SourceKind::Other)]
+    fn source_kinds(#[case] value: Value, #[case] expected: SourceKind) {
+        assert_eq!(serde_json::from_value::<Source>(json!({"type": value})).unwrap().kind, expected);
+    }
+
+    #[rstest]
+    #[case::before("before", RuleKind::Before)]
+    #[case::after("after", RuleKind::After)]
+    #[case::unknown("requires", RuleKind::Other)]
+    fn rule_kinds(#[case] value: &str, #[case] expected: RuleKind) {
+        assert_eq!(serde_json::from_value::<ModRule>(json!({"type": value})).unwrap().kind, expected);
+    }
+
+    #[rstest]
+    fn rules_order_the_mods(dir: TempDir) {
         let path = dir.path().join("collection.json");
         let data = json!({"mods": [
             {"name": "A", "source": {"type": "nexus", "modId": 1, "fileId": 10}},
@@ -518,9 +567,8 @@ mod tests {
         assert_eq!(m.list_url(), "https://www.nexusmods.com/morrowind/mods/5?tab=files&file_id=7");
     }
 
-    #[test]
-    fn overrides_and_load_order() {
-        let dir = tmp();
+    #[rstest]
+    fn overrides_and_load_order(dir: TempDir) {
         let path = dir.path().join("collection.json");
         let data = json!({"mods": [
             {"name": "A", "source": {"type": "nexus", "modId": 1, "fileId": 10}, "mwpipe": {"data": ["x"]}},

@@ -15,7 +15,7 @@
 //! and meshes), add one `?file_id=` line for each file that you want. Put the lines in load order.
 //! `build-collection` writes a hint to the log if a line has no file_id and the mod has other current files.
 //!
-//! If a mod has either/or plugins, mwpipe enables all of them. plox reports this as a [CONFLICT].
+//! If a mod has either/or plugins, mwpipe enables all of them. plox reports this as a `[CONFLICT]`.
 //! Use a `-` line to prevent this.
 //! If a mod has alternative data folders ("00 Core", "02 Vanilla style", ...), mwpipe installs all of them.
 //! Add one `+ url | folder` line for each folder that you want to keep (a path relative to the archive).
@@ -46,7 +46,7 @@ pub struct ModEntry {
 /// The values that show that two list lines are the same mod.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ident {
-    Nexus(Option<String>, u64, Option<u64>),
+    Nexus { game: Option<String>, mod_id: u64, file_id: Option<u64> },
     Url(String),
 }
 
@@ -61,10 +61,27 @@ impl ModEntry {
 
     pub fn ident(&self) -> Ident {
         match self.mod_id {
-            Some(mod_id) => Ident::Nexus(self.game.clone(), mod_id, self.file_id),
+            Some(mod_id) => Ident::Nexus { game: self.game.clone(), mod_id, file_id: self.file_id },
             None => Ident::Url(self.url.clone()),
         }
     }
+}
+
+/// A FOMOD option of a mod list: "Step > Group > Option".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FomodOption {
+    pub step: String,
+    pub group: String,
+    pub option: String,
+}
+
+/// What a "+" line chooses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickTarget {
+    /// "+ url | folder": a data folder of the mod.
+    Folder(String),
+    /// "+ url | Step > Group > Option": a FOMOD option.
+    Fomod(FomodOption),
 }
 
 /// A "+ url | folder" or "+ url | Step > Group > Option" line.
@@ -72,8 +89,7 @@ impl ModEntry {
 pub struct Pick {
     pub line: usize,
     pub reference: ModEntry,
-    pub folder: Option<String>,
-    pub option: Option<(String, String, String)>, // (step, group, option)
+    pub target: PickTarget,
 }
 
 impl Pick {
@@ -210,10 +226,11 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
                 errors.push(format!("line {number}: a FOMOD choice is 'step > group > option'"));
                 continue;
             }
-            let option = Some((parts[0].clone(), parts[1].clone(), parts[2].clone()));
-            parsed_picks.push(Pick { line: number, reference, folder: None, option });
+            let [step, group, option] = <[String; 3]>::try_from(parts).expect("three parts, checked above");
+            let target = PickTarget::Fomod(FomodOption { step, group, option });
+            parsed_picks.push(Pick { line: number, reference, target });
         } else {
-            parsed_picks.push(Pick { line: number, reference, folder: Some(what), option: None });
+            parsed_picks.push(Pick { line: number, reference, target: PickTarget::Folder(what) });
         }
     }
     if !errors.is_empty() {
@@ -235,6 +252,7 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     pub const LIST: &str = "\
 # my list
@@ -285,26 +303,26 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
                     + nxm://morrowind/mods/1 | 02 Vanilla style  # note\n\
                     + https://www.nexusmods.com/morrowind/mods/2?file_id=22 | Main > Textures > 2K\n";
         let parsed = parse_mod_list(text).unwrap();
-        let picks: Vec<_> =
-            parsed.picks.iter().map(|p| (p.reference.mod_id, p.folder.as_deref(), p.option.clone())).collect();
-        let option = Some(("Main".to_string(), "Textures".to_string(), "2K".to_string()));
+        let picks: Vec<_> = parsed.picks.iter().map(|p| (p.reference.mod_id, p.target.clone())).collect();
+        let folder = |name: &str| PickTarget::Folder(name.to_string());
+        let option = FomodOption { step: "Main".into(), group: "Textures".into(), option: "2K".into() };
         assert_eq!(
             picks,
-            [(Some(1), Some("00 Core"), None), (Some(1), Some("02 Vanilla style"), None), (Some(2), None, option)]
+            [(Some(1), folder("00 Core")), (Some(1), folder("02 Vanilla style")), (Some(2), PickTarget::Fomod(option))]
         );
     }
 
+    #[rstest]
+    #[case::no_mod("+ 00 Core\n")]
+    #[case::mod_not_in_the_list("+ https://www.nexusmods.com/morrowind/mods/9 | 00 Core\n")]
+    #[case::not_step_group_option("+ https://www.nexusmods.com/morrowind/mods/1 | a > b\n")]
+    #[case::nothing_chosen("+ https://www.nexusmods.com/morrowind/mods/1 |\n")]
+    fn bad_pick_lines(#[case] bad: &str) {
+        assert!(parse_mod_list(&format!("{MOD1}{bad}")).is_err());
+    }
+
     #[test]
-    fn bad_pick_lines() {
-        for bad in [
-            "+ 00 Core\n",                                              // no mod
-            "+ https://www.nexusmods.com/morrowind/mods/9 | 00 Core\n", // mod not in the list
-            "+ https://www.nexusmods.com/morrowind/mods/1 | a > b\n",   // not step > group > option
-            "+ https://www.nexusmods.com/morrowind/mods/1 |\n",
-        ] {
-            assert!(parse_mod_list(&format!("{MOD1}{bad}")).is_err(), "{bad}");
-        }
-        // two files of one mod: the bare URL is ambiguous
+    fn pick_of_a_mod_with_two_files_needs_the_file_id() {
         assert!(parse_mod_list(
             "https://www.nexusmods.com/morrowind/mods/1?file_id=1\nhttps://www.nexusmods.com/morrowind/mods/1?file_id=2\n\
              + https://www.nexusmods.com/morrowind/mods/1 | 00 Core\n"
@@ -315,7 +333,7 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
     #[test]
     fn all_errors_reported() {
         let err = parse_mod_list("ftp://x/y\nhttps://www.nexusmods.com/morrowind/collections/abc\n").unwrap_err();
-        assert!(err.message.contains("line 1") && err.message.contains("line 2"), "{err}");
+        assert!(err.to_string().contains("line 1") && err.to_string().contains("line 2"), "{err}");
     }
 
     #[test]

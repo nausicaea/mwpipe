@@ -47,22 +47,34 @@ pub fn env_path(name: &str) -> Option<PathBuf> {
     }
 }
 
-/// The (cache, state, config) directories: XDG on Linux, ~/Library on macOS.
-pub fn default_dirs() -> (PathBuf, PathBuf, PathBuf) {
+/// The default directories of mwpipe outside Docker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDirs {
+    pub cache: PathBuf,
+    pub state: PathBuf,
+    pub config: PathBuf,
+}
+
+/// The default directories: XDG on Linux, ~/Library on macOS.
+pub fn default_dirs() -> UserDirs {
     default_dirs_for(cfg!(target_os = "macos"), &home(), &env)
 }
 
-fn default_dirs_for(macos: bool, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> (PathBuf, PathBuf, PathBuf) {
+fn default_dirs_for(macos: bool, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> UserDirs {
     if macos {
         let support = home.join("Library/Application Support").join(APP);
-        return (home.join("Library/Caches").join(APP), support.clone(), support);
+        return UserDirs { cache: home.join("Library/Caches").join(APP), state: support.clone(), config: support };
     }
     let xdg = |var: &str, fallback: &str| {
         let value = env(var).unwrap_or_default();
         let base = if Path::new(&value).is_absolute() { PathBuf::from(value) } else { home.join(fallback) }; // XDG: must be absolute
         base.join(APP)
     };
-    (xdg("XDG_CACHE_HOME", ".cache"), xdg("XDG_STATE_HOME", ".local/state"), xdg("XDG_CONFIG_HOME", ".config"))
+    UserDirs {
+        cache: xdg("XDG_CACHE_HOME", ".cache"),
+        state: xdg("XDG_STATE_HOME", ".local/state"),
+        config: xdg("XDG_CONFIG_HOME", ".config"),
+    }
 }
 
 /// The path options of the command line. Each one is None if the flag is not given.
@@ -115,16 +127,16 @@ impl Settings {
             flag.clone().or_else(|| env_path(var)).unwrap_or(default)
         };
         let morrowind_data = pick(&args.morrowind_data, "MORROWIND_DATA_FILES", data_dir.join("Morrowind/Data Files"));
-        let (cache, state, config) = default_dirs();
-        let cache_dir = pick(&args.cache_dir, "MWPIPE_CACHE_DIR", cache);
-        let config_dir = pick(&args.config_dir, "MWPIPE_CONFIG_DIR", config);
+        let defaults = default_dirs();
+        let cache_dir = pick(&args.cache_dir, "MWPIPE_CACHE_DIR", defaults.cache);
+        let config_dir = pick(&args.config_dir, "MWPIPE_CONFIG_DIR", defaults.config);
         let ini_default = morrowind_data.parent().unwrap_or(Path::new("/")).join("Morrowind.ini");
         Ok(Settings {
             openmw_cfg: cfg,
             morrowind_ini: env_path("MORROWIND_INI").unwrap_or(ini_default),
             mods_dir: pick(&args.mods_dir, "MODS_DIR", data_dir.join("ModData")),
             generated_dir: pick(&args.generated_dir, "GENERATED_DIR", data_dir.join("Generated")),
-            state_dir: pick(&args.state_dir, "MWPIPE_STATE_DIR", state),
+            state_dir: pick(&args.state_dir, "MWPIPE_STATE_DIR", defaults.state),
             downloads_dir: pick(&args.downloads_dir, "DOWNLOADS_DIR", cache_dir.join("downloads")),
             overrides_file: env_path("MWPIPE_OVERRIDES").unwrap_or_else(|| config_dir.join("overrides.json")),
             morrowind_data,
@@ -219,8 +231,11 @@ fn check_key(key: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{settings, tmp, touch};
+    use crate::testutil::dir;
+    use crate::testutil::{settings, touch};
+    use rstest::rstest;
     use std::collections::HashMap;
+    use tempfile::TempDir;
 
     #[test]
     fn linux_defaults_follow_xdg() {
@@ -232,25 +247,24 @@ mod tests {
         let env = |name: &str| vars.get(name).map(|v| v.to_string());
         assert_eq!(
             default_dirs_for(false, Path::new("/home/u"), &env),
-            (
-                PathBuf::from("/xdg/cache/mwpipe"),
-                PathBuf::from("/home/u/.local/state/mwpipe"),
-                PathBuf::from("/home/u/.config/mwpipe")
-            )
+            UserDirs {
+                cache: PathBuf::from("/xdg/cache/mwpipe"),
+                state: PathBuf::from("/home/u/.local/state/mwpipe"),
+                config: PathBuf::from("/home/u/.config/mwpipe"),
+            }
         );
     }
 
     #[test]
     fn macos_defaults() {
-        let (cache, state, config) = default_dirs_for(true, Path::new("/Users/u"), &|_| None);
-        assert_eq!(cache, PathBuf::from("/Users/u/Library/Caches/mwpipe"));
-        assert_eq!(state, config);
-        assert_eq!(state, PathBuf::from("/Users/u/Library/Application Support/mwpipe"));
+        let dirs = default_dirs_for(true, Path::new("/Users/u"), &|_| None);
+        assert_eq!(dirs.cache, PathBuf::from("/Users/u/Library/Caches/mwpipe"));
+        assert_eq!(dirs.state, dirs.config);
+        assert_eq!(dirs.state, PathBuf::from("/Users/u/Library/Application Support/mwpipe"));
     }
 
-    #[test]
-    fn openmw_and_mwpipe_files_are_separate() {
-        let dir = tmp();
+    #[rstest]
+    fn openmw_and_mwpipe_files_are_separate(dir: TempDir) {
         let s = settings(dir.path());
         let t = dir.path();
         assert_eq!(s.downloads_dir, t.join("cache/downloads"));
@@ -261,15 +275,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn limit_from_flag_and_environment() {
-        assert_eq!(extract_limit_from(None, Some("")).unwrap(), 10 << 30);
-        assert_eq!(extract_limit_from(Some(0.5), None).unwrap(), 1 << 29);
-        assert_eq!(extract_limit_from(None, Some("25")).unwrap(), 25 << 30);
-        assert_eq!(extract_limit_from(Some(2.0), Some("25")).unwrap(), 2 << 30); // the flag has priority
-        for bad in ["lots", "0", "-1", "NaN"] {
-            assert!(extract_limit_from(None, Some(bad)).is_err(), "{bad}");
-        }
+    #[rstest]
+    #[case::default(None, Some(""), 10 << 30)]
+    #[case::flag(Some(0.5), None, 1 << 29)]
+    #[case::environment(None, Some("25"), 25 << 30)]
+    #[case::flag_has_priority(Some(2.0), Some("25"), 2 << 30)]
+    fn limit_from_flag_and_environment(#[case] flag: Option<f64>, #[case] env: Option<&str>, #[case] expected: u64) {
+        assert_eq!(extract_limit_from(flag, env).unwrap(), expected);
+    }
+
+    #[rstest]
+    fn bad_limit_in_environment(#[values("lots", "0", "-1", "NaN")] bad: &str) {
+        assert!(extract_limit_from(None, Some(bad)).is_err());
     }
 
     fn key(
@@ -285,9 +302,8 @@ mod tests {
         read_api_key_from(key_file, &env, secret, from_stdin, &mut stdin.as_bytes(), tty)
     }
 
-    #[test]
-    fn key_sources_in_order() {
-        let dir = tmp();
+    #[rstest]
+    fn key_sources_in_order(dir: TempDir) {
         let t = dir.path();
         let none = t.join("no-secret");
         let from_env = ("NEXUS_API_KEY", "from-env".to_string());
@@ -305,6 +321,6 @@ mod tests {
         let bad = touch(&t.join("bad"), b"two words");
         assert!(key(Some(&bad), &[], &none, "", false, false).is_err());
         let err = key(None, &[], &none, "", false, false).unwrap_err();
-        assert!(err.message.contains("No Nexus API key"));
+        assert!(err.to_string().contains("No Nexus API key"));
     }
 }

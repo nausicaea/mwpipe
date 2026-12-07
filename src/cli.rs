@@ -1,4 +1,7 @@
 //! Command-line interface. For help, run `mwpipe --help` or `docker compose run --rm mwpipe --help`.
+//!
+//! The doc comments of the clap types are the `--help` text. They are plain text, not Markdown.
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::invalid_html_tags)]
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -23,9 +26,9 @@ const AUTH: &str = "Nexus authentication (do not give the key itself as an argum
 
 /// A comma-separated list of steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Steps(pub Vec<Step>);
+pub(crate) struct Steps(Vec<Step>);
 
-pub fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
+pub(crate) fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
     let mut steps = Vec::new();
     let mut unknown = Vec::new();
     for name in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -49,72 +52,72 @@ pub fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
     about = "Install a Nexus Mods collection for OpenMW. Then run the post-processing tools.",
     after_help = EPILOG
 )]
-pub struct Cli {
+pub(crate) struct Cli {
     #[arg(short, long)]
-    pub verbose: bool,
+    verbose: bool,
     /// show the changes, but do not write them
     #[arg(long)]
-    pub dry_run: bool,
+    dry_run: bool,
     /// maximum extracted size of one archive, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
     #[arg(long, value_name = "GIB")]
-    pub extract_limit: Option<f64>,
+    extract_limit: Option<f64>,
 
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub data_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub openmw_cfg: Option<PathBuf>,
+    openmw_cfg: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub morrowind_data: Option<PathBuf>,
+    morrowind_data: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub mods_dir: Option<PathBuf>,
+    mods_dir: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub generated_dir: Option<PathBuf>,
+    generated_dir: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub cache_dir: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub state_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub config_dir: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
     #[arg(long, value_name = "PATH", help_heading = PATHS)]
-    pub downloads_dir: Option<PathBuf>,
+    downloads_dir: Option<PathBuf>,
 
     #[arg(long, value_name = "PATH", help_heading = AUTH)]
-    pub api_key_file: Option<PathBuf>,
+    api_key_file: Option<PathBuf>,
     /// read the key from the first line of stdin
     #[arg(long, help_heading = AUTH)]
-    pub api_key_stdin: bool,
+    api_key_stdin: bool,
 
     #[command(subcommand)]
-    pub command: Command,
+    command: Command,
 }
 
 /// The options of the install pipeline. `run` and `build-collection --install` use them.
 #[derive(Debug, Clone, Args)]
-pub struct InstallArgs {
+pub(crate) struct InstallArgs {
     /// also run tes3cmd clean on the plugins of the collection
     #[arg(long)]
-    pub clean: bool,
+    clean: bool,
     /// also report textures that meshes use and nothing provides (the textures step)
     #[arg(long)]
-    pub check_textures: bool,
+    check_textures: bool,
     /// change *.DDS texture names to lower case
     #[arg(long)]
-    pub lowercase_dds: bool,
+    lowercase_dds: bool,
     /// auto: keep the load order of the collection, and use plox only if the collection has no load order or the
     /// overrides add plugins; collection: never sort; plox: always sort (only this mode applies plox_rules)
     #[arg(long, value_enum, default_value = "auto")]
-    pub sort: SortMode,
+    sort: SortMode,
     /// do the Lumenaire candle conversion (this needs the Enlightened Flames textures)
     #[arg(long)]
-    pub enlightened_flames: bool,
+    enlightened_flames: bool,
     /// record types that delta_plugin does not merge
     #[arg(long, default_value = "Cell,Dialogue,DialogueInfo")]
-    pub delta_skip: String,
+    delta_skip: String,
 }
 
 impl InstallArgs {
     /// The default steps, with the optional steps that the flags select.
-    pub fn steps(&self) -> Vec<Step> {
+    pub(crate) fn steps(&self) -> Vec<Step> {
         let mut steps = default_steps();
         if self.clean {
             steps.push(Step::Clean);
@@ -126,7 +129,7 @@ impl InstallArgs {
     }
 
     /// The pipeline options that these flags set.
-    pub fn options(&self) -> Options {
+    pub(crate) fn options(&self) -> Options {
         Options {
             lowercase_dds: self.lowercase_dds,
             sort_mode: self.sort,
@@ -138,7 +141,7 @@ impl InstallArgs {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum Command {
+pub(crate) enum Command {
     /// complete pipeline: fetch, download, install, configure, post-process
     Run {
         /// collection URL, nxm://.../collections/... link, or slug[@revision] (default: $MWPIPE_COLLECTION, or the
@@ -177,45 +180,45 @@ pub enum Command {
 }
 
 #[derive(Debug, Clone, Args)]
-pub struct BuildArgs {
+pub(crate) struct BuildArgs {
     /// file with one mod URL on each line ('#' starts a comment), or - for stdin
-    pub modlist: String,
+    modlist: String,
     /// collection name, 3 to 36 characters (default: the file name of the mod list)
     #[arg(long)]
-    pub name: Option<String>,
+    name: Option<String>,
     /// short summary, maximum 255 characters
     #[arg(long, default_value = "", hide_default_value = true)]
-    pub summary: String,
+    summary: String,
     #[arg(long, default_value = "", hide_default_value = true)]
-    pub description: String,
+    description: String,
     /// Nexus game domain (default: the domain in the URLs)
     #[arg(long)]
-    pub game: Option<String>,
+    game: Option<String>,
     /// add a new revision to this collection and do not create a new collection. Give the numeric ID, the slug
     /// (qheyjt), the slug and a revision (qheyjt@1) or the collection URL. The name comes from that collection,
     /// unless you give --name
     #[arg(long = "collection", alias = "collection-id", value_name = "COLLECTION")]
-    pub collection_id: Option<String>,
+    collection_id: Option<String>,
     /// build the files and write them, but do not upload them
     #[arg(long)]
-    pub no_upload: bool,
+    no_upload: bool,
     /// output directory for collection.json, the bundle and load-order.txt (default: <state>/builds/<name>/out)
     #[arg(long, value_name = "PATH")]
-    pub output_dir: Option<PathBuf>,
+    output_dir: Option<PathBuf>,
     /// omit the mods that mwpipe cannot resolve
     #[arg(long)]
-    pub allow_missing: bool,
+    allow_missing: bool,
     /// do not upload. Install the built collection into your setup (ModData and openmw.cfg) with the steps of 'run',
     /// to test the mod list. The install options below apply only with --install
     #[arg(long)]
-    pub install: bool,
+    install: bool,
     #[command(flatten, next_help_heading = "install options (with --install)")]
-    pub options: InstallArgs,
+    options: InstallArgs,
 }
 
 impl BuildArgs {
     /// The options of build_collection. `text` is the mod list.
-    pub fn build_options(&self) -> BuildOptions {
+    pub(crate) fn build_options(&self) -> BuildOptions {
         let mut name = self.name.clone();
         if name.as_deref().is_none_or(str::is_empty) && self.collection_id.as_deref().is_none_or(str::is_empty) {
             name = Some(if self.modlist == "-" {
@@ -341,6 +344,7 @@ fn run(cli: Cli) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     fn parse(args: &[&str]) -> std::result::Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("mwpipe").chain(args.iter().copied()))
@@ -353,11 +357,11 @@ mod tests {
         assert!(err.contains("bogus, other"), "{err}");
     }
 
-    #[test]
-    fn parser_rejects_unknown_step_and_missing_command() {
-        for args in [&["run", "--steps", "bogus"][..], &[]] {
-            assert_eq!(parse(args).unwrap_err().exit_code(), 2, "{args:?}");
-        }
+    #[rstest]
+    #[case::unknown_step(&["run", "--steps", "bogus"])]
+    #[case::missing_command(&[])]
+    fn parser_rejects(#[case] args: &[&str]) {
+        assert_eq!(parse(args).unwrap_err().exit_code(), 2);
     }
 
     #[test]

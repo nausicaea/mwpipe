@@ -1,11 +1,8 @@
 //! Small helpers for all modules: errors, logging, hashing, case-insensitive paths, JSON state, URLs.
 
-use std::cell::RefCell;
-use std::fmt;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Once;
 
 use md5::{Digest, Md5};
 use serde::Serialize;
@@ -14,36 +11,41 @@ use serde_json::Value;
 
 // -- errors -----------------------------------------------------------------------------------------
 
-/// An error that the user can correct. `main` shows it without a backtrace.
-///
-/// `status` is set for an HTTP error from the Nexus API. The caller uses it to decide if it must use a fallback.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error {
-    pub message: String,
-    pub status: Option<u16>,
+/// An error of mwpipe. `main` shows its text, without a backtrace.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A problem that the user can correct.
+    #[error("{0}")]
+    Message(String),
+    /// An HTTP error from the Nexus API. The caller uses the status to decide if it must use a fallback.
+    #[error("{message}")]
+    Api { message: String, status: u16 },
+    /// A failed file operation. The text starts with the path, so that the user knows which file failed.
+    #[error("{}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Xml(#[from] roxmltree::Error),
 }
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
-        Error { message: message.into(), status: None }
+        Error::Message(message.into())
     }
 
     pub fn api(message: impl Into<String>, status: u16) -> Self {
-        Error { message: message.into(), status: Some(status) }
+        Error::Api { message: message.into(), status }
     }
-}
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(err: io::Error) -> Self {
-        Error::new(err.to_string())
+    /// The HTTP status of a Nexus API error.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Error::Api { status, .. } => Some(*status),
+            _ => None,
+        }
     }
 }
 
@@ -62,53 +64,40 @@ pub trait Context<T> {
 
 impl<T> Context<T> for io::Result<T> {
     fn ctx(self, path: &Path) -> Result<T> {
-        self.map_err(|err| Error::new(format!("{}: {err}", path.display())))
+        self.map_err(|source| Error::File { path: path.to_path_buf(), source })
     }
 }
 
 // -- logging ----------------------------------------------------------------------------------------
 
+#[cfg(test)]
 thread_local! {
     /// Set by tests: the log lines of this thread go here, and not to stderr.
-    static CAPTURE: RefCell<Option<Vec<(log::Level, String)>>> = const { RefCell::new(None) };
+    static CAPTURE: std::cell::RefCell<Option<Vec<(log::Level, String)>>> = const { std::cell::RefCell::new(None) };
 }
 
-struct Logger;
-
-impl log::Log for Logger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::max_level()
-    }
-
-    fn log(&self, record: &log::Record) {
-        if !self.enabled(record.metadata()) || !record.target().starts_with("mwpipe") {
-            return;
-        }
-        let line = format!("{} {}", &record.level().as_str()[..1], record.args());
-        let captured = CAPTURE.with(|cap| match cap.borrow_mut().as_mut() {
-            Some(lines) => {
-                lines.push((record.level(), line.clone()));
-                true
-            }
-            None => false,
-        });
-        if !captured {
-            eprintln!("{line}");
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-static LOGGER: Logger = Logger;
-static LOGGER_INIT: Once = Once::new();
-
-/// Write log lines as "I message" to stderr. `-v` adds the debug lines.
+/// Write the log lines of mwpipe as "I message" to stderr. `-v` adds the debug lines.
 pub fn init_logging(verbose: bool) {
-    LOGGER_INIT.call_once(|| {
-        let _ = log::set_logger(&LOGGER);
-    });
+    // The logger lets each mwpipe line through; the max level of `log` selects the lines.
+    let _ = env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Off)
+        .filter_module("mwpipe", log::LevelFilter::Debug)
+        .format(|buf, record| {
+            let line = format!("{} {}", &record.level().as_str()[..1], record.args());
+            #[cfg(test)]
+            if capture(record.level(), &line) {
+                return Ok(());
+            }
+            writeln!(buf, "{line}")
+        })
+        .try_init(); // Err: a logger is already set (a test or a second call)
     log::set_max_level(if verbose { log::LevelFilter::Debug } else { log::LevelFilter::Info });
+}
+
+/// Keep the line if this thread captures its log lines.
+#[cfg(test)]
+fn capture(level: log::Level, line: &str) -> bool {
+    CAPTURE.with(|cap| cap.borrow_mut().as_mut().map(|lines| lines.push((level, line.to_string())))).is_some()
 }
 
 /// Run `f` and return its result with the log lines that it wrote on this thread (tests only).
@@ -414,8 +403,8 @@ pub fn save_json<T: Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     // through Value: its objects sort their keys
-    let value = serde_json::to_value(data).map_err(|err| Error::new(err.to_string()))?;
-    let text = serde_json::to_string_pretty(&value).map_err(|err| Error::new(err.to_string()))?;
+    let value = serde_json::to_value(data)?;
+    let text = serde_json::to_string_pretty(&value)?;
     fs::write(&tmp, text).ctx(&tmp)?;
     fs::rename(&tmp, path).ctx(path)
 }
@@ -603,25 +592,49 @@ pub fn unquote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
     use serde_json::json;
+
+    #[test]
+    fn file_errors_keep_the_path_and_the_source() {
+        let path = Path::new("/no/such/file");
+        let err = fs::read(path).ctx(path).unwrap_err();
+        assert!(err.to_string().starts_with("/no/such/file: "), "{err}");
+        let source = std::error::Error::source(&err).and_then(|s| s.downcast_ref::<io::Error>());
+        assert_eq!(source.map(io::Error::kind), Some(io::ErrorKind::NotFound));
+        assert_eq!(Error::api("x", 404).status(), Some(404));
+        assert_eq!(Error::new("x").status(), None);
+    }
 
     #[test]
     fn safe_join_keeps_paths_inside() {
         let base = Path::new("/tmp/mwpipe-test-base");
         assert_eq!(safe_join(base, "/a\\b").unwrap(), base.join("a").join("b"));
-        for bad in ["../x", "a/../../x", "..\\x"] {
-            assert!(safe_join(base, bad).is_err(), "{bad}");
-        }
+    }
+
+    #[rstest]
+    fn safe_join_refuses_paths_outside(#[values("../x", "a/../../x", "..\\x")] bad: &str) {
+        assert!(safe_join(Path::new("/tmp/mwpipe-test-base"), bad).is_err());
+    }
+
+    #[rstest]
+    #[case::punctuation("Tamriel: Data / Rebirth!", "Tamriel_ Data _ Rebirth")]
+    #[case::nothing_left("???", "mod")]
+    fn safe_names(#[case] text: &str, #[case] expected: &str) {
+        assert_eq!(safe_name(text, 80), expected);
+    }
+
+    #[rstest]
+    #[case::double_dot("tr/lnd/c_01..dds", ("tr/lnd/c_01.", ".dds"))]
+    #[case::hidden_file(".hidden", (".hidden", ""))]
+    #[case::dot_in_folder("a.b/c", ("a.b/c", ""))]
+    fn extensions(#[case] path: &str, #[case] expected: (&str, &str)) {
+        assert_eq!(split_ext(path), expected);
     }
 
     #[test]
-    fn names() {
-        assert_eq!(safe_name("Tamriel: Data / Rebirth!", 80), "Tamriel_ Data _ Rebirth");
-        assert_eq!(safe_name("???", 80), "mod");
+    fn normalized_paths() {
         assert_eq!(norm_rel("\\./x/"), "x");
-        assert_eq!(split_ext("tr/lnd/c_01..dds"), ("tr/lnd/c_01.", ".dds"));
-        assert_eq!(split_ext(".hidden"), (".hidden", ""));
-        assert_eq!(split_ext("a.b/c"), ("a.b/c", ""));
         assert_eq!(path_str(Path::new("/a//b/./c/")), "/a/b/c");
     }
 
