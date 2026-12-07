@@ -46,7 +46,7 @@ pub struct ModEntry {
 /// The values that show that two list lines are the same mod.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ident {
-    Nexus(Option<String>, u64, Option<u64>),
+    Nexus { game: Option<String>, mod_id: u64, file_id: Option<u64> },
     Url(String),
 }
 
@@ -61,10 +61,27 @@ impl ModEntry {
 
     pub fn ident(&self) -> Ident {
         match self.mod_id {
-            Some(mod_id) => Ident::Nexus(self.game.clone(), mod_id, self.file_id),
+            Some(mod_id) => Ident::Nexus { game: self.game.clone(), mod_id, file_id: self.file_id },
             None => Ident::Url(self.url.clone()),
         }
     }
+}
+
+/// A FOMOD option of a mod list: "Step > Group > Option".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FomodOption {
+    pub step: String,
+    pub group: String,
+    pub option: String,
+}
+
+/// What a "+" line chooses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickTarget {
+    /// "+ url | folder": a data folder of the mod.
+    Folder(String),
+    /// "+ url | Step > Group > Option": a FOMOD option.
+    Fomod(FomodOption),
 }
 
 /// A "+ url | folder" or "+ url | Step > Group > Option" line.
@@ -72,8 +89,7 @@ impl ModEntry {
 pub struct Pick {
     pub line: usize,
     pub reference: ModEntry,
-    pub folder: Option<String>,
-    pub option: Option<(String, String, String)>, // (step, group, option)
+    pub target: PickTarget,
 }
 
 impl Pick {
@@ -210,10 +226,11 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
                 errors.push(format!("line {number}: a FOMOD choice is 'step > group > option'"));
                 continue;
             }
-            let option = Some((parts[0].clone(), parts[1].clone(), parts[2].clone()));
-            parsed_picks.push(Pick { line: number, reference, folder: None, option });
+            let [step, group, option] = <[String; 3]>::try_from(parts).expect("three parts, checked above");
+            let target = PickTarget::Fomod(FomodOption { step, group, option });
+            parsed_picks.push(Pick { line: number, reference, target });
         } else {
-            parsed_picks.push(Pick { line: number, reference, folder: Some(what), option: None });
+            parsed_picks.push(Pick { line: number, reference, target: PickTarget::Folder(what) });
         }
     }
     if !errors.is_empty() {
@@ -285,12 +302,12 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
                     + nxm://morrowind/mods/1 | 02 Vanilla style  # note\n\
                     + https://www.nexusmods.com/morrowind/mods/2?file_id=22 | Main > Textures > 2K\n";
         let parsed = parse_mod_list(text).unwrap();
-        let picks: Vec<_> =
-            parsed.picks.iter().map(|p| (p.reference.mod_id, p.folder.as_deref(), p.option.clone())).collect();
-        let option = Some(("Main".to_string(), "Textures".to_string(), "2K".to_string()));
+        let picks: Vec<_> = parsed.picks.iter().map(|p| (p.reference.mod_id, p.target.clone())).collect();
+        let folder = |name: &str| PickTarget::Folder(name.to_string());
+        let option = FomodOption { step: "Main".into(), group: "Textures".into(), option: "2K".into() };
         assert_eq!(
             picks,
-            [(Some(1), Some("00 Core"), None), (Some(1), Some("02 Vanilla style"), None), (Some(2), None, option)]
+            [(Some(1), folder("00 Core")), (Some(1), folder("02 Vanilla style")), (Some(2), PickTarget::Fomod(option))]
         );
     }
 

@@ -237,6 +237,14 @@ pub fn parse_collection_ref(text: &str, default_game: &str) -> Result<Collection
     bail!("This is not a Nexus collection URL, nxm link or slug: {text:?}")
 }
 
+/// The archive of a collection revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionArchive {
+    pub url: String,
+    pub revision: u64,
+    pub collection_name: String,
+}
+
 /// What `collection_info` finds about a collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionInfo {
@@ -458,8 +466,8 @@ pub trait Nexus {
         Ok(())
     }
 
-    /// Return (archive URL, revision number, collection name).
-    fn collection_archive_url(&self, reference: &CollectionRef) -> Result<(String, u64, String)>;
+    /// Find the archive of a collection revision.
+    fn collection_archive(&self, reference: &CollectionRef) -> Result<CollectionArchive>;
 
     /// Find a collection by its slug (and revision).
     fn collection_info(&self, reference: &CollectionRef) -> Result<CollectionInfo>;
@@ -628,7 +636,7 @@ impl Nexus for NexusClient {
         Ok(self.user.get_or_init(|| user).clone())
     }
 
-    fn collection_archive_url(&self, reference: &CollectionRef) -> Result<(String, u64, String)> {
+    fn collection_archive(&self, reference: &CollectionRef) -> Result<CollectionArchive> {
         let query = "query Rev($slug: String!, $revision: Int, $adult: Boolean) { \
                      collectionRevision(slug: $slug, revision: $revision, viewAdultContent: $adult) \
                      { revisionNumber downloadLink collection { name } } }";
@@ -650,8 +658,11 @@ impl Nexus for NexusClient {
         let Some(mirror) = first else {
             bail!("Nexus gave no download link for the collection archive.");
         };
-        let name = rev.collection.and_then(|c| c.name).unwrap_or_default();
-        Ok((mirror.uri, rev.revision_number.unwrap_or(0), name))
+        Ok(CollectionArchive {
+            url: mirror.uri,
+            revision: rev.revision_number.unwrap_or(0),
+            collection_name: rev.collection.and_then(|c| c.name).unwrap_or_default(),
+        })
     }
 
     fn collection_info(&self, reference: &CollectionRef) -> Result<CollectionInfo> {

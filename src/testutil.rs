@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::archives::DEFAULT_LIMIT;
 use crate::bail;
 use crate::nexus::{
-    CollectionData, CollectionInfo, CollectionRef, CreatedCollection, FileVersion, MainFile, ModFile, ModPage, Nexus,
-    User,
+    CollectionArchive, CollectionData, CollectionInfo, CollectionRef, CreatedCollection, FileVersion, MainFile,
+    ModFile, ModPage, Nexus, User,
 };
 use crate::pipeline::{Options, Pipeline};
 use crate::settings::Settings;
@@ -112,8 +112,12 @@ impl Nexus for FakeClient {
         Ok(User { name: Some("Tester".into()), user_id: Some(7.into()), is_premium: true })
     }
 
-    fn collection_archive_url(&self, reference: &CollectionRef) -> Result<(String, u64, String)> {
-        Ok(("https://example.org/dl".into(), reference.revision.unwrap_or(1), "C".into()))
+    fn collection_archive(&self, reference: &CollectionRef) -> Result<CollectionArchive> {
+        Ok(CollectionArchive {
+            url: "https://example.org/dl".into(),
+            revision: reference.revision.unwrap_or(1),
+            collection_name: "C".into(),
+        })
     }
 
     fn collection_info(&self, reference: &CollectionRef) -> Result<CollectionInfo> {

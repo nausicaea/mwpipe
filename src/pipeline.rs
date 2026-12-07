@@ -31,7 +31,7 @@ use crate::archives::extract;
 use crate::bail;
 use crate::collection::{Collection, Mod, Overrides, SourceKind, mod_count};
 use crate::install::{install_mod, is_plugin, lowercase_textures, prune_to_plugins};
-use crate::nexus::{CollectionRef, Nexus, filename_from_url};
+use crate::nexus::{CollectionArchive, CollectionRef, Nexus, filename_from_url};
 use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
 use crate::settings::Settings;
 use crate::textures::{report as report_textures, scan_missing_textures};
@@ -161,7 +161,35 @@ pub struct Manifest {
 }
 
 /// The MD5 cache: archive name -> (size, mtime, MD5).
-type Md5Cache = BTreeMap<String, (u64, f64, String)>;
+/// A file that `dedupe_downloads` removed (or would remove), and the identical file that it kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Duplicate {
+    pub removed: PathBuf,
+    pub kept: PathBuf,
+}
+
+type Md5Cache = BTreeMap<String, CachedMd5>;
+
+/// An entry of the MD5 cache. The file stores it as the array `[size, mtime, md5]`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(from = "(u64, f64, String)", into = "(u64, f64, String)")]
+struct CachedMd5 {
+    size: u64,
+    mtime: f64,
+    md5: String,
+}
+
+impl From<(u64, f64, String)> for CachedMd5 {
+    fn from((size, mtime, md5): (u64, f64, String)) -> Self {
+        CachedMd5 { size, mtime, md5 }
+    }
+}
+
+impl From<CachedMd5> for (u64, f64, String) {
+    fn from(entry: CachedMd5) -> Self {
+        (entry.size, entry.mtime, entry.md5)
+    }
+}
 
 /// Directory name for a collection in ModData: its name in lower case. Each run of other characters changes to '-'.
 pub fn collection_dir_name(name: &str) -> String {
@@ -287,9 +315,9 @@ impl Pipeline {
 
     /// Remove identical archives from the downloads directory.
     ///
-    /// Return (removed, kept) pairs. The code keeps the shortest name. If you give `only`, the code compares
+    /// Return the duplicates. The code keeps the shortest name. If you give `only`, the code compares
     /// only that file, and removes it if a twin exists. This method obeys --dry-run.
-    pub fn dedupe_downloads(&mut self, only: Option<&Path>) -> Result<Vec<(PathBuf, PathBuf)>> {
+    pub fn dedupe_downloads(&mut self, only: Option<&Path>) -> Result<Vec<Duplicate>> {
         let mut by_size: IndexMap<u64, Vec<PathBuf>> = IndexMap::new();
         for f in self.download_files() {
             by_size.entry(fs::metadata(&f).ctx(&f)?.len()).or_default().push(f);
@@ -325,7 +353,7 @@ impl Pipeline {
                         fs::remove_file(&f).ctx(&f)?;
                         self.md5_index = None; // the index can point at the removed file
                     }
-                    merged.push((f, keep.clone()));
+                    merged.push(Duplicate { removed: f, kept: keep.clone() });
                 }
             }
         }
@@ -341,14 +369,14 @@ impl Pipeline {
         let meta = fs::metadata(path).ctx(path)?;
         let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
         let name = file_name(path);
-        if let Some((size, time, digest)) = cache.get(&name)
-            && *size == meta.len()
-            && *time == mtime
+        if let Some(entry) = cache.get(&name)
+            && entry.size == meta.len()
+            && entry.mtime == mtime
         {
-            return Ok(digest.clone());
+            return Ok(entry.md5.clone());
         }
         let digest = md5sum(path)?;
-        cache.insert(name, (meta.len(), mtime, digest.clone()));
+        cache.insert(name, CachedMd5 { size: meta.len(), mtime, md5: digest.clone() });
         save_json(&self.md5_cache_file, cache)?;
         Ok(digest)
     }
@@ -408,7 +436,7 @@ impl Pipeline {
     pub fn fetch(&mut self, reference: &CollectionRef) -> Result<()> {
         let client = self.client()?;
         client.require_premium()?; // fail before downloading anything
-        let (url, revision, name) = client.collection_archive_url(reference)?;
+        let CollectionArchive { url, revision, collection_name: name } = client.collection_archive(reference)?;
         let suffix = split_ext(&filename_from_url(&url, "x.7z")).1.to_string();
         let archive = self.s.downloads_dir.join(format!("collection-{}-{revision}{suffix}", reference.slug));
         let previous = if archive.exists() { Some(md5sum(&archive)?) } else { None };
@@ -1705,7 +1733,7 @@ pub(crate) mod tests {
         touch(&d.join("5-50-Mod-1-0.7z"), b"same");
         touch(&d.join("other.7z"), b"different");
         let merged = crate::util::capture_logs(|| pipe.dedupe_downloads(None)).0.unwrap();
-        let names: Vec<(String, String)> = merged.iter().map(|(a, b)| (file_name(a), file_name(b))).collect();
+        let names: Vec<(String, String)> = merged.iter().map(|d| (file_name(&d.removed), file_name(&d.kept))).collect();
         assert_eq!(names, [("5-50-Mod-1-0.7z".to_string(), "Mod-1-0.7z".to_string())]);
         assert_eq!(crate::testutil::names_in(d), ["Mod-1-0.7z", "other.7z"]);
     }
@@ -1732,8 +1760,20 @@ pub(crate) mod tests {
         touch(&d.join("Mod-1.7z"), b"same");
         touch(&d.join("Mod-1-copy.7z"), b"same");
         let kept = crate::util::capture_logs(|| pipe.dedupe_downloads(Some(&d.join("Mod-1-copy.7z")))).0.unwrap();
-        assert_eq!(kept.iter().map(|(_, k)| file_name(k)).collect::<Vec<_>>(), ["Mod-1.7z"]);
+        assert_eq!(kept.iter().map(|d| file_name(&d.kept)).collect::<Vec<_>>(), ["Mod-1.7z"]);
         assert!(!d.join("Mod-1-copy.7z").exists());
+    }
+
+    #[test]
+    fn md5_cache_keeps_its_format() {
+        let dir = tmp();
+        let mut pipe = pipeline(dir.path(), Options::default());
+        let archive = touch(&pipe.s.downloads_dir.join("a.7z"), b"abc");
+        let md5 = pipe.md5(&archive).unwrap();
+        let cache: Value = serde_json::from_str(&fs::read_to_string(&pipe.md5_cache_file).unwrap()).unwrap();
+        let entry = cache["a.7z"].as_array().unwrap();
+        assert_eq!((entry.len(), &entry[0], &entry[2]), (3, &serde_json::json!(3), &serde_json::json!(md5)));
+        assert!(entry[1].is_f64());
     }
 
     #[test]

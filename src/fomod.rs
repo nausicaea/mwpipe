@@ -24,8 +24,21 @@ pub struct Install {
     pub is_folder: bool,
 }
 
-/// One group of the installer as the user saw it: (step, group, type, [(option, chosen)]).
-pub type ReportLine = (String, String, String, Vec<(String, bool)>);
+/// One group of the installer as the user saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportLine {
+    pub step: String,
+    pub group: String,
+    /// The group type, for example "SelectExactlyOne".
+    pub kind: String,
+    pub options: Vec<ReportOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportOption {
+    pub name: String,
+    pub chosen: bool,
+}
 
 pub fn find_module_config(root: &Path) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = crate::util::walk_files(root)
@@ -235,14 +248,14 @@ impl FomodInstaller {
                 let selected = self.select(step_name, group);
                 let options = find_all(group, &["plugins", "plugin"])
                     .into_iter()
-                    .map(|p| (attr(p, "name", "").to_string(), selected.contains(&p)))
+                    .map(|p| ReportOption { name: attr(p, "name", "").to_string(), chosen: selected.contains(&p) })
                     .collect();
-                self.report.push((
-                    step_name.to_string(),
-                    attr(group, "name", "").to_string(),
-                    attr(group, "type", "SelectAny").to_string(),
+                self.report.push(ReportLine {
+                    step: step_name.to_string(),
+                    group: attr(group, "name", "").to_string(),
+                    kind: attr(group, "type", "SelectAny").to_string(),
                     options,
-                ));
+                });
                 for plugin in selected {
                     self.queue_files(child(plugin, "files"));
                     for flag in find_all(plugin, &["conditionFlags", "flag"]) {

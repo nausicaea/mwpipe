@@ -123,9 +123,10 @@ fn fomod_hints(module: &Mod, archive_name: &str, installer: &FomodInstaller) -> 
         module.name,
         module.list_url()
     )];
-    for (step, group, kind, options) in &installer.report {
-        for (name, chosen) in options {
-            lines.push(format!("  [{}] {step} > {group} > {name}   ({kind})", if *chosen { 'x' } else { ' ' }));
+    for line in &installer.report {
+        for option in &line.options {
+            let mark = if option.chosen { 'x' } else { ' ' };
+            lines.push(format!("  [{mark}] {} > {} > {}   ({})", line.step, line.group, option.name, line.kind));
         }
     }
     lines

@@ -27,7 +27,7 @@ use crate::collection::{
     Choice, ChoiceGroup, ChoiceStep, Choices, LoadOrderEntry, ModOverrides, Overrides, SourceKind,
 };
 use crate::json::Id;
-use crate::modlist::{ModEntry, Pick, parse_mod_list};
+use crate::modlist::{FomodOption, ModEntry, Pick, PickTarget, parse_mod_list};
 use crate::nexus::{CollectionData, ModFile, Nexus, filename_from_url, parse_collection_ref};
 use crate::pipeline::{BASE_MASTERS, Current, Options, Pipeline, SortMode, Step, collection_dir_name, plugins_by_name};
 use crate::settings::Settings;
@@ -55,8 +55,8 @@ pub struct ListedMod {
     pub size: Option<u64>,
     pub archive: Option<PathBuf>,
     pub md5: Option<String>,
-    pub data: Vec<String>,                    // archive folders picked by "+ url | folder" lines
-    pub fomod: Vec<(String, String, String)>, // (step, group, option) from "+ url | a > b > c"
+    pub data: Vec<String>,       // archive folders picked by "+ url | folder" lines
+    pub fomod: Vec<FomodOption>, // from "+ url | a > b > c"
 }
 
 impl ListedMod {
@@ -79,9 +79,9 @@ impl ListedMod {
     /// The picks in the Vortex collection.json format (names only; the code does not know the Vortex option index).
     pub fn choices(&self) -> Option<Choices> {
         let mut steps: IndexMap<&str, IndexMap<&str, Vec<Choice>>> = IndexMap::new();
-        for (step, group, option) in &self.fomod {
-            let choice = Choice { name: Some(option.clone()), idx: None };
-            steps.entry(step).or_default().entry(group).or_default().push(choice);
+        for pick in &self.fomod {
+            let choice = Choice { name: Some(pick.option.clone()), idx: None };
+            steps.entry(&pick.step).or_default().entry(&pick.group).or_default().push(choice);
         }
         if steps.is_empty() {
             return None;
@@ -332,7 +332,7 @@ pub fn fetch_archives(
                 let _ = &name;
                 // same bytes under another name: keep one copy
                 match pipe.dedupe_downloads(Some(&dest))?.into_iter().next() {
-                    Some((_, kept)) => kept,
+                    Some(duplicate) => duplicate.kept,
                     None => dest,
                 }
             }
@@ -374,10 +374,9 @@ pub fn apply_picks(picks: &[Pick], mods: &mut [ListedMod]) -> Result<()> {
             }
             continue;
         };
-        match (&pick.folder, &pick.option) {
-            (Some(folder), _) => found.data.push(folder.clone()),
-            (None, Some(option)) => found.fomod.push(option.clone()),
-            (None, None) => {}
+        match &pick.target {
+            PickTarget::Folder(folder) => found.data.push(folder.clone()),
+            PickTarget::Fomod(option) => found.fomod.push(option.clone()),
         }
     }
     if !problems.is_empty() {

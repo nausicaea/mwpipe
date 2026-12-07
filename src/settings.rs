@@ -47,22 +47,34 @@ pub fn env_path(name: &str) -> Option<PathBuf> {
     }
 }
 
-/// The (cache, state, config) directories: XDG on Linux, ~/Library on macOS.
-pub fn default_dirs() -> (PathBuf, PathBuf, PathBuf) {
+/// The default directories of mwpipe outside Docker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDirs {
+    pub cache: PathBuf,
+    pub state: PathBuf,
+    pub config: PathBuf,
+}
+
+/// The default directories: XDG on Linux, ~/Library on macOS.
+pub fn default_dirs() -> UserDirs {
     default_dirs_for(cfg!(target_os = "macos"), &home(), &env)
 }
 
-fn default_dirs_for(macos: bool, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> (PathBuf, PathBuf, PathBuf) {
+fn default_dirs_for(macos: bool, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> UserDirs {
     if macos {
         let support = home.join("Library/Application Support").join(APP);
-        return (home.join("Library/Caches").join(APP), support.clone(), support);
+        return UserDirs { cache: home.join("Library/Caches").join(APP), state: support.clone(), config: support };
     }
     let xdg = |var: &str, fallback: &str| {
         let value = env(var).unwrap_or_default();
         let base = if Path::new(&value).is_absolute() { PathBuf::from(value) } else { home.join(fallback) }; // XDG: must be absolute
         base.join(APP)
     };
-    (xdg("XDG_CACHE_HOME", ".cache"), xdg("XDG_STATE_HOME", ".local/state"), xdg("XDG_CONFIG_HOME", ".config"))
+    UserDirs {
+        cache: xdg("XDG_CACHE_HOME", ".cache"),
+        state: xdg("XDG_STATE_HOME", ".local/state"),
+        config: xdg("XDG_CONFIG_HOME", ".config"),
+    }
 }
 
 /// The path options of the command line. Each one is None if the flag is not given.
@@ -115,16 +127,16 @@ impl Settings {
             flag.clone().or_else(|| env_path(var)).unwrap_or(default)
         };
         let morrowind_data = pick(&args.morrowind_data, "MORROWIND_DATA_FILES", data_dir.join("Morrowind/Data Files"));
-        let (cache, state, config) = default_dirs();
-        let cache_dir = pick(&args.cache_dir, "MWPIPE_CACHE_DIR", cache);
-        let config_dir = pick(&args.config_dir, "MWPIPE_CONFIG_DIR", config);
+        let defaults = default_dirs();
+        let cache_dir = pick(&args.cache_dir, "MWPIPE_CACHE_DIR", defaults.cache);
+        let config_dir = pick(&args.config_dir, "MWPIPE_CONFIG_DIR", defaults.config);
         let ini_default = morrowind_data.parent().unwrap_or(Path::new("/")).join("Morrowind.ini");
         Ok(Settings {
             openmw_cfg: cfg,
             morrowind_ini: env_path("MORROWIND_INI").unwrap_or(ini_default),
             mods_dir: pick(&args.mods_dir, "MODS_DIR", data_dir.join("ModData")),
             generated_dir: pick(&args.generated_dir, "GENERATED_DIR", data_dir.join("Generated")),
-            state_dir: pick(&args.state_dir, "MWPIPE_STATE_DIR", state),
+            state_dir: pick(&args.state_dir, "MWPIPE_STATE_DIR", defaults.state),
             downloads_dir: pick(&args.downloads_dir, "DOWNLOADS_DIR", cache_dir.join("downloads")),
             overrides_file: env_path("MWPIPE_OVERRIDES").unwrap_or_else(|| config_dir.join("overrides.json")),
             morrowind_data,
@@ -232,20 +244,20 @@ mod tests {
         let env = |name: &str| vars.get(name).map(|v| v.to_string());
         assert_eq!(
             default_dirs_for(false, Path::new("/home/u"), &env),
-            (
-                PathBuf::from("/xdg/cache/mwpipe"),
-                PathBuf::from("/home/u/.local/state/mwpipe"),
-                PathBuf::from("/home/u/.config/mwpipe")
-            )
+            UserDirs {
+                cache: PathBuf::from("/xdg/cache/mwpipe"),
+                state: PathBuf::from("/home/u/.local/state/mwpipe"),
+                config: PathBuf::from("/home/u/.config/mwpipe"),
+            }
         );
     }
 
     #[test]
     fn macos_defaults() {
-        let (cache, state, config) = default_dirs_for(true, Path::new("/Users/u"), &|_| None);
-        assert_eq!(cache, PathBuf::from("/Users/u/Library/Caches/mwpipe"));
-        assert_eq!(state, config);
-        assert_eq!(state, PathBuf::from("/Users/u/Library/Application Support/mwpipe"));
+        let dirs = default_dirs_for(true, Path::new("/Users/u"), &|_| None);
+        assert_eq!(dirs.cache, PathBuf::from("/Users/u/Library/Caches/mwpipe"));
+        assert_eq!(dirs.state, dirs.config);
+        assert_eq!(dirs.state, PathBuf::from("/Users/u/Library/Application Support/mwpipe"));
     }
 
     #[test]
