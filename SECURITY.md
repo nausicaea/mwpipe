@@ -23,6 +23,9 @@ controls (the details are in [README.md](README.md), "Input and secrets"):
 - Archives, `collection.json` and FOMOD files are not trusted. mwpipe removes symlinks. The install stops if
   an archive entry, a FOMOD path, a replicate-mode path, a bundled file name or a data folder of a mod tries
   to leave its folder.
+- `import-momw` does not trust the JSON of Modding-OpenMW.com, GitLab and the Nexus content previews. It
+  sends no API key to these servers, refuses paths with `..`, and refuses texts that change the meaning of a
+  mod list line.
 - The extracted size of one archive has a limit (10 GiB by default, `--extract-limit`). The same limit
   applies to the size of one download. A download stops when it gets no data for 120 seconds.
 - Error messages do not show the query of a URL (it can contain a token).

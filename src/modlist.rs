@@ -9,6 +9,7 @@
 //! + <mod url> | Step > Group > Option                                  select this option in the FOMOD installer of that mod
 //! - k_weather (louder sounds).esp                                    remove this plugin from the load order
 //! ! Distant_Seafloor_2.00.esm < Bloodmoon.esm                        load the first plugin before the second plugin (plox rule)
+//! = Morrowind.esm                                                    the load order: one line for each plugin, in order
 //! ```
 //!
 //! A plain mod URL uses the primary file of the mod. If a mod has more than one file (for example, separate textures
@@ -20,6 +21,9 @@
 //! If a mod has alternative data folders ("00 Core", "02 Vanilla style", ...), mwpipe installs all of them.
 //! Add one `+ url | folder` line for each folder that you want to keep (a path relative to the archive).
 //! A `+` line gives the mod by URL (the file ID is optional). You can put these lines anywhere in the list.
+//!
+//! The `=` lines give the complete load order. Then build-collection does not run plox, and it enables only the
+//! plugins of the `=` lines (and the `.omwscripts` and `.omwaddon` files that are not in the load order).
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
@@ -107,9 +111,10 @@ impl Pick {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModList {
     pub entries: Vec<ModEntry>,
-    pub disabled: Vec<String>, // plugin file names from "- name" lines
-    pub rules: Vec<String>,    // mlox rule blocks from "! a < b" lines
-    pub picks: Vec<Pick>,      // "+ url | ..." lines; a mod is matched once file ids are known
+    pub disabled: Vec<String>,   // plugin file names from "- name" lines
+    pub rules: Vec<String>,      // mlox rule blocks from "! a < b" lines
+    pub load_order: Vec<String>, // plugin file names from "= name" lines, in order
+    pub picks: Vec<Pick>,        // "+ url | ..." lines; a mod is matched once file ids are known
 }
 
 /// Parse one URL line of a mod list. Return an error if the URL is not supported.
@@ -153,6 +158,7 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
     let mut entries: Vec<ModEntry> = Vec::new();
     let mut disabled = Vec::new();
     let mut rules = Vec::new();
+    let mut load_order: Vec<String> = Vec::new();
     let mut picks: Vec<(usize, ModEntry, String)> = Vec::new(); // "+" lines, resolved once every mod line is known
     let mut errors = Vec::new();
     let mut seen = HashSet::new();
@@ -181,6 +187,19 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
                 _ => errors.push(format!(
                     "line {number}: '+' needs 'mod url | archive folder' or 'mod url | step > group > option'"
                 )),
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('=') {
+            match rest.trim() {
+                "" => errors.push(format!("line {number}: '=' needs a plugin file name")),
+                name if name.contains(['/', '\\']) => {
+                    errors.push(format!("line {number}: '=' needs a file name, not a path: {name}"))
+                }
+                name if load_order.iter().any(|n| n.eq_ignore_ascii_case(name)) => {
+                    log::warn!("line {number}: duplicate, ignored: {line}")
+                }
+                name => load_order.push(name.to_string()),
             }
             continue;
         }
@@ -247,7 +266,7 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
             games.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
-    Ok(ModList { entries, disabled, rules, picks: parsed_picks })
+    Ok(ModList { entries, disabled, rules, load_order, picks: parsed_picks })
 }
 
 #[cfg(test)]
@@ -295,6 +314,22 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
         let parsed = parse_mod_list(&format!("{MOD1}! Distant_Seafloor_2.00.esm < Bloodmoon.esm\n")).unwrap();
         assert_eq!(parsed.rules, ["[Order]\nDistant_Seafloor_2.00.esm\nBloodmoon.esm"]);
         assert!(parse_mod_list(&format!("{MOD1}! only-one.esp\n")).is_err());
+    }
+
+    #[test]
+    fn load_order_lines() {
+        let text = format!("= Morrowind.esm\n{MOD1}= A.esp  # note\n= a.ESP\n");
+        let (parsed, logs) = crate::util::capture_logs(|| parse_mod_list(&text).unwrap());
+        assert_eq!(parsed.load_order, ["Morrowind.esm", "A.esp"]);
+        assert!(logs.iter().any(|(_, l)| l.contains("line 4: duplicate")), "{logs:?}");
+    }
+
+    #[rstest]
+    #[case::empty("=\n")]
+    #[case::path("= Data Files/A.esp\n")]
+    #[case::windows_path("= sub\\A.esp\n")]
+    fn bad_load_order_lines(#[case] bad: &str) {
+        assert!(parse_mod_list(&format!("{MOD1}{bad}")).is_err());
     }
 
     #[test]

@@ -88,8 +88,9 @@ The `build-collection` command changes a list of mod URLs into a draft collectio
 | `+ <mod url> \| Step > Group > Option` | Select an option of the FOMOD installer of the mod. The names must be the same as in `fomod/ModuleConfig.xml`. mwpipe stores the option as the `choices` of the mod. |
 | `- plugin.esp` | Remove the plugin from the load order. Use this for either/or plugins. plox reports these plugins as `[CONFLICT]`. |
 | `! first.esm < second.esm` | plox order rule: first.esm loads before second.esm. |
+| `= plugin.esp` | The load order. Add one line for each plugin, in load order. If the list has `=` lines, plox does not run, the `!` lines are ignored, and only the `=` plugins are enabled (and the `.omwscripts` and `.omwaddon` files that are not in the load order). |
 
-You can put `+` and `-` lines anywhere in the list.
+You can put `+`, `-` and `=` lines anywhere in the list.
 
 `build-collection` writes to the log what each FOMOD and each multi-folder archive offers.
 It also writes the `+` line that you can use. A FOMOD step can be hidden by an earlier choice.
@@ -99,11 +100,53 @@ The command does these steps:
 
 1. It downloads every archive.
 2. It installs the archives into a scratch setup. It does not change your `openmw.cfg`.
-3. It sorts the plugins with plox.
+3. It sorts the plugins with plox. If the list has `=` lines, it uses them and does not run plox.
 
 The collection keeps the order of your list for the data directories. The load order of the
-collection is the plox result. mwpipe uploads the bundle as a **draft** revision. The bundle is
+collection is the plox result (or the `=` lines). mwpipe uploads the bundle as a **draft** revision. The bundle is
 `collection.json` and `loadOrder` in a `.7z` file. Publish the draft revision on the website.
+
+#### Import a mod list of Modding-OpenMW.com
+
+`import-momw` changes a [Modding-OpenMW.com](https://modding-openmw.com/lists/) mod list into a mod
+list for `build-collection`. The community of Modding-OpenMW.com maintains these lists.
+
+```sh
+./mwpipe.sh import-momw i-heart-vanilla -o "$OPENMW_DATA_DIR/i-heart-vanilla.txt"
+./mwpipe.sh import-momw https://modding-openmw.com/lists/total-overhaul/ -o "$OPENMW_DATA_DIR/total-overhaul.txt"
+./mwpipe.sh build-collection "$OPENMW_DATA_DIR/i-heart-vanilla.txt" --name "I Heart Vanilla" --install
+```
+
+Use `-o` with a path below `$OPENMW_DATA_DIR`. Without `-o`, the command writes the mod list to stdout. In a
+terminal, Docker then mixes it with the log.
+
+The list name is the last part of the list URL: `https://modding-openmw.com/lists/i-heart-vanilla/`
+is the list `i-heart-vanilla`. The command does these steps:
+
+1. It gets the list and its `openmw.cfg` from Modding-OpenMW.com.
+2. It pins each Nexus file. Modding-OpenMW.com gives most files by name, not by file ID. mwpipe takes the
+   newest current Nexus file with that name and writes its `?file_id=`.
+3. It changes each data path of the list into a `+ url | folder` line. If two archives of a mod
+   share a folder, the content preview of each Nexus file shows which archive has which data path.
+4. It finds the newest package of the mods on `modding-openmw.gitlab.io`, and the archives that
+   Modding-OpenMW.com keeps itself.
+5. It writes the load order of the list as `=` lines.
+
+The command needs the API key, but not Premium. It downloads no archives.
+
+Examine the result before you use it. Each line that starts with `# !` is a problem that you must
+correct manually:
+
+- a mod that you must download manually (for example, from mega.nz or from a web page);
+- an action of Modding-OpenMW.com that mwpipe does not do (remove or rename a file, `tes3cmd clean` of
+  one plugin). To clean the plugins, use `run --clean`;
+- a data path that mwpipe cannot give to an archive.
+
+mwpipe does not import the `fallback=` values and the groundcover plugins of the list. mwpipe finds the
+groundcover plugins itself. Put the `fallback=` values that you need in `config/overrides.json`.
+
+The versions stay pinned until you import the list again. To see what the community changed, import
+the list again and compare the two files with `git diff`.
 
 #### Test a mod list without Nexus Collections
 
@@ -210,6 +253,10 @@ if one of these paths tries to leave its folder:
 - a replicate-mode path
 - a bundled file name
 - a data folder of a mod (`+` lines and the `mwpipe` key of `collection.json`)
+
+`import-momw` does not trust the JSON of Modding-OpenMW.com, GitLab and the Nexus content previews. It
+refuses a path with `..` and a text that changes the meaning of a mod list line. It sends no API key
+to these servers.
 
 The extracted size of one archive has a limit of 10 GiB. A FOMOD install has the same limit. To
 change the limit, use `--extract-limit GIB` or set `MWPIPE_EXTRACT_LIMIT` in `.env`. For a moment,
@@ -370,6 +417,7 @@ Code map (`src/`):
 | `settings.rs` | paths and secrets |
 | `nexus/` | Nexus API (`http.rs`: requests, redirects, downloads) |
 | `modlist.rs`, `publish/` | change a mod list to a collection (`resolve.rs`, `manifest.rs`) |
+| `momw/` | import a mod list of Modding-OpenMW.com (`import-momw`) |
 | `archives.rs` | extraction |
 | `install.rs` | detection of data folders |
 | `fomod.rs` | FOMOD |

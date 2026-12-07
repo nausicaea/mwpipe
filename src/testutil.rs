@@ -107,6 +107,8 @@ pub struct FakeClient {
     /// Writes the archive. Without it, each archive is a zip with one plugin named after the URL.
     pub download_fn: RefCell<Option<DownloadFn>>,
     pub files: RefCell<Vec<ModFile>>,
+    /// The files of one mod (by mod ID). A mod that is not here has `files`.
+    pub files_by_mod: RefCell<std::collections::HashMap<ModId, Vec<ModFile>>>,
 }
 
 /// The default archive of a download: one plugin.
@@ -164,7 +166,10 @@ impl Nexus for FakeClient {
         Ok(FileVersion { version: Some(format!("v{file_id}")), size_in_bytes: Some(size as u64) })
     }
 
-    fn mod_files(&self, _game: &str, _mod_id: ModId) -> Vec<ModFile> {
+    fn mod_files(&self, _game: &str, mod_id: ModId) -> Vec<ModFile> {
+        if let Some(files) = self.files_by_mod.borrow().get(&mod_id) {
+            return files.clone();
+        }
         self.files.borrow().clone()
     }
 

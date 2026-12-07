@@ -501,3 +501,22 @@ fn seven_zip_command(dir: TempDir) {
         format!("{} a -t7z -bso0 -bsp0 collection.7z collection.json", out.canonicalize().unwrap().display())
     );
 }
+
+/// A runner that fails the test: the build must not start a tool.
+fn no_tools() -> Rc<dyn Runner> {
+    Rc::new(FnRunner::new(|cmd: &[String], _: &Path, _: &Path| panic!("unexpected tool: {cmd:?}")))
+}
+
+#[rstest]
+#[case::list_order("= Morrowind.esm\n= 1-10.esp\n= 2-20.esp\n", &["Morrowind.esm", "1-10.esp", "2-20.esp"])]
+#[case::other_order("= 2-20.esp\n= 1-10.esp\n", &["Morrowind.esm", "2-20.esp", "1-10.esp"])]
+#[case::plugin_not_listed("= 2-20.esp\n", &["Morrowind.esm", "2-20.esp"])]
+fn load_order_lines_replace_plox(#[from(env)] e: Env, #[case] order: &str, #[case] expected: &[&str]) {
+    let client = Rc::new(FakeClient::default());
+    let text = format!("{MOD12}! 1-10.esp < 2-20.esp\n{order}");
+    let result = build_with(&e, &client, no_tools(), &text, &no_upload("Ordered List")).unwrap();
+    let out = out(&result);
+    assert_eq!(read_words(&out.join("load-order.txt")), expected);
+    let coll = Collection::load(&out.join("collection.json"), &Overrides::default(), false).unwrap();
+    assert_eq!(coll.plugin_order().unwrap(), expected);
+}

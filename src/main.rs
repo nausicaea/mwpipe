@@ -13,6 +13,7 @@ mod install;
 mod json;
 mod mlox;
 mod modlist;
+mod momw;
 mod nexus;
 mod openmw_cfg;
 mod pipeline;
@@ -32,7 +33,8 @@ use std::rc::Rc;
 use clap::{Args, Parser, Subcommand};
 
 use crate::downloads::DownloadCache;
-use crate::nexus::{Nexus, NexusClient, parse_collection_ref};
+use crate::momw::import_list;
+use crate::nexus::{Nexus, NexusClient, UreqHttp, parse_collection_ref};
 use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, default_steps};
 use crate::publish::{BuildOptions, build_collection};
 use crate::settings::{PathOptions, Settings, read_api_key};
@@ -198,6 +200,20 @@ enum Command {
                       on the account of the API key."
     )]
     BuildCollection(BuildArgs),
+    /// change a mod list of Modding-OpenMW.com into an mwpipe mod list (for build-collection)
+    #[command(
+        long_about = "Get a mod list of Modding-OpenMW.com and write it as an mwpipe mod list. The command pins each \
+                      Nexus file to the newest file with the name that the list gives. It writes the load order of \
+                      the list as '=' lines. Lines that start with '# !' show the problems that you must correct \
+                      manually. The command needs the API key, but not Nexus Premium. It downloads no archives."
+    )]
+    ImportMomw {
+        /// list name (for example: i-heart-vanilla) or list URL (https://modding-openmw.com/lists/<name>/)
+        list: String,
+        /// write the mod list to this file (default: stdout)
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -341,6 +357,17 @@ fn run(cli: Cli) -> Result<()> {
             log::info!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
             Ok(())
         }
+        Command::ImportMomw { list, output } => {
+            let text = import_list(&UreqHttp::new(), client()?.as_ref(), &list)?;
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, text).ctx(&path)?;
+                    log::info!("wrote {}", path.display());
+                }
+                None => print!("{text}"),
+            }
+            Ok(())
+        }
         Command::Run { collection, steps, skip, include_optional, allow_missing, install } => {
             let skip = skip.map(|s| s.0).unwrap_or_default();
             let mut steps: Vec<Step> = steps.map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or_else(|| install.steps());
@@ -409,6 +436,17 @@ mod tests {
         let second = build(&["build-collection", "list.txt", "--collection-id", "42"]);
         assert_eq!((second.install_steps, second.name, second.collection_id.as_deref()), (None, None, Some("42")));
         assert_eq!(build(&["build-collection", "-"]).name.as_deref(), Some("collection"));
+    }
+
+    #[test]
+    fn import_momw_arguments() {
+        let Command::ImportMomw { list, output } =
+            parse(&["import-momw", "i-heart-vanilla", "-o", "x.txt"]).unwrap().command
+        else {
+            panic!("not import-momw")
+        };
+        assert_eq!((list.as_str(), output), ("i-heart-vanilla", Some(PathBuf::from("x.txt"))));
+        assert!(parse(&["import-momw"]).is_err());
     }
 
     #[test]

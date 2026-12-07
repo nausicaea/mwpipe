@@ -32,8 +32,10 @@ use crate::bail;
 use crate::json::{Id, items, lenient, number, text, truthy};
 use crate::util::{Context, Error, Result, UrlParts, file_name, md5sum, redact};
 
-pub use http::filename_from_url;
-use http::{Body, Http, Request, UreqHttp, download, put_presigned};
+#[cfg(test)]
+pub use http::Response;
+use http::{Body, download, put_presigned};
+pub use http::{Http, Request, UreqHttp, filename_from_url, get_json};
 pub use ids::{FileId, ModId};
 pub use manifest::{V3Location, V3Manifest, V3Mod, V3Source};
 
@@ -174,6 +176,11 @@ pub struct ModFile {
     pub version: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub category_name: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    pub uploaded_timestamp: Option<u64>,
+    /// A JSON list of the files in the archive, on file-metadata.nexusmods.com (no key needed).
+    #[serde(default, deserialize_with = "text")]
+    pub content_preview_link: Option<String>,
 }
 
 /// The collection or revision that the v3 API created.

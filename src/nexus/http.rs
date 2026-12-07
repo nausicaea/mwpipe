@@ -305,6 +305,33 @@ fn chunks(
     })
 }
 
+/// GET a JSON document from a server that is not the Nexus API. The code does not send the API key.
+/// Only HTTPS is accepted. An answer larger than `limit` bytes is an error.
+pub fn get_json<T: serde::de::DeserializeOwned>(http: &dyn Http, url: &str, limit: u64) -> Result<T> {
+    if UrlParts::split(url).scheme != "https" {
+        bail!("Only HTTPS is accepted: {}", redact(url));
+    }
+    let headers =
+        vec![("accept".to_string(), "application/json".to_string()), ("user-agent".to_string(), user_agent())];
+    let request = Request {
+        method: "GET".into(),
+        url: url.to_string(),
+        headers,
+        body: Body::Empty,
+        timeout: Duration::from_secs(60),
+    };
+    let response = http.send(request)?;
+    if response.status >= 300 {
+        bail!("HTTP {} for {}", response.status, redact(url));
+    }
+    let mut raw = Vec::new();
+    response.body.take(limit + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > limit {
+        bail!("The answer of {} is larger than {limit} bytes.", redact(url));
+    }
+    serde_json::from_slice(&raw).map_err(|err| Error::new(format!("{}: unexpected answer: {err}", redact(url))))
+}
+
 pub fn filename_from_url(url: &str, fallback: &str) -> String {
     let name = file_name(Path::new(&unquote(&UrlParts::split(url).path)));
     if name.is_empty() { fallback.to_string() } else { name }

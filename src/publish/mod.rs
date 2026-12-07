@@ -3,7 +3,8 @@
 //!   resolve   change each Nexus URL to a mod name, version and file ID (v3 API); other HTTPS URLs stay "direct"
 //!   download  every archive into the downloads cache (the cache uses the MD5, so a new run is fast)
 //!   install   into a scratch openmw.cfg in the build directory (not into your real openmw.cfg)
-//!   sort      plox sorts the plugins. The result is the load order of the collection
+//!   sort      plox sorts the plugins. The result is the load order of the collection. If the list has "=" lines,
+//!             they are the load order, and plox does not run
 //!   bundle    collection.json (with the load order) in an archive
 //!   upload    upload session, finalise, then create the collection (or a new revision of a collection)
 //!   install   (--install, in place of upload) the steps of `mwpipe run` on collection.json, into the real setup
@@ -319,8 +320,12 @@ pub fn build_collection(
         dry_run: false,
         ..settings.clone()
     };
-    let scratch_options =
-        Options { sort_mode: SortMode::Plox, plugins_only: true, show_options: true, ..Options::default() };
+    let explicit_order = !parsed.load_order.is_empty();
+    if explicit_order && !parsed.rules.is_empty() {
+        log::warn!("the '!' lines are ignored: the '=' lines give the load order");
+    }
+    let sort_mode = if explicit_order { SortMode::Collection } else { SortMode::Plox };
+    let scratch_options = Options { sort_mode, plugins_only: true, show_options: true, ..Options::default() };
     scratch.ensure_dirs()?;
     Workspace::new(scratch.clone(), scratch_options.clone())?.check_morrowind_data()?; // before the downloads: the load order needs Morrowind.esm
     fs::create_dir_all(&out_dir).ctx(&out_dir)?;
@@ -336,10 +341,11 @@ pub fn build_collection(
 
     let draft_dir = build_dir.join("draft");
     fs::create_dir_all(&draft_dir).ctx(&draft_dir)?;
-    let draft = vortex_manifest(&vec![("name", name.clone())], &mods, &game, &[], &[]); // has the '+' picks that the install reads
+    // has the '+' picks and the '=' load order that the install reads
+    let draft = vortex_manifest(&vec![("name", name.clone())], &mods, &game, &parsed.load_order, &[]);
     save_json(&draft_dir.join("collection.json"), &draft)?;
     let current = Current { slug: slug.clone(), game: game.clone(), name: name.clone(), ..Current::default() };
-    log::info!("== install, configure, sort (plox) ==");
+    log::info!("== install, configure, sort ({}) ==", if explicit_order { "the '=' lines" } else { "plox" });
     let ws = run_collection(
         scratch,
         scratch_options,
@@ -359,7 +365,7 @@ pub fn build_collection(
     let load_order = cfg.content;
     let base: HashSet<String> = BASE_MASTERS.iter().map(|m| m.to_lowercase()).collect();
     let plugin_count = load_order.iter().filter(|c| !base.contains(&c.to_lowercase())).count();
-    log::info!("plox load order: {plugin_count} plugins");
+    log::info!("load order: {plugin_count} plugins");
 
     let user = client.user()?;
     let author_url = match user.user_id.filter(Id::is_set) {
@@ -367,7 +373,9 @@ pub fn build_collection(
         None => String::new(),
     };
     let description = if opts.description.is_empty() {
-        format!("{} mods for OpenMW, assembled with mwpipe. Plugins are sorted with plox.", mods.len())
+        let sorted =
+            if explicit_order { "The mod list gives the load order." } else { "Plugins are sorted with plox." };
+        format!("{} mods for OpenMW, assembled with mwpipe. {sorted}", mods.len())
     } else {
         opts.description.clone()
     };
