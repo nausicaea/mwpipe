@@ -11,11 +11,9 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use crate::archives::extract;
 use crate::bail;
-use crate::collection::Mod;
+use crate::collection::{HashEntry, Mod};
 use crate::fomod::{FomodInstaller, find_module_config};
 use crate::util::{
     Context, Error, Result, ext_lower, file_name, move_path, norm_rel, path_str, remove_tree, resolve, resolve_ci,
@@ -84,14 +82,14 @@ pub fn find_data_roots(tree: &Path) -> Vec<PathBuf> {
 }
 
 /// Replicate mode: find each listed file in the archive (by path suffix) and copy it.
-pub fn install_from_hashes(tree: &Path, hashes: &[Value], dest: &Path) -> Result<usize> {
+pub fn install_from_hashes(tree: &Path, hashes: &[HashEntry], dest: &Path) -> Result<usize> {
     let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for path in walk_files(tree).into_iter().filter(|p| p.is_file()) {
         index.entry(file_name(&path).to_lowercase()).or_default().push(path);
     }
     let mut copied = 0;
     for entry in hashes {
-        let Some(raw) = entry.get("path").and_then(Value::as_str) else { continue };
+        let Some(raw) = entry.path.as_deref() else { continue };
         let want = norm_rel(raw);
         let target = safe_join(dest, &want)
             .map_err(|_| Error::new(format!("replicate: the path {raw:?} is outside the mod folder")))?;
@@ -182,7 +180,7 @@ fn install_tree(
     let explicit = module.data_override();
     if !explicit.is_empty() {
         let mut roots = Vec::new();
-        for rel in &explicit {
+        for rel in explicit {
             match resolve_ci(tree, rel) {
                 Some(found) if found.is_dir() => roots.push(found),
                 _ => bail!("{}: override data folder {rel:?} is not in the archive", module.name),
@@ -197,10 +195,10 @@ fn install_tree(
         return move_roots(&roots, mod_dir);
     }
 
-    let fomod_type = module.choices.as_ref().and_then(|c| c.get("type")).and_then(Value::as_str).unwrap_or("fomod");
+    let fomod_type = module.choices.as_ref().and_then(|c| c.kind.as_deref()).unwrap_or("fomod");
     if let Some(config) = find_module_config(tree).filter(|_| fomod_type == "fomod") {
         log::info!("{}: running FOMOD installer", module.name);
-        let options = module.choices.as_ref().and_then(|c| c.get("options"));
+        let options = module.choices.as_ref().map_or(&[][..], |c| &c.options);
         let mut installer = FomodInstaller::new(&config, options, limit)?;
         installer.install(mod_dir)?;
         if let Some(hints) = hints {
@@ -209,11 +207,9 @@ fn install_tree(
         return Ok(vec![mod_dir.to_path_buf()]);
     }
 
-    if let Some(Value::Array(hashes)) = &module.hashes
-        && !hashes.is_empty()
-    {
-        let count = install_from_hashes(tree, hashes, mod_dir)?;
-        log::info!("{}: replicated {count}/{} files", module.name, hashes.len());
+    if !module.hashes.is_empty() {
+        let count = install_from_hashes(tree, &module.hashes, mod_dir)?;
+        log::info!("{}: replicated {count}/{} files", module.name, module.hashes.len());
         return Ok(vec![mod_dir.to_path_buf()]);
     }
 
@@ -300,7 +296,6 @@ pub fn lowercase_textures(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::testutil::{make_zip, names_in, tmp, touch};
-    use serde_json::json;
 
     #[test]
     fn looks_like_data_root_cases() {
@@ -396,9 +391,13 @@ mod tests {
         assert!(logs.iter().any(|(_, l)| l.contains("no Data Files layout")));
     }
 
+    fn path(p: &str) -> HashEntry {
+        HashEntry { path: Some(p.to_string()) }
+    }
+
     fn with_data(folders: &[&str]) -> Mod {
         let mut module = Mod::new(0, "Mod");
-        module.overrides.insert("data".into(), json!(folders));
+        module.overrides.data = Some(folders.iter().map(|f| f.to_string()).collect());
         module
     }
 
@@ -429,7 +428,7 @@ mod tests {
     fn replicate_mode_copies_only_listed_files() {
         let dir = tmp();
         let mut module = Mod::new(0, "Mod");
-        module.hashes = Some(json!([{"path": "Data Files\\A.esp"}]));
+        module.hashes = vec![path("Data Files\\A.esp")];
         install(dir.path(), &[("x/Data Files/A.esp", "a"), ("x/Data Files/B.esp", "b")], Some(module), None).unwrap();
         assert!(dir.path().join("mods/m/Data Files/A.esp").exists());
         assert!(!dir.path().join("mods/m/Data Files/B.esp").exists());
@@ -441,10 +440,7 @@ mod tests {
         let t = dir.path();
         touch(&t.join("arc/Mod/Data Files/Meshes/A.nif"), b"x");
         touch(&t.join("arc/Mod/Data Files/Extra.esp"), b"x");
-        assert_eq!(
-            install_from_hashes(&t.join("arc"), &[json!({"path": "meshes\\a.nif"})], &t.join("out")).unwrap(),
-            1
-        );
+        assert_eq!(install_from_hashes(&t.join("arc"), &[path("meshes\\a.nif")], &t.join("out")).unwrap(), 1);
         assert!(t.join("out/meshes/a.nif").exists());
         assert!(!t.join("out/Extra.esp").exists());
     }
@@ -455,7 +451,7 @@ mod tests {
         let tree = dir.path().join("tree");
         touch(&tree.join("x../evil.esp"), b"e");
         let dest = dir.path().join("mods/mod");
-        assert!(install_from_hashes(&tree, &[json!({"path": "../evil.esp"})], &dest).is_err());
+        assert!(install_from_hashes(&tree, &[path("../evil.esp")], &dest).is_err());
         assert!(!dir.path().join("mods/evil.esp").exists());
     }
 

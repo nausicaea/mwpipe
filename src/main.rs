@@ -5,6 +5,7 @@ mod cli;
 mod collection;
 mod fomod;
 mod install;
+mod json;
 mod modlist;
 mod nexus;
 mod openmw_cfg;

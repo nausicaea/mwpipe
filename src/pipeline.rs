@@ -20,13 +20,15 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use clap::ValueEnum;
 use indexmap::IndexMap;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::archives::extract;
 use crate::bail;
-use crate::collection::{Collection, Mod};
+use crate::collection::{Collection, Mod, Overrides, mod_count};
 use crate::install::{install_mod, is_plugin, lowercase_textures, prune_to_plugins};
 use crate::nexus::{CollectionRef, Nexus, filename_from_url};
 use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
@@ -34,21 +36,131 @@ use crate::settings::Settings;
 use crate::textures::{report as report_textures, scan_missing_textures};
 use crate::tools::{self, Runner, SystemRunner};
 use crate::util::{
-    Context, Error, Result, as_u64, decode_cp1252, ext_lower, file_name, get_str, hex, is_inside, load_json, md5sum,
-    path_str, py_json, py_str, save_json, sorted_dir, split_ext, walk_files,
+    Context, Error, Result, decode_cp1252, ext_lower, file_name, hex, is_inside, load_json, load_json_or_default,
+    md5sum, path_str, py_json, save_json, sorted_dir, split_ext, walk_files,
 };
 
-pub const ALL_STEPS: &[&str] =
-    &["fetch", "download", "install", "configure", "clean", "sort", "delta", "groundcover", "lightfix", "textures"];
-pub const POSTPROCESS_STEPS: &[&str] = &["sort", "delta", "groundcover", "lightfix"];
+/// A step of the pipeline. `run` calls the steps in the order of this list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Step {
+    Fetch,
+    Download,
+    Install,
+    Configure,
+    Clean,
+    Sort,
+    Delta,
+    Groundcover,
+    Lightfix,
+    Textures,
+}
+
+impl Step {
+    pub const ALL: [Step; 10] = [
+        Step::Fetch,
+        Step::Download,
+        Step::Install,
+        Step::Configure,
+        Step::Clean,
+        Step::Sort,
+        Step::Delta,
+        Step::Groundcover,
+        Step::Lightfix,
+        Step::Textures,
+    ];
+    pub const POSTPROCESS: [Step; 4] = [Step::Sort, Step::Delta, Step::Groundcover, Step::Lightfix];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::Fetch => "fetch",
+            Step::Download => "download",
+            Step::Install => "install",
+            Step::Configure => "configure",
+            Step::Clean => "clean",
+            Step::Sort => "sort",
+            Step::Delta => "delta",
+            Step::Groundcover => "groundcover",
+            Step::Lightfix => "lightfix",
+            Step::Textures => "textures",
+        }
+    }
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for Step {
+    type Err = String;
+
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        Step::ALL.into_iter().find(|s| s.name() == text).ok_or_else(|| format!("unknown step: {text}"))
+    }
+}
+
+/// How the `sort` step sets the plugin order (see `Pipeline::sort`).
+// The variants have no doc comments: clap would show them in --help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum SortMode {
+    #[default]
+    Auto,
+    Collection,
+    Plox,
+}
 pub const BASE_MASTERS: &[&str] = &["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"];
 const BASE_ARCHIVES: &[&str] = &["Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa"];
 pub const LUMENAIRE_DEFAULTS: &str = include_str!("../data/lumenaire.toml");
 
 /// The steps of `run` without options: every step but clean and textures.
-pub fn default_steps() -> Vec<String> {
-    ALL_STEPS.iter().filter(|s| !matches!(**s, "clean" | "textures")).map(|s| s.to_string()).collect()
+pub fn default_steps() -> Vec<Step> {
+    Step::ALL.into_iter().filter(|s| !matches!(s, Step::Clean | Step::Textures)).collect()
 }
+
+/// The collection that the pipeline works on (state/current.json).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct Current {
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub game: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub name: String,
+    /// The folder of collection.json, relative to the state directory (an absolute path also works).
+    #[serde(default)]
+    pub dir: String,
+    /// True for a collection that build-collection made from a mod list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub modlist: bool,
+}
+
+/// An installed mod in the install manifest.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct Installed {
+    pub name: String,
+    /// The spec hash: a new hash installs the mod again.
+    pub spec: String,
+    /// The data folders of the mod.
+    pub roots: Vec<String>,
+    /// The choices that the archive offers (show_options).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
+/// The install manifest (state/manifest.json): the installed mods by mod key, and the data order.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct Manifest {
+    #[serde(rename = "_order", default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub mods: BTreeMap<String, Installed>,
+}
+
+/// The MD5 cache: archive name -> (size, mtime, MD5).
+type Md5Cache = BTreeMap<String, (u64, f64, String)>;
 
 /// Directory name for a collection in ModData: its name in lower case. Each run of other characters changes to '-'.
 pub fn collection_dir_name(name: &str) -> String {
@@ -70,7 +182,7 @@ pub struct Options {
     pub include_optional: bool,
     pub allow_missing: bool,
     pub lowercase_dds: bool,
-    pub sort_mode: String, // auto, collection or plox
+    pub sort_mode: SortMode,
     pub delta_skip: Vec<String>,
     pub enlightened_flames: bool,
     pub plugins_only: bool, // keep only plugin files of installed mods (build-collection's private copy)
@@ -83,7 +195,7 @@ impl Default for Options {
             include_optional: false,
             allow_missing: false,
             lowercase_dds: false,
-            sort_mode: "auto".into(),
+            sort_mode: SortMode::Auto,
             delta_skip: ["Cell", "Dialogue", "DialogueInfo"].map(String::from).to_vec(),
             enlightened_flames: false,
             plugins_only: false,
@@ -97,25 +209,25 @@ pub type ClientFactory = Box<dyn Fn() -> Result<Rc<dyn Nexus>>>;
 /// Lower-case plugin name -> file, in data order (OpenMW rule: later data directories have priority).
 pub type Plugins = IndexMap<String, PathBuf>;
 
-/// Runs the pipeline steps. `run` calls the steps in the order of `ALL_STEPS`.
+/// Runs the pipeline steps. `run` calls the steps in the order of `Step::ALL`.
 pub struct Pipeline {
     pub s: Settings,
     pub opts: Options,
     client_factory: Option<ClientFactory>,
     client: OnceCell<Rc<dyn Nexus>>,
     runner: Rc<dyn Runner>,
-    pub overrides: Value,
+    pub overrides: Overrides,
     pub current_file: PathBuf,
     pub manifest_file: PathBuf,
     md5_cache_file: PathBuf,
-    md5_cache: RefCell<Option<Map<String, Value>>>, // name -> [size, mtime, md5], persisted
+    md5_cache: RefCell<Option<Md5Cache>>,
     md5_index: RefCell<Option<BTreeMap<String, PathBuf>>>, // md5 -> archive in downloads_dir, rebuilt lazily
 }
 
 impl Pipeline {
     pub fn new(settings: Settings, opts: Options) -> Result<Self> {
         Ok(Pipeline {
-            overrides: load_json(&settings.overrides_file, json!({}))?,
+            overrides: load_json_or_default(&settings.overrides_file)?,
             current_file: settings.state_dir.join("current.json"),
             manifest_file: settings.state_dir.join("manifest.json"),
             md5_cache_file: settings.cache_dir.join("md5-cache.json"),
@@ -152,21 +264,16 @@ impl Pipeline {
         Ok(self.client.get_or_init(|| client).clone())
     }
 
-    fn ov_list(&self, key: &str) -> Vec<String> {
-        self.overrides.get(key).and_then(Value::as_array).into_iter().flatten().map(|v| py_str(Some(v))).collect()
-    }
-
-    pub fn current(&self) -> Result<Value> {
-        let current = load_json(&self.current_file, Value::Null)?;
-        if current.is_null() {
-            bail!("No collection is fetched yet. Run the 'fetch' step with a collection URL.");
+    pub fn current(&self) -> Result<Current> {
+        match load_json(&self.current_file)? {
+            Some(current) => Ok(current),
+            None => bail!("No collection is fetched yet. Run the 'fetch' step with a collection URL."),
         }
-        Ok(current)
     }
 
     fn collection_dir(&self) -> Result<PathBuf> {
         // stored relative to state_dir; absolute also works
-        Ok(self.s.state_dir.join(get_str(&self.current()?, "dir").unwrap_or("")))
+        Ok(self.s.state_dir.join(self.current()?.dir))
     }
 
     pub fn collection(&self) -> Result<Collection> {
@@ -228,23 +335,21 @@ impl Pipeline {
     pub fn md5(&self, path: &Path) -> Result<String> {
         let mut cache = self.md5_cache.borrow_mut();
         if cache.is_none() {
-            *cache = Some(load_json(&self.md5_cache_file, json!({}))?.as_object().cloned().unwrap_or_default());
+            *cache = Some(load_json_or_default(&self.md5_cache_file)?);
         }
         let cache = cache.as_mut().expect("loaded above");
         let meta = fs::metadata(path).ctx(path)?;
         let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
         let name = file_name(path);
-        if let Some(Value::Array(entry)) = cache.get(&name)
-            && entry.len() == 3
-            && entry[0].as_u64() == Some(meta.len())
-            && entry[1].as_f64() == Some(mtime)
-            && let Some(digest) = entry[2].as_str()
+        if let Some((size, time, digest)) = cache.get(&name)
+            && *size == meta.len()
+            && *time == mtime
         {
-            return Ok(digest.to_string());
+            return Ok(digest.clone());
         }
         let digest = md5sum(path)?;
-        cache.insert(name, json!([meta.len(), mtime, digest]));
-        save_json(&self.md5_cache_file, &Value::Object(cache.clone()))?;
+        cache.insert(name, (meta.len(), mtime, digest.clone()));
+        save_json(&self.md5_cache_file, cache)?;
         Ok(digest)
     }
 
@@ -263,11 +368,11 @@ impl Pipeline {
 
     /// The archive of a mod in the downloads cache. Find it by MD5, or by file name if the collection has no MD5.
     fn find_archive(&self, module: &Mod) -> Result<Option<PathBuf>> {
-        let md5 = module.src_str("md5").to_lowercase();
+        let md5 = module.source.md5.as_deref().unwrap_or_default().to_lowercase();
         if !md5.is_empty() {
             return Ok(self.archives()?.get(&md5).cloned());
         }
-        let name = module.src_str("logicalFilename").to_lowercase();
+        let name = module.source.logical_filename.to_lowercase();
         if name.is_empty() {
             return Ok(None);
         }
@@ -322,18 +427,23 @@ impl Pipeline {
         };
         let dir = manifest.parent().unwrap_or(&target);
         let rel = dir.strip_prefix(&self.s.state_dir).unwrap_or(dir);
-        save_json(
-            &self.current_file,
-            &json!({"slug": reference.slug, "game": reference.game, "revision": revision, "name": name, "dir": path_str(rel)}),
-        )?;
-        let count = load_json(manifest, json!({}))?.get("mods").and_then(Value::as_array).map_or(0, Vec::len);
+        let current = Current {
+            slug: reference.slug.clone(),
+            game: reference.game.clone(),
+            revision,
+            name: name.clone(),
+            dir: path_str(rel),
+            modlist: false,
+        };
+        save_json(&self.current_file, &current)?;
+        let count = mod_count(manifest)?;
         log::info!("collection {name:?} revision {revision}: {count} mods");
         Ok(())
     }
 
     pub fn download(&self) -> Result<()> {
         let current = self.current()?;
-        let game = get_str(&current, "game").unwrap_or("morrowind").to_string();
+        let game = if current.game.is_empty() { "morrowind".to_string() } else { current.game };
         let bundle_dir = self.collection_dir()?.join("bundled");
         let mut missing = Vec::new();
         for module in self.collection()?.mods {
@@ -359,18 +469,20 @@ impl Pipeline {
     }
 
     fn download_mod(&self, module: &Mod, game: &str, bundle_dir: &Path, missing: &mut Vec<String>) -> Result<()> {
-        match module.src_str("type") {
+        let source = &module.source;
+        match source.kind.as_str() {
             "nexus" => {
                 let client = self.client()?;
                 client.require_premium()?;
-                let ids = (as_u64(module.src("modId")), as_u64(module.src("fileId")));
+                let ids =
+                    (source.mod_id.as_ref().and_then(|i| i.as_u64()), source.file_id.as_ref().and_then(|i| i.as_u64()));
                 let (Some(mod_id), Some(file_id)) = ids else {
                     bail!("the collection has no numeric mod and file ID");
                 };
                 self.download_url(module, &client.file_url(game, mod_id, file_id)?)
             }
             "bundle" => {
-                let expression = module.src_str("fileExpression");
+                let expression = &source.file_expression;
                 if expression.contains(['/', '\\']) {
                     // a pattern with '..' could leave bundled/
                     bail!("the bundled file name of {} has a path separator: {expression:?}", module.name);
@@ -388,11 +500,12 @@ impl Pipeline {
                 fs::copy(&bundled, &dest).ctx(&bundled)?;
                 Ok(())
             }
-            "direct" if module.src_str("url").starts_with("https://") => {
-                self.download_url(module, module.src_str("url"))
+            "direct" if source.url.as_deref().is_some_and(|u| u.starts_with("https://")) => {
+                self.download_url(module, source.url.as_deref().unwrap_or_default())
             }
             _ => {
-                let line = format!("- {}: {} {}", module.name, module.src_str("url"), module.src_str("instructions"));
+                let url = source.url.as_deref().unwrap_or_default();
+                let line = format!("- {}: {url} {}", module.name, source.instructions);
                 missing.push(line.trim_end().to_string());
                 Ok(())
             }
@@ -410,7 +523,7 @@ impl Pipeline {
         if dest.exists() {
             dest = dest.with_file_name(format!("{key}-{name}")); // same name, different content: keep both
         }
-        let md5 = module.src("md5").and_then(Value::as_str);
+        let md5 = module.source.md5.as_deref();
         self.client()?.download(url, &dest, md5)?;
         *self.md5_index.borrow_mut() = None; // pick up the new file on the next lookup
         Ok(())
@@ -418,13 +531,10 @@ impl Pipeline {
 
     pub fn install(&self) -> Result<()> {
         let current = self.current()?;
-        let manifest = load_json(&self.manifest_file, json!({}))?.as_object().cloned().unwrap_or_default();
-        let mut installed = Map::new();
+        let manifest: Manifest = load_json_or_default(&self.manifest_file)?;
+        let mut installed: BTreeMap<String, Installed> = BTreeMap::new();
         let mods = self.collection()?.data_order();
-        let collection_dir = match get_str(&current, "name").filter(|n| !n.is_empty()) {
-            Some(name) => collection_dir_name(name),
-            None => py_str(current.get("slug")),
-        };
+        let collection_dir = if current.name.is_empty() { current.slug } else { collection_dir_name(&current.name) };
         for module in &mods {
             let Some(archive) = self.find_archive(module)? else {
                 if self.opts.allow_missing {
@@ -436,35 +546,20 @@ impl Pipeline {
             let mod_dir = self.s.mods_dir.join(&collection_dir).join(module.dir_name());
             let spec = spec_hash(module, &self.md5(&archive)?);
             let key = module.key();
-            if let Some(previous) = manifest.get(&key).filter(|p| get_str(p, "spec") == Some(spec.as_str())) {
-                let roots: Vec<PathBuf> = previous
-                    .get("roots")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|r| PathBuf::from(py_str(Some(r))))
-                    .collect();
+            if let Some(previous) = manifest.mods.get(&key).filter(|p| p.spec == spec) {
+                let roots: Vec<PathBuf> = previous.roots.iter().map(PathBuf::from).collect();
                 if roots.iter().all(|r| r.is_dir()) {
                     if self.opts.plugins_only && !self.s.dry_run {
                         prune_to_plugins(&roots)?; // also slims installs from before this existed
                     }
-                    if self.opts.show_options {
-                        let options: Vec<String> = previous
-                            .get("options")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .map(|o| py_str(Some(o)))
-                            .collect();
-                        if !options.is_empty() {
-                            log::info!("{}", options.join("\n")); // recorded when it was installed
-                        }
+                    if self.opts.show_options && !previous.options.is_empty() {
+                        log::info!("{}", previous.options.join("\n")); // recorded when it was installed
                     }
                     installed.insert(key, previous.clone());
                     continue;
                 }
             }
-            if module.patches.is_some() {
+            if module.has_patches {
                 log::warn!("{}: mwpipe does not apply the binary patches from the collection", module.name);
             }
             log::info!("installing {}", module.name);
@@ -488,25 +583,16 @@ impl Pipeline {
             } else if self.opts.lowercase_dds {
                 lowercase_textures(&mod_dir)?;
             }
-            let mut entry = json!({"name": module.name, "spec": spec, "roots": roots.iter().map(|r| path_str(r)).collect::<Vec<_>>()});
-            if !hints.is_empty() {
-                entry["options"] = json!(hints);
-            }
-            installed.insert(key, entry);
+            let roots = roots.iter().map(|r| path_str(r)).collect();
+            installed.insert(key, Installed { name: module.name.clone(), spec, roots, options: hints });
             let mut all = manifest.clone();
-            all.extend(installed.clone());
-            save_json(&self.manifest_file, &Value::Object(all))?;
+            all.mods.extend(installed.clone());
+            save_json(&self.manifest_file, &all)?;
         }
         // Store the data order for `configure`. Remove the mods that are no longer in the collection.
         if !self.s.dry_run {
-            let mut order = Vec::new();
-            for module in &mods {
-                if let Some(entry) = installed.get(&module.key()) {
-                    order.extend(entry.get("roots").and_then(Value::as_array).into_iter().flatten().cloned());
-                }
-            }
-            installed.insert("_order".into(), Value::Array(order));
-            save_json(&self.manifest_file, &Value::Object(installed))?;
+            let order = mods.iter().filter_map(|m| installed.get(&m.key())).flat_map(|e| e.roots.clone()).collect();
+            save_json(&self.manifest_file, &Manifest { order: Some(order), mods: installed })?;
         }
         Ok(())
     }
@@ -531,9 +617,9 @@ impl Pipeline {
     /// Examine the Morrowind installation before the first step, not after hours of downloads.
     ///
     /// configure needs Morrowind.esm, so it is an error for a run with configure. For other steps it is a warning.
-    pub fn check_installation(&self, steps: &[String]) -> Result<()> {
+    pub fn check_installation(&self, steps: &[Step]) -> Result<()> {
         let files = self.morrowind_files();
-        let configure = steps.iter().any(|s| s == "configure");
+        let configure = steps.contains(&Step::Configure);
         if !files.contains("morrowind.esm") {
             if configure {
                 self.check_morrowind_data()?;
@@ -565,20 +651,14 @@ impl Pipeline {
     }
 
     pub fn configure(&self) -> Result<()> {
-        let manifest = load_json(&self.manifest_file, json!({}))?;
-        let mod_roots: Vec<PathBuf> = manifest
-            .get("_order")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|r| PathBuf::from(py_str(Some(r))))
-            .collect();
+        let manifest: Manifest = load_json_or_default(&self.manifest_file)?;
+        let mod_roots: Vec<PathBuf> = manifest.order.unwrap_or_default().iter().map(PathBuf::from).collect();
         self.check_morrowind_data()?;
         let mut cfg = self.load_cfg()?;
 
         cfg.data = std::iter::once(self.s.morrowind_data.clone())
             .chain(mod_roots.iter().cloned())
-            .chain(self.ov_list("extra_data").into_iter().map(PathBuf::from))
+            .chain(self.overrides.extra_data.iter().map(PathBuf::from))
             .chain(std::iter::once(self.s.generated_dir.clone()))
             .collect();
         cfg.archives =
@@ -589,11 +669,11 @@ impl Pipeline {
 
         let available = plugins_by_name(&cfg.data[..cfg.data.len() - 1]);
         let collection = if self.current_file.exists() { Some(self.collection()?) } else { None };
-        let mut disabled: HashSet<String> = self.ov_list("disable").iter().map(|d| d.to_lowercase()).collect();
+        let mut disabled: HashSet<String> = self.overrides.disable.iter().map(|d| d.to_lowercase()).collect();
         if let Some(collection) = &collection {
             disabled.extend(collection.disabled_plugins());
         }
-        let mut groundcover: Vec<String> = self.ov_list("groundcover").iter().map(|g| g.to_lowercase()).collect();
+        let mut groundcover: Vec<String> = self.overrides.groundcover.iter().map(|g| g.to_lowercase()).collect();
         let skip: HashSet<String> = groundcover.iter().cloned().chain(disabled.iter().cloned()).collect();
         groundcover.extend(detect_groundcover(&available, &mod_roots, &skip));
         disabled.extend(groundcover.iter().cloned());
@@ -619,7 +699,7 @@ impl Pipeline {
             })
             .map(|m| m.to_string())
             .collect();
-        for name in order.iter().cloned().chain(self.ov_list("extra_content")) {
+        for name in order.iter().chain(&self.overrides.extra_content) {
             match available.get(&name.to_lowercase()) {
                 None => log::warn!("the load order has {name}, but no installed mod provides it"),
                 Some(path) if !disabled.contains(&name.to_lowercase()) => content.push(file_name(path)),
@@ -663,8 +743,8 @@ impl Pipeline {
                 self.s.morrowind_ini.display()
             );
         }
-        for (name, value) in self.overrides.get("fallback").and_then(Value::as_object).into_iter().flatten() {
-            cfg.set_fallback(name, &py_str(Some(value)));
+        for (name, value) in &self.overrides.fallback {
+            cfg.set_fallback(name, value);
         }
         self.save_cfg(&cfg)?;
         log::info!(
@@ -724,10 +804,10 @@ impl Pipeline {
     /// "plox" always sorts. "collection" never sorts.
     pub fn sort(&self) -> Result<()> {
         let has_order = self.current_file.exists() && self.collection()?.plugin_order().is_some();
-        let rules = self.ov_list("plox_rules");
-        let added = !self.ov_list("extra_content").is_empty();
-        let mode = self.opts.sort_mode.as_str();
-        if mode == "collection" || (mode == "auto" && has_order && !added) {
+        let rules = &self.overrides.plox_rules;
+        let added = !self.overrides.extra_content.is_empty();
+        let mode = self.opts.sort_mode;
+        if mode == SortMode::Collection || (mode == SortMode::Auto && has_order && !added) {
             log::info!("keeping the load order of the collection");
             if !rules.is_empty() {
                 log::warn!(
@@ -742,7 +822,7 @@ impl Pipeline {
             &self.s.openmw_cfg,
             &self.s.cache_dir.join("plox"),
             self.s.dry_run,
-            &rules,
+            rules,
         )?;
         let after = self.load_cfg()?;
         let sorted_lower = |cfg: &OpenMWConfig| {
@@ -837,31 +917,30 @@ impl Pipeline {
 
     // -- driver ------------------------------------------------------------------------------------
 
-    pub fn run(&self, steps: &[String], reference: Option<&CollectionRef>) -> Result<()> {
+    pub fn run(&self, steps: &[Step], reference: Option<&CollectionRef>) -> Result<()> {
         self.s.ensure_dirs()?;
         self.check_installation(steps)?;
         let mut stripped = false;
-        for step in ALL_STEPS.iter().filter(|s| steps.iter().any(|t| t == *s)) {
+        for step in Step::ALL.into_iter().filter(|s| steps.contains(s)) {
             log::info!("== {step} ==");
-            if POSTPROCESS_STEPS.contains(step) && !stripped {
+            if Step::POSTPROCESS.contains(&step) && !stripped {
                 self.strip_generated()?;
                 stripped = true;
             }
-            match *step {
-                "fetch" => match reference {
+            match step {
+                Step::Fetch => match reference {
                     Some(reference) => self.fetch(reference)?,
                     None => bail!("The fetch step needs a collection URL, an nxm link or a slug."),
                 },
-                "download" => self.download()?,
-                "install" => self.install()?,
-                "configure" => self.configure()?,
-                "clean" => self.clean()?,
-                "sort" => self.sort()?,
-                "delta" => self.delta()?,
-                "groundcover" => self.groundcover()?,
-                "lightfix" => self.lightfix()?,
-                "textures" => self.textures()?,
-                other => bail!("unknown step: {other}"),
+                Step::Download => self.download()?,
+                Step::Install => self.install()?,
+                Step::Configure => self.configure()?,
+                Step::Clean => self.clean()?,
+                Step::Sort => self.sort()?,
+                Step::Delta => self.delta()?,
+                Step::Groundcover => self.groundcover()?,
+                Step::Lightfix => self.lightfix()?,
+                Step::Textures => self.textures()?,
             }
         }
         Ok(())
@@ -1039,12 +1118,8 @@ fn drop_missing_masters(content: &[String], available: &Plugins) -> Vec<String> 
 /// A hash of what decides the content of an installed mod. The format is the same as in older versions,
 /// so that an upgrade does not install every mod again.
 fn spec_hash(module: &Mod, archive_md5: &str) -> String {
-    let spec = json!({
-        "md5": archive_md5,
-        "choices": module.choices,
-        "hashes": module.hashes,
-        "data": module.overrides.get("data"),
-    });
+    let (choices, hashes) = &module.recorded;
+    let spec = json!({"md5": archive_md5, "choices": choices, "hashes": hashes, "data": module.overrides.data});
     hex(&Sha256::digest(py_json(&spec).as_bytes()))[..16].to_string()
 }
 
@@ -1075,6 +1150,7 @@ pub(crate) mod tests {
     use crate::openmw_cfg::quote;
     use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, tmp, touch, write_json};
     use crate::tools::tests::FnRunner;
+    use serde_json::Value;
 
     fn tes3(masters: &[&str]) -> Vec<u8> {
         let mut subs = Vec::new();
@@ -1130,7 +1206,7 @@ pub(crate) mod tests {
         // hashlib.sha256(json.dumps({"md5": "abc", "choices": None, "hashes": None, "data": ["00 Core"]},
         // sort_keys=True).encode()).hexdigest()[:16]
         let mut module = Mod::new(0, "x");
-        module.overrides.insert("data".into(), json!(["00 Core"]));
+        module.overrides.data = Some(vec!["00 Core".to_string()]);
         let text = py_json(&json!({"md5": "abc", "choices": null, "hashes": null, "data": ["00 Core"]}));
         assert_eq!(text, r#"{"choices": null, "data": ["00 Core"], "hashes": null, "md5": "abc"}"#);
         assert_eq!(spec_hash(&module, "abc"), hex(&Sha256::digest(text.as_bytes()))[..16]);
@@ -1305,16 +1381,16 @@ pub(crate) mod tests {
         let dir = tmp();
         let pipe = pipeline(dir.path(), Options::default());
         // configure needs Morrowind.esm: stop before the long steps start (download would fail: no collection)
-        let err = pipe.run(&strings(&["download", "configure"]), None).unwrap_err();
+        let err = pipe.run(&[Step::Download, Step::Configure], None).unwrap_err();
         assert!(err.message.contains("Morrowind.esm is not in"), "{err}");
         // without configure, it is only a warning
-        let (result, logs) = crate::util::capture_logs(|| pipe.run(&strings(&["download"]), None));
+        let (result, logs) = crate::util::capture_logs(|| pipe.run(&[Step::Download], None));
         assert!(result.unwrap_err().message.contains("No collection is fetched yet"));
         assert!(logs[0].1.contains("Morrowind.esm is not in"));
 
         touch(&pipe.s.morrowind_data.join("Morrowind.esm"), b"x");
         touch(&pipe.s.morrowind_data.join("Morrowind.bsa"), b"x");
-        let (result, logs) = crate::util::capture_logs(|| pipe.check_installation(&strings(&["configure"])));
+        let (result, logs) = crate::util::capture_logs(|| pipe.check_installation(&[Step::Configure]));
         result.unwrap();
         let text: Vec<&str> = logs.iter().map(|(_, l)| l.as_str()).collect();
         let text = text.join("\n");
@@ -1362,7 +1438,7 @@ pub(crate) mod tests {
         );
 
         let pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
-        crate::util::capture_logs(|| pipe.run(&strings(&["download", "install", "configure"]), None)).0.unwrap();
+        crate::util::capture_logs(|| pipe.run(&[Step::Download, Step::Install, Step::Configure], None)).0.unwrap();
         let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
         // the collection lists scripts.omwscripts as disabled, so it is not appended like other Lua plugins
         assert_eq!(cfg.content, ["Morrowind.esm", "Tribunal.esm", "ModA.esp"]);
@@ -1402,7 +1478,7 @@ pub(crate) mod tests {
             }
             Ok(())
         }));
-        let post = strings(POSTPROCESS_STEPS);
+        let post = Step::POSTPROCESS;
         let pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner.clone());
         crate::util::capture_logs(|| {
             pipe.run(&post, None).unwrap();
@@ -1417,7 +1493,7 @@ pub(crate) mod tests {
         assert_eq!(cfg.groundcover, [tools::GROUNDCOVER_PLUGIN]);
 
         // --sort plox: plox runs (here it reverses the order) and generated plugins stay last.
-        let opts = Options { sort_mode: "plox".into(), ..Options::default() };
+        let opts = Options { sort_mode: SortMode::Plox, ..Options::default() };
         let pipe = Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone());
         crate::util::capture_logs(|| pipe.run(&post, None)).0.unwrap();
         assert!(runner.names().contains(&"plox".to_string()));
@@ -1453,7 +1529,7 @@ pub(crate) mod tests {
         result.unwrap();
         assert!(runner.calls.borrow().is_empty());
         assert!(logs.iter().any(|(_, l)| l.contains("plox_rules ignored")));
-        let opts = Options { sort_mode: "plox".into(), ..Options::default() };
+        let opts = Options { sort_mode: SortMode::Plox, ..Options::default() };
         crate::util::capture_logs(|| Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone()).sort())
             .0
             .unwrap();
@@ -1478,7 +1554,7 @@ pub(crate) mod tests {
             Ok(())
         }));
         let pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner);
-        crate::util::capture_logs(|| pipe.run(&strings(&["groundcover"]), None)).0.unwrap();
+        crate::util::capture_logs(|| pipe.run(&[Step::Groundcover], None)).0.unwrap();
         let first = seen.borrow()[0].clone();
         assert!(!first.contains("?userdata?"));
         assert!(first.contains(&format!("data-local={}", quote(&path_str(&s.data_dir.join("data"))))));

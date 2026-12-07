@@ -5,11 +5,15 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::archives::DEFAULT_LIMIT;
 use crate::bail;
-use crate::nexus::{CollectionInfo, CollectionRef, Nexus};
+use crate::nexus::{
+    CollectionData, CollectionInfo, CollectionRef, CreatedCollection, FileVersion, MainFile, ModFile, ModPage, Nexus,
+    User,
+};
 use crate::pipeline::{Options, Pipeline};
 use crate::settings::Settings;
 use crate::util::{Result, file_name, save_json, split_ext};
@@ -25,7 +29,7 @@ pub fn touch(path: &Path, data: &[u8]) -> PathBuf {
     path.to_path_buf()
 }
 
-pub fn write_json(path: &Path, value: &Value) {
+pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
     fs::create_dir_all(path.parent().expect("a parent")).unwrap();
     save_json(path, value).unwrap();
 }
@@ -94,7 +98,7 @@ pub struct FakeClient {
     pub downloads: RefCell<Vec<String>>,
     /// Writes the archive. Without it, each archive is a zip with one plugin named after the URL.
     pub download_fn: RefCell<Option<DownloadFn>>,
-    pub files: RefCell<Vec<Value>>,
+    pub files: RefCell<Vec<ModFile>>,
 }
 
 /// The default archive of a download: one plugin.
@@ -104,8 +108,8 @@ pub fn plugin_zip(stem: &str) -> Vec<u8> {
 }
 
 impl Nexus for FakeClient {
-    fn user(&self) -> Result<Value> {
-        Ok(json!({"name": "Tester", "user_id": 7, "is_premium": true}))
+    fn user(&self) -> Result<User> {
+        Ok(User { name: Some("Tester".into()), user_id: Some(7.into()), is_premium: true })
     }
 
     fn collection_archive_url(&self, reference: &CollectionRef) -> Result<(String, u64, String)> {
@@ -133,18 +137,22 @@ impl Nexus for FakeClient {
         Ok(format!("https://cdn.example/{mod_id}-{file_id}.zip"))
     }
 
-    fn mod_info(&self, _game: &str, mod_id: u64) -> Result<Value> {
-        let main = if mod_id == 4 { Value::Null } else { json!({"game_scoped_id": (mod_id * 10).to_string()}) };
-        Ok(json!({"name": format!("Mod {mod_id}"), "version": "1.0", "author": "Someone", "adult_content": mod_id == 2,
-                  "main_file_version": main}))
+    fn mod_info(&self, _game: &str, mod_id: u64) -> Result<ModPage> {
+        Ok(ModPage {
+            name: Some(format!("Mod {mod_id}")),
+            version: Some("1.0".into()),
+            author: Some("Someone".into()),
+            adult_content: mod_id == 2,
+            main_file_version: (mod_id != 4).then(|| MainFile { game_scoped_id: Some(mod_id * 10) }),
+        })
     }
 
-    fn file_version(&self, _game: &str, file_id: u64) -> Result<Value> {
+    fn file_version(&self, _game: &str, file_id: u64) -> Result<FileVersion> {
         let size = plugin_zip(&format!("{}-{file_id}", file_id / 10)).len();
-        Ok(json!({"version": format!("v{file_id}"), "size_in_bytes": size}))
+        Ok(FileVersion { version: Some(format!("v{file_id}")), size_in_bytes: Some(size as u64) })
     }
 
-    fn mod_files(&self, _game: &str, _mod_id: u64) -> Vec<Value> {
+    fn mod_files(&self, _game: &str, _mod_id: u64) -> Vec<ModFile> {
         self.files.borrow().clone()
     }
 
@@ -156,11 +164,17 @@ impl Nexus for FakeClient {
     fn create_collection(
         &self,
         _upload_id: &str,
-        collection_data: &Value,
+        collection_data: &CollectionData,
         collection_id: Option<&str>,
-    ) -> Result<Value> {
-        self.sent.borrow_mut().push(("create".into(), collection_id.map(String::from), collection_data.clone()));
-        Ok(json!({"id": "42", "slug": "abc123", "revision_number": 1, "revision_status": "draft"}))
+    ) -> Result<CreatedCollection> {
+        let data = serde_json::to_value(collection_data).unwrap();
+        self.sent.borrow_mut().push(("create".into(), collection_id.map(String::from), data));
+        Ok(CreatedCollection {
+            id: Some("42".into()),
+            slug: Some("abc123".into()),
+            revision_number: Some(1),
+            revision_status: Some("draft".into()),
+        })
     }
 
     fn download(&self, url: &str, dest: &Path, _md5: Option<&str>) -> Result<PathBuf> {

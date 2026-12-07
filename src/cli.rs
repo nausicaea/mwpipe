@@ -5,11 +5,11 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 
 use crate::bail;
 use crate::nexus::{Nexus, NexusClient, parse_collection_ref};
-use crate::pipeline::{ALL_STEPS, ClientFactory, Options, POSTPROCESS_STEPS, Pipeline, default_steps};
+use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, default_steps};
 use crate::publish::{BuildOptions, build_collection};
 use crate::settings::{PathOptions, Settings, read_api_key};
 use crate::tools::SystemRunner;
@@ -23,30 +23,23 @@ const AUTH: &str = "Nexus authentication (do not give the key itself as an argum
 
 /// A comma-separated list of steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Steps(pub Vec<String>);
+pub struct Steps(pub Vec<Step>);
 
 pub fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
-    let steps: Vec<String> = text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
-    let mut unknown: Vec<&str> = steps.iter().map(String::as_str).filter(|s| !ALL_STEPS.contains(s)).collect();
+    let mut steps = Vec::new();
+    let mut unknown = Vec::new();
+    for name in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match name.parse::<Step>() {
+            Ok(step) => steps.push(step),
+            Err(_) => unknown.push(name),
+        }
+    }
     unknown.sort();
     unknown.dedup();
     if !unknown.is_empty() {
         return Err(format!("unknown steps: {}", unknown.join(", ")));
     }
     Ok(Steps(steps))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum SortMode {
-    Auto,
-    Collection,
-    Plox,
-}
-
-impl SortMode {
-    fn name(self) -> String {
-        format!("{self:?}").to_lowercase()
-    }
 }
 
 #[derive(Debug, Parser)]
@@ -121,13 +114,13 @@ pub struct InstallArgs {
 
 impl InstallArgs {
     /// The default steps, with the optional steps that the flags select.
-    pub fn steps(&self) -> Vec<String> {
+    pub fn steps(&self) -> Vec<Step> {
         let mut steps = default_steps();
         if self.clean {
-            steps.push("clean".into());
+            steps.push(Step::Clean);
         }
         if self.check_textures {
-            steps.push("textures".into());
+            steps.push(Step::Textures);
         }
         steps
     }
@@ -136,7 +129,7 @@ impl InstallArgs {
     pub fn options(&self) -> Options {
         Options {
             lowercase_dds: self.lowercase_dds,
-            sort_mode: self.sort.name(),
+            sort_mode: self.sort,
             enlightened_flames: self.enlightened_flames,
             delta_skip: self.delta_skip.split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
             ..Options::default()
@@ -240,7 +233,9 @@ impl BuildArgs {
             no_upload: self.no_upload,
             output_dir: self.output_dir.clone(),
             allow_missing: self.allow_missing,
-            install_steps: self.install.then(|| self.options.steps().into_iter().filter(|s| s != "fetch").collect()),
+            install_steps: self
+                .install
+                .then(|| self.options.steps().into_iter().filter(|s| *s != Step::Fetch).collect()),
             pipeline_options: self.options.options(),
         }
     }
@@ -295,15 +290,14 @@ fn run(cli: Cli) -> Result<()> {
         };
         let nexus = NexusClient::new(&key);
         let user = nexus.user()?;
-        log::info!("Nexus account: {}", crate::util::py_str(user.get("name")));
+        log::info!("Nexus account: {}", user.name.as_deref().unwrap_or("None"));
         Ok(Rc::new(nexus))
     };
 
     match cli.command {
         Command::Postprocess { sort, enlightened_flames } => {
-            let opts = Options { sort_mode: sort.name(), enlightened_flames, ..Options::default() };
-            let steps: Vec<String> = POSTPROCESS_STEPS.iter().map(|s| s.to_string()).collect();
-            Pipeline::new(settings, opts)?.run(&steps, None)
+            let opts = Options { sort_mode: sort, enlightened_flames, ..Options::default() };
+            Pipeline::new(settings, opts)?.run(&Step::POSTPROCESS, None)
         }
         Command::DedupeDownloads => {
             let dry_run = settings.dry_run;
@@ -321,18 +315,19 @@ fn run(cli: Cli) -> Result<()> {
                 std::fs::read_to_string(&path).ctx(&path)?
             };
             let result = build_collection(&settings, client()?, Rc::new(SystemRunner), &text, &build.build_options())?;
+            // through Value: its objects sort their keys
+            let result = serde_json::to_value(&result).unwrap_or_default();
             log::info!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
             Ok(())
         }
         Command::Run { collection, steps, skip, include_optional, allow_missing, install } => {
             let skip = skip.map(|s| s.0).unwrap_or_default();
-            let mut steps: Vec<String> =
-                steps.map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or_else(|| install.steps());
+            let mut steps: Vec<Step> = steps.map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or_else(|| install.steps());
             steps.retain(|s| !skip.contains(s));
             let collection = collection.or_else(|| std::env::var("MWPIPE_COLLECTION").ok()).filter(|c| !c.is_empty());
             let reference = collection.map(|c| parse_collection_ref(&c, "morrowind")).transpose()?;
             if reference.is_none() {
-                steps.retain(|s| s != "fetch"); // use the collection fetched the last time
+                steps.retain(|s| *s != Step::Fetch); // use the collection fetched the last time
             }
             let opts = Options { include_optional, allow_missing, ..install.options() };
             let factory: ClientFactory = Box::new(client);
@@ -353,7 +348,7 @@ mod tests {
 
     #[test]
     fn steps_are_split_and_checked() {
-        assert_eq!(parse_steps("fetch, download,,sort").unwrap().0, ["fetch", "download", "sort"]);
+        assert_eq!(parse_steps("fetch, download,,sort").unwrap().0, [Step::Fetch, Step::Download, Step::Sort]);
         let err = parse_steps("fetch,other,bogus").unwrap_err();
         assert!(err.contains("bogus, other"), "{err}");
     }
@@ -384,10 +379,10 @@ mod tests {
             _ => panic!("not build-collection"),
         };
         let first = build(&["build-collection", "list.txt", "--install", "--clean", "--sort", "plox"]);
-        let expected: Vec<String> =
-            default_steps().into_iter().filter(|s| s != "fetch").chain(["clean".to_string()]).collect();
+        let expected: Vec<Step> =
+            default_steps().into_iter().filter(|s| *s != Step::Fetch).chain([Step::Clean]).collect();
         assert_eq!(first.install_steps, Some(expected));
-        assert_eq!(first.pipeline_options.sort_mode, "plox");
+        assert_eq!(first.pipeline_options.sort_mode, SortMode::Plox);
         assert_eq!(first.name.as_deref(), Some("list"));
         let second = build(&["build-collection", "list.txt", "--collection-id", "42"]);
         assert_eq!((second.install_steps, second.name, second.collection_id.as_deref()), (None, None, Some("42")));
