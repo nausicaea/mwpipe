@@ -48,8 +48,19 @@ FROM scratch AS tes3cmd
 ARG TES3CMD_COMMIT=f72e9ed9dd18e8545dd0dc2a4056c250cf505790
 ADD https://github.com/john-moonsugar/tes3cmd.git#${TES3CMD_COMMIT} /
 
+# ---- mwpipe itself: a static musl binary, built from this checkout with the locked dependencies -------
+FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS mwpipe
+# ring (TLS) compiles C and assembly code.
+RUN apk add --no-cache gcc musl-dev
+WORKDIR /build
+COPY Cargo.toml Cargo.lock README.md LICENSE ./
+COPY data data
+COPY src src
+RUN cargo build --release --locked \
+ && install -D -m 0755 target/release/mwpipe /out/mwpipe
+
 # ---- Runtime -------------------------------------------------------------------------------------
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # Alpine packages are not version-pinned: Alpine drops old versions from its mirrors, so pins
 # break builds within weeks. The base image digest (Renovate) is what moves them forward.
 RUN apk add --no-cache perl 7zip libarchive-tools
@@ -66,11 +77,7 @@ LABEL org.opencontainers.image.title="mwpipe" \
 COPY --from=rust-tools /usr/local/cargo/bin/delta_plugin /usr/local/cargo/bin/plox /usr/local/bin/
 COPY --from=go-tools /out/gocoverify /out/lumenaire /usr/local/bin/
 COPY --from=tes3cmd --chmod=0755 /tes3cmd /usr/local/bin/tes3cmd
-
-# mwpipe itself is a regular Python package with no dependencies.
-COPY pyproject.toml README.md /build/
-COPY src /build/src
-RUN pip install --no-cache-dir /build && rm -rf /build
+COPY --from=mwpipe /out/mwpipe /usr/local/bin/
 
 # mwpipe's own directories. compose.yaml mounts named volumes on /cache and /state (a new volume copies
 # the mode of the image directory, so 1777 lets any UID from compose's `user:` write to it) and the
@@ -80,7 +87,7 @@ RUN mkdir -m 1777 /cache /state && mkdir /config
 # Unprivileged user; compose.yaml maps it to your host UID/GID.
 RUN adduser -D -u 1000 modder
 USER modder
-ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp \
+ENV HOME=/tmp \
     MWPIPE_CACHE_DIR=/cache MWPIPE_STATE_DIR=/state MWPIPE_CONFIG_DIR=/config
 ENTRYPOINT ["mwpipe"]
 CMD ["--help"]

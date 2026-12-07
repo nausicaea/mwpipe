@@ -1,0 +1,310 @@
+//! Runtime settings. Every path comes from a CLI flag or an environment variable. No path is hardcoded.
+//!
+//! Priority for each value: command-line flag, then environment variable, then the default from
+//! OPENMW_DATA_DIR / OPENMW_CONFIG_DIR. The code writes the paths without changes in openmw.cfg. Because of this,
+//! the container must see the paths at the same location as the host (compose.yaml mounts them 1:1).
+//!
+//! The OpenMW files and the mwpipe files are separate. OpenMW side (OPENMW_DATA_DIR): the base game,
+//! the extracted mods (ModData/) and the generated plugins (Generated/). openmw.cfg points to these.
+//! mwpipe side, in the usual locations for each user:
+//!
+//!   cache   downloads/ (archives), md5-cache.json, plox/ (mlox rules), scratch/    you can delete it
+//!   state   current collection, install manifest, openmw.cfg backups, builds/       if you delete it, you must install again
+//!   config  overrides.json, lumenaire.toml                                          you edit it; mwpipe never writes it
+//!
+//! Outside Docker, these are the directories for each user (XDG on Linux, ~/Library on macOS). In Docker the
+//! image sets MWPIPE_{CACHE,STATE,CONFIG}_DIR to /cache, /state (named volumes) and /config (read-only
+//! files from compose.yaml's `configs:`).
+
+use std::fs;
+use std::io::{BufRead, IsTerminal};
+use std::path::{Path, PathBuf};
+
+use crate::archives::{DEFAULT_LIMIT, GIB};
+use crate::bail;
+use crate::util::{Context, Error, Result};
+
+pub const SECRET_FILE: &str = "/run/secrets/nexus_api_key";
+const APP: &str = "mwpipe";
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn home() -> PathBuf {
+    env("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// A path from an environment variable: None if it is not set or empty. A leading "~" is the home directory.
+pub fn env_path(name: &str) -> Option<PathBuf> {
+    let value = env(name)?.trim().to_string();
+    if value.is_empty() {
+        return None;
+    }
+    match value.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => Some(home().join(rest.trim_start_matches('/'))),
+        _ => Some(PathBuf::from(value)),
+    }
+}
+
+/// The (cache, state, config) directories: XDG on Linux, ~/Library on macOS.
+pub fn default_dirs() -> (PathBuf, PathBuf, PathBuf) {
+    default_dirs_for(cfg!(target_os = "macos"), &home(), &env)
+}
+
+fn default_dirs_for(macos: bool, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> (PathBuf, PathBuf, PathBuf) {
+    if macos {
+        let support = home.join("Library/Application Support").join(APP);
+        return (home.join("Library/Caches").join(APP), support.clone(), support);
+    }
+    let xdg = |var: &str, fallback: &str| {
+        let value = env(var).unwrap_or_default();
+        let base = if Path::new(&value).is_absolute() { PathBuf::from(value) } else { home.join(fallback) }; // XDG: must be absolute
+        base.join(APP)
+    };
+    (xdg("XDG_CACHE_HOME", ".cache"), xdg("XDG_STATE_HOME", ".local/state"), xdg("XDG_CONFIG_HOME", ".config"))
+}
+
+/// The path options of the command line. Each one is None if the flag is not given.
+#[derive(Debug, Clone, Default)]
+pub struct PathOptions {
+    pub data_dir: Option<PathBuf>,
+    pub openmw_cfg: Option<PathBuf>,
+    pub morrowind_data: Option<PathBuf>,
+    pub mods_dir: Option<PathBuf>,
+    pub generated_dir: Option<PathBuf>,
+    pub cache_dir: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    pub config_dir: Option<PathBuf>,
+    pub downloads_dir: Option<PathBuf>,
+    pub dry_run: bool,
+    pub extract_limit: Option<f64>,
+}
+
+/// The paths and options of one run. Use `from_options` to build it from the flags and the environment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub openmw_cfg: PathBuf,     // the openmw.cfg that OpenMW (and every tool) reads
+    pub data_dir: PathBuf,       // root of everything mwpipe writes
+    pub morrowind_data: PathBuf, // vanilla "Data Files" (Morrowind.esm, Morrowind.bsa, ...)
+    pub morrowind_ini: PathBuf,  // used to import fallback= values when openmw.cfg has none
+    pub mods_dir: PathBuf,       // extracted mods, one directory per mod
+    pub generated_dir: PathBuf,  // delta merge, groundcover, light fixes
+    pub cache_dir: PathBuf,      // disposable: downloads, hashes, mlox rules, scratch space
+    pub state_dir: PathBuf,      // collections, install manifest, cfg backups, builds
+    pub config_dir: PathBuf,     // overrides.json, lumenaire.toml
+    pub downloads_dir: PathBuf,  // archive cache (default: <cache>/downloads); drop manual downloads here
+    pub overrides_file: PathBuf, // optional per-mod tweaks, see README
+    pub dry_run: bool,
+    pub extract_limit: u64, // bytes: the maximum extracted size of one archive
+}
+
+impl Settings {
+    pub fn from_options(args: &PathOptions) -> Result<Settings> {
+        let Some(data_dir) = args.data_dir.clone().or_else(|| env_path("OPENMW_DATA_DIR")) else {
+            bail!("Set OPENMW_DATA_DIR (or --data-dir) to your OpenMW data directory.");
+        };
+        let cfg = match args.openmw_cfg.clone().or_else(|| env_path("OPENMW_CONFIG")) {
+            Some(cfg) => cfg,
+            None => match env_path("OPENMW_CONFIG_DIR") {
+                Some(dir) => dir.join("openmw.cfg"),
+                None => bail!("Set OPENMW_CONFIG_DIR (or --openmw-cfg) to the location of openmw.cfg."),
+            },
+        };
+        let pick = |flag: &Option<PathBuf>, var: &str, default: PathBuf| {
+            flag.clone().or_else(|| env_path(var)).unwrap_or(default)
+        };
+        let morrowind_data = pick(&args.morrowind_data, "MORROWIND_DATA_FILES", data_dir.join("Morrowind/Data Files"));
+        let (cache, state, config) = default_dirs();
+        let cache_dir = pick(&args.cache_dir, "MWPIPE_CACHE_DIR", cache);
+        let config_dir = pick(&args.config_dir, "MWPIPE_CONFIG_DIR", config);
+        let ini_default = morrowind_data.parent().unwrap_or(Path::new("/")).join("Morrowind.ini");
+        Ok(Settings {
+            openmw_cfg: cfg,
+            morrowind_ini: env_path("MORROWIND_INI").unwrap_or(ini_default),
+            mods_dir: pick(&args.mods_dir, "MODS_DIR", data_dir.join("ModData")),
+            generated_dir: pick(&args.generated_dir, "GENERATED_DIR", data_dir.join("Generated")),
+            state_dir: pick(&args.state_dir, "MWPIPE_STATE_DIR", state),
+            downloads_dir: pick(&args.downloads_dir, "DOWNLOADS_DIR", cache_dir.join("downloads")),
+            overrides_file: env_path("MWPIPE_OVERRIDES").unwrap_or_else(|| config_dir.join("overrides.json")),
+            morrowind_data,
+            cache_dir,
+            config_dir,
+            data_dir,
+            dry_run: args.dry_run,
+            extract_limit: extract_limit(args.extract_limit)?,
+        })
+    }
+
+    pub fn ensure_dirs(&self) -> Result<()> {
+        for path in [&self.mods_dir, &self.generated_dir, &self.cache_dir, &self.state_dir, &self.downloads_dir] {
+            fs::create_dir_all(path).ctx(path)?;
+        }
+        Ok(())
+    }
+}
+
+/// The extraction limit in bytes, from --extract-limit or MWPIPE_EXTRACT_LIMIT (both in GiB). Default 10 GiB.
+pub fn extract_limit(gib: Option<f64>) -> Result<u64> {
+    extract_limit_from(gib, env("MWPIPE_EXTRACT_LIMIT").as_deref())
+}
+
+fn extract_limit_from(gib: Option<f64>, env_text: Option<&str>) -> Result<u64> {
+    let gib = match gib {
+        Some(gib) => gib,
+        None => match env_text.map(str::trim).filter(|t| !t.is_empty()) {
+            None => DEFAULT_LIMIT as f64 / GIB as f64,
+            Some(text) => text
+                .parse()
+                .map_err(|_| Error::new(format!("MWPIPE_EXTRACT_LIMIT must be a number of GiB, not {text:?}.")))?,
+        },
+    };
+    if gib.is_nan() || gib <= 0.0 {
+        bail!("The extraction limit must be more than 0 GiB.");
+    }
+    Ok((gib * GIB as f64) as u64)
+}
+
+/// Read the Nexus API key. The key does not appear on a command line.
+///
+/// Order: --api-key-file / NEXUS_API_KEY_FILE, Docker secret, NEXUS_API_KEY, stdin, prompt.
+pub fn read_api_key(key_file: Option<&Path>, from_stdin: bool) -> Result<String> {
+    let stdin = std::io::stdin();
+    let tty = stdin.is_terminal();
+    read_api_key_from(key_file, &env, Path::new(SECRET_FILE), from_stdin, &mut stdin.lock(), tty)
+}
+
+fn read_api_key_from(
+    key_file: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+    secret_file: &Path,
+    from_stdin: bool,
+    stdin: &mut dyn BufRead,
+    tty: bool,
+) -> Result<String> {
+    let env_file = env("NEXUS_API_KEY_FILE").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(PathBuf::from);
+    for path in [key_file.map(Path::to_path_buf), env_file, Some(secret_file.to_path_buf())].into_iter().flatten() {
+        if path.is_file() {
+            let key = fs::read_to_string(&path).ctx(&path)?.trim().to_string();
+            if !key.is_empty() {
+                return check_key(&key);
+            }
+        }
+    }
+    if let Some(key) = env("NEXUS_API_KEY").filter(|k| !k.is_empty()) {
+        return check_key(key.trim());
+    }
+    if from_stdin {
+        let mut line = String::new();
+        stdin.read_line(&mut line)?;
+        return check_key(line.trim());
+    }
+    if tty {
+        let key = rpassword::prompt_password("Nexus Mods API key: ")?;
+        return check_key(key.trim());
+    }
+    bail!(
+        "No Nexus API key. Supply a key with a Docker secret, NEXUS_API_KEY_FILE, NEXUS_API_KEY \
+         or --api-key-stdin. Alternatively, run interactively (docker compose run -it)."
+    )
+}
+
+fn check_key(key: &str) -> Result<String> {
+    if key.is_empty() || key.chars().any(char::is_whitespace) {
+        bail!("The Nexus API key is empty or has whitespace.");
+    }
+    Ok(key.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{settings, tmp, touch};
+    use std::collections::HashMap;
+
+    #[test]
+    fn linux_defaults_follow_xdg() {
+        let vars = HashMap::from([
+            ("XDG_CACHE_HOME", "/xdg/cache"),
+            ("XDG_STATE_HOME", "relative/ignored"),
+            ("XDG_CONFIG_HOME", ""),
+        ]);
+        let env = |name: &str| vars.get(name).map(|v| v.to_string());
+        assert_eq!(
+            default_dirs_for(false, Path::new("/home/u"), &env),
+            (
+                PathBuf::from("/xdg/cache/mwpipe"),
+                PathBuf::from("/home/u/.local/state/mwpipe"),
+                PathBuf::from("/home/u/.config/mwpipe")
+            )
+        );
+    }
+
+    #[test]
+    fn macos_defaults() {
+        let (cache, state, config) = default_dirs_for(true, Path::new("/Users/u"), &|_| None);
+        assert_eq!(cache, PathBuf::from("/Users/u/Library/Caches/mwpipe"));
+        assert_eq!(state, config);
+        assert_eq!(state, PathBuf::from("/Users/u/Library/Application Support/mwpipe"));
+    }
+
+    #[test]
+    fn openmw_and_mwpipe_files_are_separate() {
+        let dir = tmp();
+        let s = settings(dir.path());
+        let t = dir.path();
+        assert_eq!(s.downloads_dir, t.join("cache/downloads"));
+        assert_eq!(s.overrides_file, t.join("config/overrides.json"));
+        assert_eq!((s.mods_dir.clone(), s.generated_dir.clone()), (t.join("data/ModData"), t.join("data/Generated")));
+        for path in [&s.downloads_dir, &s.state_dir, &s.config_dir, &s.cache_dir] {
+            assert!(!path.starts_with(&s.data_dir));
+        }
+    }
+
+    #[test]
+    fn limit_from_flag_and_environment() {
+        assert_eq!(extract_limit_from(None, Some("")).unwrap(), 10 << 30);
+        assert_eq!(extract_limit_from(Some(0.5), None).unwrap(), 1 << 29);
+        assert_eq!(extract_limit_from(None, Some("25")).unwrap(), 25 << 30);
+        assert_eq!(extract_limit_from(Some(2.0), Some("25")).unwrap(), 2 << 30); // the flag has priority
+        for bad in ["lots", "0", "-1", "NaN"] {
+            assert!(extract_limit_from(None, Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    fn key(
+        key_file: Option<&Path>,
+        vars: &[(&str, String)],
+        secret: &Path,
+        stdin: &str,
+        from_stdin: bool,
+        tty: bool,
+    ) -> Result<String> {
+        let vars: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        let env = move |name: &str| vars.get(name).cloned();
+        read_api_key_from(key_file, &env, secret, from_stdin, &mut stdin.as_bytes(), tty)
+    }
+
+    #[test]
+    fn key_sources_in_order() {
+        let dir = tmp();
+        let t = dir.path();
+        let none = t.join("no-secret");
+        let from_env = ("NEXUS_API_KEY", "from-env".to_string());
+        let file = touch(&t.join("k"), b"from-file\n");
+        assert_eq!(key(Some(&file), std::slice::from_ref(&from_env), &none, "", false, false).unwrap(), "from-file");
+        assert_eq!(key(None, std::slice::from_ref(&from_env), &none, "", false, false).unwrap(), "from-env");
+        let secret = touch(&t.join("secret"), b"from-secret");
+        assert_eq!(key(None, std::slice::from_ref(&from_env), &secret, "", false, false).unwrap(), "from-secret");
+        let env_file = touch(&t.join("envfile"), b"from-env-file");
+        let vars = [from_env.clone(), ("NEXUS_API_KEY_FILE", env_file.display().to_string())];
+        assert_eq!(key(None, &vars, &secret, "", false, false).unwrap(), "from-env-file");
+        let empty = touch(&t.join("empty"), b"\n");
+        assert_eq!(key(Some(&empty), &[from_env], &none, "", false, false).unwrap(), "from-env");
+        assert_eq!(key(None, &[], &none, "from-stdin\nsecond line\n", true, false).unwrap(), "from-stdin");
+        let bad = touch(&t.join("bad"), b"two words");
+        assert!(key(Some(&bad), &[], &none, "", false, false).is_err());
+        let err = key(None, &[], &none, "", false, false).unwrap_err();
+        assert!(err.message.contains("No Nexus API key"));
+    }
+}

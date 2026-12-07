@@ -1,0 +1,271 @@
+//! Wrappers for the external tools in the image.
+//!
+//! All tools read the same openmw.cfg. The code exports OPENMW_CONFIG for every tool. It also gives the path
+//! to a tool if the tool has a flag for it. To set the location of a tool outside the container, use environment
+//! variables (PLOX_BIN, DELTA_PLUGIN_BIN, ...).
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::bail;
+use crate::util::{Context, Result, file_name, remove_tree, which};
+
+pub const DELTA_OUTPUT: &str = "delta-merged.omwaddon";
+pub const GROUNDCOVER_DELETED: &str = "deleted_groundcover.omwaddon";
+pub const GROUNDCOVER_PLUGIN: &str = "groundcover.omwaddon";
+pub const LIGHTS_OUTPUT: &str = "Lumenaire.omwaddon";
+pub const GENERATED_CONTENT: &[&str] = &[DELTA_OUTPUT, GROUNDCOVER_DELETED, LIGHTS_OUTPUT];
+/// Read by plox next to the downloaded mlox_base/mlox_user, never overwritten.
+pub const PLOX_USER_RULES: &str = "mlox_my_rules.txt";
+
+/// The program of a tool: the environment variable, if it is set, or the name in PATH.
+pub fn bin(tool: &str) -> String {
+    let (var, default) = match tool {
+        "plox" => ("PLOX_BIN", "plox"),
+        "delta" => ("DELTA_PLUGIN_BIN", "delta_plugin"),
+        "gocoverify" => ("GOCOVERIFY_BIN", "gocoverify"),
+        "lumenaire" => ("LUMENAIRE_BIN", "lumenaire"),
+        "tes3cmd" => ("TES3CMD_BIN", "tes3cmd"),
+        other => (other, other),
+    };
+    std::env::var(var).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+/// Runs an external tool. Tests replace it.
+pub trait Runner {
+    /// Run `cmd` in `cwd` with OPENMW_CONFIG=`cfg`. In a dry run, only log the command.
+    fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, dry_run: bool) -> Result<()>;
+}
+
+/// Runs the tools as processes.
+pub struct SystemRunner;
+
+impl Runner for SystemRunner {
+    fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, dry_run: bool) -> Result<()> {
+        if which(&cmd[0]).is_none() {
+            bail!("{} is not installed (do you run mwpipe inside the container?)", cmd[0]);
+        }
+        log::info!("$ {}", cmd.join(" "));
+        if dry_run {
+            return Ok(());
+        }
+        let status = Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .current_dir(cwd)
+            .env("OPENMW_CONFIG", cfg)
+            .status()
+            .map_err(|err| crate::util::Error::new(format!("{}: {err}", cmd[0])))?;
+        if !status.success() {
+            let code = status.code().map_or_else(|| "a signal".to_string(), |c| c.to_string());
+            bail!("{} failed with exit code {code}", file_name(Path::new(&cmd[0])));
+        }
+        Ok(())
+    }
+}
+
+fn strings(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|s| s.to_string()).collect()
+}
+
+fn path(p: &Path) -> String {
+    p.display().to_string()
+}
+
+/// Extra flags from an environment variable, for example LUMENAIRE_ARGS="--negative-lights preserve".
+fn extra(var: &str) -> Vec<String> {
+    std::env::var(var).ok().and_then(|v| shlex::split(&v)).unwrap_or_default()
+}
+
+pub fn plox_sort(runner: &dyn Runner, cfg: &Path, work_dir: &Path, dry_run: bool, rules: &[String]) -> Result<()> {
+    // plox downloads the mlox rules into ./mlox. Run it from a persistent (cache) directory.
+    if !dry_run {
+        fs::create_dir_all(work_dir).ctx(work_dir)?;
+        let rules_file = work_dir.join("mlox").join(PLOX_USER_RULES);
+        if rules.is_empty() {
+            let _ = fs::remove_file(&rules_file);
+        } else {
+            fs::create_dir_all(work_dir.join("mlox")).ctx(work_dir)?;
+            fs::write(&rules_file, rules.join("\n\n") + "\n").ctx(&rules_file)?;
+        }
+    }
+    let cmd = [bin("plox")]
+        .into_iter()
+        .chain(strings(&["--non-interactive", "--game", "openmw", "sort"]))
+        .collect::<Vec<_>>();
+    runner.run(&cmd, cfg, work_dir, dry_run)
+}
+
+pub fn delta_merge(runner: &dyn Runner, cfg: &Path, out_dir: &Path, skip: &[String], dry_run: bool) -> Result<()> {
+    let mut cmd = vec![bin("delta"), "-c".into(), path(cfg), "merge".into()];
+    for record in skip {
+        cmd.extend(["--skip".to_string(), record.clone()]);
+    }
+    cmd.push(path(&out_dir.join(DELTA_OUTPUT)));
+    runner.run(&cmd, cfg, out_dir, dry_run)
+}
+
+/// Change static grass to OpenMW groundcover. Write both plugins and a meshes/ folder to out_dir.
+pub fn gocoverify(runner: &dyn Runner, cfg: &Path, out_dir: &Path, dry_run: bool) -> Result<()> {
+    let mut cmd = vec![bin("gocoverify"), "--openmw-config".into(), path(cfg), "--output-dir".into(), path(out_dir)];
+    cmd.extend(extra("GOCOVERIFY_ARGS"));
+    runner.run(&cmd, cfg, out_dir, dry_run)
+}
+
+/// Light fixes (Go port of waza_lightfixes). Write Lumenaire.omwaddon (and Meshes/ with -ef).
+pub fn lumenaire(
+    runner: &dyn Runner,
+    cfg: &Path,
+    out_dir: &Path,
+    settings: &Path,
+    enlightened_flames: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let mut cmd = vec![
+        bin("lumenaire"),
+        "--config".into(),
+        path(settings),
+        "--openmw-config".into(),
+        path(cfg),
+        "--output-dir".into(),
+        path(out_dir),
+    ];
+    if enlightened_flames {
+        cmd.push("--enlightened-flames".into());
+    }
+    cmd.extend(extra("LUMENAIRE_ARGS"));
+    runner.run(&cmd, cfg, out_dir, dry_run)
+}
+
+/// Clean the plugins in place with `tes3cmd clean`. The originals go to `backup_dir`.
+///
+/// tes3cmd finds masters only in a "Data Files" folder next to a Morrowind.ini. Because of this, the code
+/// makes a fake Morrowind install from symlinks in `workspace` (which also keeps its cache).
+/// Return the plugins that changed.
+pub fn tes3cmd_clean(
+    runner: &dyn Runner,
+    plugins: &[PathBuf],
+    all_plugins: &[PathBuf],
+    workspace: &Path,
+    backup_dir: &Path,
+    dry_run: bool,
+) -> Result<Vec<PathBuf>> {
+    let data_files = workspace.join("Data Files");
+    remove_tree(&data_files)?;
+    fs::create_dir_all(&data_files).ctx(&data_files)?;
+    fs::write(workspace.join("Morrowind.ini"), "[Game Files]\n").ctx(workspace)?;
+    for plugin in all_plugins {
+        let link = data_files.join(plugin.file_name().unwrap_or_default());
+        let _ = fs::remove_file(&link);
+        symlink(plugin, &link).ctx(&link)?;
+    }
+    let mut changed = Vec::new();
+    for plugin in plugins {
+        let name = file_name(plugin);
+        let work = data_files.join(&name);
+        let _ = fs::remove_file(&work);
+        fs::copy(plugin, &work).ctx(plugin)?;
+        runner.run(&[bin("tes3cmd"), "clean".into(), "--overwrite".into(), name], workspace, &data_files, dry_run)?;
+        if !dry_run && fs::read(&work).ctx(&work)? != fs::read(plugin).ctx(plugin)? {
+            fs::create_dir_all(backup_dir).ctx(backup_dir)?;
+            fs::copy(plugin, backup_dir.join(plugin.file_name().unwrap_or_default())).ctx(plugin)?;
+            fs::copy(&work, plugin).ctx(plugin)?;
+            changed.push(plugin.clone());
+        }
+        fs::remove_file(&work).ctx(&work)?;
+        symlink(plugin, &work).ctx(&work)?;
+    }
+    remove_tree(&data_files)?;
+    Ok(changed)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::testutil::{tmp, touch};
+    use std::cell::RefCell;
+
+    /// A `Runner` that calls a closure and records each command.
+    pub struct FnRunner<F: Fn(&[String], &Path, &Path) -> Result<()>> {
+        pub f: F,
+        pub calls: RefCell<Vec<Vec<String>>>,
+    }
+
+    impl<F: Fn(&[String], &Path, &Path) -> Result<()>> FnRunner<F> {
+        pub fn new(f: F) -> Self {
+            FnRunner { f, calls: RefCell::new(Vec::new()) }
+        }
+
+        pub fn names(&self) -> Vec<String> {
+            self.calls.borrow().iter().map(|c| file_name(Path::new(&c[0]))).collect()
+        }
+    }
+
+    impl<F: Fn(&[String], &Path, &Path) -> Result<()>> Runner for FnRunner<F> {
+        fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, _dry_run: bool) -> Result<()> {
+            self.calls.borrow_mut().push(cmd.to_vec());
+            (self.f)(cmd, cfg, cwd)
+        }
+    }
+
+    #[test]
+    fn changed_plugin_is_backed_up_and_replaced() {
+        let dir = tmp();
+        let t = dir.path();
+        let changed = touch(&t.join("mods/Changed.esp"), b"old");
+        let same = touch(&t.join("mods/Same.esp"), b"same");
+        let master = touch(&t.join("mods/Master.esm"), b"m");
+        let runner = FnRunner::new(|cmd: &[String], _: &Path, cwd: &Path| {
+            if cmd.last().unwrap() == "Changed.esp" {
+                fs::write(cwd.join("Changed.esp"), "cleaned").unwrap();
+            }
+            Ok(())
+        });
+        let all = [changed.clone(), same.clone(), master];
+        let result =
+            tes3cmd_clean(&runner, &[changed.clone(), same.clone()], &all, &t.join("ws"), &t.join("backup"), false)
+                .unwrap();
+        assert_eq!(result, vec![changed.clone()]);
+        assert_eq!(fs::read(&changed).unwrap(), b"cleaned");
+        assert_eq!(fs::read(t.join("backup/Changed.esp")).unwrap(), b"old");
+        assert!(!t.join("backup/Same.esp").exists());
+        assert_eq!(fs::read(&same).unwrap(), b"same");
+        assert_eq!(runner.calls.borrow().len(), 2);
+        assert!(!t.join("ws/Data Files").exists());
+        assert!(t.join("ws/Morrowind.ini").exists());
+    }
+
+    #[test]
+    fn dry_run_changes_nothing() {
+        let dir = tmp();
+        let t = dir.path();
+        let plugin = touch(&t.join("mods/A.esp"), b"old");
+        let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
+        let result = tes3cmd_clean(
+            &runner,
+            std::slice::from_ref(&plugin),
+            std::slice::from_ref(&plugin),
+            &t.join("ws"),
+            &t.join("backup"),
+            true,
+        )
+        .unwrap();
+        assert!(result.is_empty());
+        assert_eq!(fs::read(&plugin).unwrap(), b"old");
+        assert!(!t.join("backup").exists());
+    }
+
+    #[test]
+    fn rules_file_written_and_removed() {
+        let dir = tmp();
+        let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
+        let work = dir.path().join("work");
+        let cfg = dir.path().join("openmw.cfg");
+        plox_sort(&runner, &cfg, &work, false, &["[Order]\na.esm\nb.esm".to_string()]).unwrap();
+        let rules = work.join("mlox").join(PLOX_USER_RULES);
+        assert_eq!(fs::read_to_string(&rules).unwrap(), "[Order]\na.esm\nb.esm\n");
+        plox_sort(&runner, &cfg, &work, false, &[]).unwrap();
+        assert!(!rules.exists());
+    }
+}

@@ -1,7 +1,4 @@
 .env
 secrets/
-__pycache__/
-*.pyc
+/target/
 .DS_Store
-test-results/
-.coverage

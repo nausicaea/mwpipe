@@ -1,0 +1,398 @@
+//! Tests for the shell scripts and for the security settings in compose.yaml, the Dockerfile and the workflows.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use regex::Regex;
+use sha2::{Digest, Sha256};
+
+const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+/// `docker info` writes $FAKE_INFO (the runtime type); other commands are logged with the IDs.
+const FAKE_DOCKER: &str = "#!/bin/sh\n[ \"$1\" = info ] && { printf \"%s\\n\" \"${FAKE_INFO:-}\"; exit 0; }\n\
+    printf \"%s\\n\" \"$*\" >> \"$FAKE_LOG\"\nprintf \"PUID=%s PGID=%s\\n\" \"$PUID\" \"$PGID\" >> \"$FAKE_LOG\"\n";
+/// Every download is "data". The first match of `case` can change that.
+const WRITE_DATA: &str = "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && printf data > \"$2\"; shift; done\n";
+
+fn root(path: &str) -> PathBuf {
+    Path::new(ROOT).join(path)
+}
+
+fn read(path: &str) -> String {
+    fs::read_to_string(root(path)).unwrap()
+}
+
+fn executable(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Run `sh script args` with only the given environment, and PATH with `bin` first.
+fn sh(script: &Path, args: &[&str], bin: &Path, env: &[(&str, &str)], cwd: Option<&Path>) -> Output {
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let mut cmd = Command::new("sh");
+    cmd.arg(script).args(args).env_clear().env("PATH", path).envs(env.iter().copied()).stdin(Stdio::null());
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.output().unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn id(flag: &str) -> String {
+    String::from_utf8(Command::new("id").arg(flag).output().unwrap().stdout).unwrap().trim().to_string()
+}
+
+// -- mwpipe.sh -------------------------------------------------------------------------------------
+
+struct Wrapper {
+    dir: tempfile::TempDir,
+}
+
+impl Wrapper {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("project")).unwrap();
+        fs::copy(root("mwpipe.sh"), dir.path().join("project/mwpipe.sh")).unwrap();
+        executable(&dir.path().join("bin/docker"), FAKE_DOCKER);
+        Wrapper { dir }
+    }
+
+    fn project(&self) -> PathBuf {
+        self.dir.path().join("project")
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.path().join("docker.log")
+    }
+
+    fn with_env_file(self) -> Self {
+        fs::write(self.project().join(".env"), "").unwrap();
+        self
+    }
+
+    fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
+        let (log, home) = (self.log(), self.dir.path().display().to_string());
+        let mut env = vec![("FAKE_LOG", log.to_str().unwrap()), ("HOME", home.as_str())];
+        env.extend_from_slice(extra);
+        sh(&self.project().join("mwpipe.sh"), args, &self.dir.path().join("bin"), &env, None)
+    }
+
+    fn log_text(&self) -> String {
+        fs::read_to_string(self.log()).unwrap()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.log_text().lines().filter(|l| !l.starts_with("PUID=")).map(String::from).collect()
+    }
+}
+
+#[test]
+fn scripts_have_valid_syntax() {
+    for script in ["mwpipe.sh", "docker/fetch-gitlab-tool.sh", "docker/update-tool-hashes.sh"] {
+        let output = Command::new("sh").arg("-n").arg(root(script)).output().unwrap();
+        assert!(output.status.success(), "{script}: {}", stderr(&output));
+    }
+}
+
+#[test]
+fn missing_env_file_is_an_error() {
+    let w = Wrapper::new();
+    let output = w.run(&["run"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("cp .env.example .env"));
+    assert!(!w.log().exists());
+}
+
+#[test]
+fn secret_file_is_created_private_and_empty() {
+    let w = Wrapper::new().with_env_file();
+    assert!(w.run(&["run"], &[]).status.success());
+    let secret = w.project().join("secrets/nexus_api_key");
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "");
+    assert_eq!(fs::metadata(&secret).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn existing_secret_is_not_changed_and_path_can_be_set() {
+    let w = Wrapper::new().with_env_file();
+    let secret = w.project().join("mykey");
+    fs::write(&secret, "KEY").unwrap();
+    assert!(w.run(&["run"], &[("NEXUS_API_KEY_SECRET", secret.to_str().unwrap())]).status.success());
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "KEY");
+    assert!(!w.project().join("secrets").exists());
+}
+
+#[test]
+fn default_builds_locally_and_passes_arguments_and_ids() {
+    let w = Wrapper::new().with_env_file();
+    assert!(w.run(&["run", "--dry-run", "a b"], &[]).status.success());
+    assert_eq!(w.calls(), ["compose run --rm -T --build mwpipe run --dry-run a b"]);
+    assert!(w.log_text().contains(&format!("PUID={} PGID={}", id("-u"), id("-g"))));
+}
+
+#[test]
+fn rootless_docker_and_podman_use_container_root() {
+    for info in [r#"["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]"#, "true"] {
+        let w = Wrapper::new().with_env_file();
+        assert!(w.run(&["run"], &[("FAKE_INFO", info)]).status.success());
+        assert!(w.log_text().contains("PUID=0 PGID=0"), "{info}");
+    }
+}
+
+#[test]
+fn ids_from_the_environment_are_kept() {
+    let w = Wrapper::new().with_env_file();
+    assert!(w.run(&["run"], &[("FAKE_INFO", "true"), ("PUID", "1234"), ("PGID", "5678")]).status.success());
+    assert!(w.log_text().contains("PUID=1234 PGID=5678"));
+}
+
+#[test]
+fn published_image_is_pulled_and_not_built() {
+    let w = Wrapper::new().with_env_file();
+    assert!(w.run(&["postprocess"], &[("MWPIPE_IMAGE", "ghcr.io/x/mwpipe:latest")]).status.success());
+    assert_eq!(w.calls(), ["compose pull --quiet mwpipe", "compose run --rm -T mwpipe postprocess"]);
+}
+
+// -- docker/fetch-gitlab-tool.sh -------------------------------------------------------------------
+
+/// The script downloads to a fixed file in /tmp, so these tests must not run at the same time.
+static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Run the fetch script with a fake curl. `arch` "" leaves TARGETARCH unset.
+fn fetch(curl: Option<&str>, args: &[&str], arch: &str) -> Output {
+    let _lock = FETCH.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    if let Some(body) = curl {
+        executable(&dir.path().join("curl"), &format!("#!/bin/sh\n{body}"));
+    }
+    let home = dir.path().display().to_string();
+    let mut env = vec![("HOME", home.as_str())];
+    if !arch.is_empty() {
+        env.push(("TARGETARCH", arch));
+    }
+    let output = sh(&root("docker/fetch-gitlab-tool.sh"), args, dir.path(), &env, None);
+    let _ = fs::remove_file("/tmp/tool-linux-amd64.zip"); // the download of the script
+    output
+}
+
+#[test]
+fn build_without_buildkit_is_an_error() {
+    let output = fetch(None, &["tool", "1.0"], "");
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("TARGETARCH"));
+}
+
+#[test]
+fn missing_ci_artifact_is_reported() {
+    let output = fetch(Some("exit 22\n"), &["tool", "1.0"], "amd64");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("No CI artifact for tool 1.0"));
+}
+
+#[test]
+fn checksum_mismatch_stops_the_install() {
+    let output = fetch(Some(WRITE_DATA), &["tool", "1.0", &"0".repeat(64)], "amd64");
+    assert!(!output.status.success());
+    assert!(!Path::new("/out/tool").exists());
+}
+
+#[test]
+fn print_sha256_writes_dockerfile_args() {
+    let curl = format!("case \"$*\" in *sha256sum*) exit 22;; esac\n{WRITE_DATA}");
+    let output = fetch(Some(&curl), &["--print-sha256", "tool", "1.0"], "");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let digest = sha256_hex(b"data");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [format!("ARG TOOL_SHA256_AMD64={digest}"), format!("ARG TOOL_SHA256_ARM64={digest}")]
+    );
+}
+
+#[test]
+fn print_sha256_stops_if_the_published_checksum_differs() {
+    let curl = format!("case \"$*\" in *sha256sum*) echo \"{}  x\"; exit 0;; esac\n{WRITE_DATA}", "0".repeat(64));
+    let output = fetch(Some(&curl), &["--print-sha256", "tool", "1.0"], "");
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("not the same"));
+}
+
+// -- docker/update-tool-hashes.sh (the renovate-hashes workflow uses it on Renovate branches) ------
+
+fn tool_dockerfile(gocoverify: &str) -> String {
+    let zero = "0".repeat(64);
+    format!(
+        "ARG GOCOVERIFY_VERSION={gocoverify}\nARG GOCOVERIFY_SHA256_AMD64={zero}\nARG GOCOVERIFY_SHA256_ARM64={zero}\n\
+         ARG LUMENAIRE_VERSION=1.0\nARG LUMENAIRE_SHA256_AMD64={zero}\nARG LUMENAIRE_SHA256_ARM64={zero}\n"
+    )
+}
+
+/// A git repository with the base Dockerfile committed, and a fake curl (every zip is "data", no checksum files).
+struct HashRepo {
+    dir: tempfile::TempDir,
+}
+
+impl HashRepo {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        executable(
+            &dir.path().join("bin/curl"),
+            &format!("#!/bin/sh\ncase \"$*\" in *sha256sum*) exit 22;; esac\n{WRITE_DATA}"),
+        );
+        let repo = HashRepo { dir };
+        fs::create_dir(repo.repo()).unwrap();
+        repo.git(&["init", "-q"]);
+        fs::write(repo.dockerfile(), tool_dockerfile("1.0")).unwrap();
+        repo.git(&["add", "Dockerfile"]);
+        repo.git(&["commit", "-qm", "base"]);
+        repo
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.dir.path().join("repo")
+    }
+
+    fn dockerfile(&self) -> PathBuf {
+        self.repo().join("Dockerfile")
+    }
+
+    fn git(&self, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(self.repo())
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn run(&self) -> Output {
+        let home = self.dir.path().display().to_string();
+        sh(
+            &root("docker/update-tool-hashes.sh"),
+            &["HEAD"],
+            &self.dir.path().join("bin"),
+            &[("HOME", &home)],
+            Some(&self.repo()),
+        )
+    }
+}
+
+#[test]
+fn only_the_tool_with_a_new_version_gets_new_values() {
+    let r = HashRepo::new();
+    fs::write(r.dockerfile(), tool_dockerfile("1.1")).unwrap();
+    let output = r.run();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let digest = sha256_hex(b"data");
+    let text = fs::read_to_string(r.dockerfile()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.contains(&format!("ARG GOCOVERIFY_SHA256_AMD64={digest}").as_str()));
+    assert!(lines.contains(&format!("ARG GOCOVERIFY_SHA256_ARM64={digest}").as_str()));
+    assert!(lines.contains(&format!("ARG LUMENAIRE_SHA256_AMD64={}", "0".repeat(64)).as_str())); // the version did not change
+}
+
+#[test]
+fn no_version_change_changes_nothing() {
+    let r = HashRepo::new();
+    let output = r.run();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(r.dockerfile()).unwrap(), tool_dockerfile("1.0"));
+}
+
+#[test]
+fn a_missing_sha256_arg_is_an_error() {
+    let r = HashRepo::new();
+    fs::write(r.dockerfile(), tool_dockerfile("1.1").replace("GOCOVERIFY_SHA256_ARM64", "X")).unwrap();
+    let output = r.run();
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("has no ARG GOCOVERIFY_SHA256_ARM64"));
+}
+
+// -- workflows -------------------------------------------------------------------------------------
+
+#[test]
+fn a_run_on_a_renovate_branch_does_not_publish() {
+    let docker = read(".github/workflows/docker.yml");
+    let publish = "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' \
+                   && github.ref_name == github.event.repository.default_branch)";
+    assert_eq!(docker.matches(publish).count(), 2); // env.PUBLISH and the merge job
+    assert!(!docker.contains("github.event_name != 'pull_request'"));
+}
+
+#[test]
+fn renovate_ignores_the_commits_of_the_hash_workflow() {
+    let workflow = read(".github/workflows/renovate-hashes.yml");
+    let email = "41898282+github-actions[bot]@users.noreply.github.com";
+    assert!(workflow.contains(email));
+    assert!(read("renovate.json5").contains(email));
+    assert!(workflow.contains("startsWith(github.head_ref, 'renovate/')"));
+    assert!(workflow.contains("gh workflow run docker.yml"));
+}
+
+// -- container hardening (the README promises these limits, so a change to them must break a test) --
+
+#[test]
+fn compose_limits() {
+    let compose = read("compose.yaml");
+    for setting in ["read_only: true", "cap_drop: [ALL]", r#"security_opt: ["no-new-privileges:true"]"#] {
+        assert!(compose.contains(setting), "{setting}");
+    }
+}
+
+#[test]
+fn compose_config_files_are_mounted_read_only_by_the_compose_configs_feature() {
+    let compose = read("compose.yaml");
+    assert!(compose.contains("MWPIPE_OVERRIDES: /config/overrides.json"));
+    assert!(!compose.contains("privileged"));
+}
+
+#[test]
+fn image_runs_as_a_normal_user() {
+    let dockerfile = read("Dockerfile");
+    let users: Vec<&str> = dockerfile.lines().filter(|l| l.starts_with("USER ")).collect();
+    assert_eq!(users, ["USER modder"]);
+    assert!(dockerfile.lines().any(|l| l.starts_with("RUN adduser -D -u 1000 modder")));
+}
+
+#[test]
+fn base_images_are_pinned_by_digest() {
+    let digest = Regex::new(r"@sha256:[0-9a-f]{64}").unwrap();
+    for line in read("Dockerfile").lines().filter(|l| l.starts_with("FROM ") && !l.contains("scratch")) {
+        assert!(digest.is_match(line), "{line}");
+    }
+}
+
+#[test]
+fn tools_are_pinned_by_commit_and_sha256() {
+    let dockerfile = read("Dockerfile");
+    assert!(!dockerfile.contains("--tag")); // a tag can move; cargo install uses --rev
+    for tool in ["DELTA_PLUGIN", "PLOX"] {
+        assert!(Regex::new(&format!(r"ARG {tool}_COMMIT=[0-9a-f]{{40}}\n")).unwrap().is_match(&dockerfile), "{tool}");
+        assert!(dockerfile.contains(&format!("--rev \"${tool}_COMMIT\"")), "{tool}");
+    }
+    for tool in ["GOCOVERIFY", "LUMENAIRE"] {
+        for arch in ["AMD64", "ARM64"] {
+            let arg = Regex::new(&format!(r"ARG {tool}_SHA256_{arch}=[0-9a-f]{{64}}\n")).unwrap();
+            assert!(arg.is_match(&dockerfile), "{tool} {arch}");
+        }
+    }
+}
+
+#[test]
+fn mwpipe_is_built_from_the_locked_sources() {
+    let dockerfile = read("Dockerfile");
+    assert!(dockerfile.contains("cargo build --release --locked"));
+    assert!(dockerfile.contains(r#"ENTRYPOINT ["mwpipe"]"#));
+}

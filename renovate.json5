@@ -43,11 +43,6 @@
 
   packageRules: [
     {
-      // The python image and .python-version (used by CI) must move together.
-      matchPackageNames: ["python"],
-      groupName: "python",
-    },
-    {
       // These tools come from GitLab CI artifacts; a new tag can lack one, and the pinned SHA-256 values change.
       matchDatasources: ["gitlab-tags"],
       matchPackageNames: ["modding-openmw/gocoverify", "modding-openmw/lumenaire"],
