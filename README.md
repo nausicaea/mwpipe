@@ -342,6 +342,7 @@ Code map (`src/`):
 
 | File | Contents |
 | --- | --- |
+| `main.rs`, `lib.rs` | the binary calls `cli::main`; the library declares the modules |
 | `cli.rs` | arguments |
 | `settings.rs` | paths and secrets |
 | `nexus.rs` | Nexus API |
@@ -354,7 +355,8 @@ Code map (`src/`):
 | `textures.rs` | missing texture report |
 | `tools.rs` | external tools |
 | `pipeline.rs` | steps |
-| `util.rs` | shared helpers (errors, paths, JSON, URLs) |
+| `json.rs` | serde helpers for JSON with mixed types |
+| `util.rs` | shared helpers (errors, logging, paths, JSON files, URLs) |
 
 The unit tests are next to the code. `tests/scripts.rs` tests the shell scripts, the workflows and the
 container settings. The built-in Lumenaire defaults and the fallback key list are in `data/`.
