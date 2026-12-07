@@ -290,3 +290,21 @@ fn an_unknown_list_names_the_lists() {
 fn urls_get_an_encoded_path(#[case] url: &str, #[case] expected: &str) {
     assert_eq!(encode_url(url), expected);
 }
+
+#[test]
+fn a_missing_preview_is_not_a_warning() {
+    let http = UrlHttp::default();
+    let client = fake_nexus();
+    let importer = Importer {
+        http: &http,
+        client: &client,
+        files: RefCell::new(HashMap::new()),
+        previews: RefCell::new(HashMap::new()),
+        missing_previews: Cell::new(0),
+        problems: RefCell::new(Vec::new()),
+    };
+    let (preview, logs) = crate::util::capture_logs(|| importer.preview(PREVIEW_A));
+    assert!(preview.is_none());
+    assert_eq!(importer.missing_previews.get(), 1);
+    assert!(logs.iter().all(|(level, _)| *level > log::Level::Warn), "{logs:?}");
+}

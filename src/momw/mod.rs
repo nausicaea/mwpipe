@@ -20,7 +20,7 @@
 //! The JSON is untrusted. The import refuses paths with "..", and texts that would change the meaning of a
 //! mod list line.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -250,6 +250,7 @@ struct Importer<'a> {
     client: &'a dyn Nexus,
     files: RefCell<HashMap<(String, ModId), Vec<ModFile>>>,
     previews: RefCell<HashMap<String, Option<Preview>>>,
+    missing_previews: Cell<usize>, // Nexus files without a content preview (HTTP 404)
     problems: RefCell<Vec<String>>,
 }
 
@@ -275,6 +276,12 @@ impl Importer<'_> {
         let preview = if host.ends_with(PREVIEW_HOST_SUFFIX) {
             match get_json::<Value>(self.http, &encode_url(link), JSON_LIMIT) {
                 Ok(value) => Some(Preview::parse(&value)),
+                // Nexus has no content preview for many older files.
+                Err(err) if err.to_string().starts_with("HTTP 404 ") => {
+                    log::debug!("no content preview: {err}");
+                    self.missing_previews.set(self.missing_previews.get() + 1);
+                    None
+                }
                 Err(err) => {
                     log::warn!("content preview not read: {err}");
                     None
@@ -519,6 +526,7 @@ pub fn import_list(http: &dyn Http, client: &dyn Nexus, list: &str) -> Result<St
         client,
         files: RefCell::new(HashMap::new()),
         previews: RefCell::new(HashMap::new()),
+        missing_previews: Cell::new(0),
         problems: RefCell::new(Vec::new()),
     };
     let mut body = Vec::new();
@@ -557,6 +565,10 @@ pub fn import_list(http: &dyn Http, client: &dyn Nexus, list: &str) -> Result<St
         head.push(format!("# {problems} problems. Search for '# !' and correct these lines manually."));
     }
     head.push(String::new());
+    let missing = importer.missing_previews.get();
+    if missing > 0 {
+        log::info!("Nexus has no content preview for {missing} files; the data paths of their mods are not certain");
+    }
     log::info!("imported {} mods of the list {name}; {problems} problems", mods.len() - skipped);
     Ok(head.into_iter().chain(body).collect::<Vec<_>>().join("\n") + "\n")
 }
