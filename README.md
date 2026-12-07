@@ -348,8 +348,8 @@ Code map (`src/`):
 | `main.rs`, `lib.rs` | the binary calls `cli::main`; the library declares the modules |
 | `cli.rs` | arguments |
 | `settings.rs` | paths and secrets |
-| `nexus.rs` | Nexus API |
-| `modlist.rs`, `publish.rs` | change a mod list to a collection |
+| `nexus/` | Nexus API (`http.rs`: requests, redirects, downloads) |
+| `modlist.rs`, `publish/` | change a mod list to a collection (`resolve.rs`, `manifest.rs`) |
 | `archives.rs` | extraction |
 | `install.rs` | detection of data folders |
 | `fomod.rs` | FOMOD |
@@ -357,11 +357,11 @@ Code map (`src/`):
 | `openmw_cfg.rs` | config file |
 | `textures.rs` | missing texture report |
 | `tools.rs` | external tools |
-| `pipeline.rs` | steps |
+| `pipeline/` | the steps (`steps.rs`) and plugin files (`plugins.rs`) |
 | `json.rs` | serde helpers for JSON with mixed types |
 | `util.rs` | shared helpers (errors, logging, paths, JSON files, URLs) |
 
-The unit tests are next to the code. `tests/scripts.rs` tests the shell scripts, the workflows and the
+The unit tests are next to the code (in a module folder: `tests.rs`). `tests/scripts.rs` tests the shell scripts, the workflows and the
 container settings. The built-in Lumenaire defaults and the fallback key list are in `data/`.
 
 ## Dependency updates and releases

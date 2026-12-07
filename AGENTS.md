@@ -22,14 +22,14 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 
 | Path | Contents |
 | --- | --- |
-| `src/main.rs`, `src/lib.rs` | The binary calls `cli::main`. The library declares the modules. |
+| `src/main.rs`, `src/lib.rs` | The binary calls `cli::main`. The library exports only `cli::main`. |
 | `src/cli.rs` | Arguments (clap). The doc comments are the `--help` text. |
-| `src/pipeline.rs` | The steps (`Step`) and the driver `Pipeline::run`. |
-| `src/nexus.rs` | The Nexus APIs (v1, v3, GraphQL) behind the trait `Nexus`. |
+| `src/pipeline/` | `Pipeline` and the driver `run` (`mod.rs`), the steps (`steps.rs`), plugin files (`plugins.rs`). |
+| `src/nexus/` | The Nexus APIs (v1, v3, GraphQL) behind the trait `Nexus`; HTTP and downloads in `http.rs`. |
 | `src/collection.rs`, `src/json.rs` | `collection.json`, `overrides.json` and the serde helpers for them. |
 | `src/archives.rs`, `src/install.rs`, `src/fomod.rs` | Extraction, data folders and FOMOD installers. |
 | `src/openmw_cfg.rs`, `src/tools.rs`, `src/textures.rs` | `openmw.cfg`, the external tools and the texture report. |
-| `src/modlist.rs`, `src/publish.rs` | `build-collection`: a mod list to a collection. |
+| `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util.rs`, `src/settings.rs` | Errors, logging, paths, JSON files; the settings and their defaults. |
 | `src/testutil.rs` | Test helpers: `FakeClient` (no network), `pipeline()`, `make_zip()`. |
 | `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `compose.yaml`, the `Dockerfile` and the workflows. |

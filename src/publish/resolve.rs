@@ -133,7 +133,7 @@ fn existing(downloads: &Path, names: &[String], size: Option<u64>) -> Option<Pat
         .find(|p| p.is_file() && size.is_none_or(|s| fs::metadata(p).is_ok_and(|m| m.len() == s)))
 }
 
-/// Earlier downloads of a direct URL: '<stem>' or '<stem>.<suffix>' (the code finds the suffix later).
+/// Earlier downloads of a direct URL: `<stem>` or `<stem>.<suffix>` (the code finds the suffix later).
 fn direct_candidates(downloads: &Path, stem: &str) -> Vec<String> {
     let mut names: Vec<String> = crate::util::sorted_dir(downloads)
         .into_iter()

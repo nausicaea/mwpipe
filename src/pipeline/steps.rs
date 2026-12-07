@@ -554,7 +554,7 @@ pub(super) fn spec_hash(module: &Mod, archive_md5: &str) -> String {
     hex(&Sha256::digest(py_json(&spec).as_bytes()))[..16].to_string()
 }
 
-/// Return true if settings.cfg has `enabled = true` in its [Groundcover] section.
+/// Return true if settings.cfg has `enabled = true` in its `[Groundcover]` section.
 pub(super) fn groundcover_enabled(settings_cfg: &Path) -> bool {
     let Ok(bytes) = fs::read(settings_cfg) else { return false };
     let text = String::from_utf8_lossy(&bytes);
