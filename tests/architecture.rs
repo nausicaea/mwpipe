@@ -65,3 +65,19 @@ fn module_does_not_use(#[case] module: &str, #[case] forbidden: &[&str]) {
     }
     assert!(errors.is_empty(), "forbidden module dependencies (ADR 0009):\n{}", errors.join("\n"));
 }
+
+/// `publish` uses the install flow only through `pipeline::run_collection` and `pipeline::Workspace`.
+#[rstest]
+#[case::publish("publish", &["Pipeline", "ClientFactory"])]
+fn module_does_not_name(#[case] module: &str, #[case] forbidden: &[&str]) {
+    let mut errors = Vec::new();
+    for file in sources(module) {
+        let text = fs::read_to_string(&file).unwrap();
+        for name in forbidden {
+            if Regex::new(&format!(r"\b{name}\b")).unwrap().is_match(&text) {
+                errors.push(format!("{} names {name}", file.display()));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "forbidden names (ADR 0009):\n{}", errors.join("\n"));
+}
