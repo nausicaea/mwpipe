@@ -286,6 +286,8 @@ The step does these things:
    with all sample rates and bit rates. A line fails if the server sends a different format.
 
 The step keeps the audio in the cache, thus a second run sends only new or changed lines.
+For a test run, set `limit` in `[lines]` (for example `limit = 50`): the step then makes at most that many
+texts, with one line of each voice first. The next run continues from the cache.
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
 removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
 whose speaker it cannot find. It removes `%PCName` from the text and replaces the other text macros

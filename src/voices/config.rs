@@ -90,6 +90,9 @@ pub struct LineConfig {
     pub greetings_only: bool,
     #[serde(default)]
     pub skip_macros: bool,
+    /// The most texts that one run makes (0: no limit), for a test run.
+    #[serde(default)]
+    pub limit: usize,
 }
 
 /// The contents of voices.toml. The keys of the tables are in lower case after `load`.
@@ -145,7 +148,7 @@ impl Default for CloningConfig {
 
 impl Default for LineConfig {
     fn default() -> Self {
-        LineConfig { regenerate_changed: true, greetings_only: false, skip_macros: false }
+        LineConfig { regenerate_changed: true, greetings_only: false, skip_macros: false, limit: 0 }
     }
 }
 

@@ -194,6 +194,45 @@ fn speak_all<'a>(
     failed
 }
 
+/// The texts that a run makes. Each text is one job (the first job with its cache key).
+pub struct Selection<'a> {
+    /// The number of texts that are not in the cache (before the limit).
+    pub texts: usize,
+    /// One text for each voice that has no file in the cache. The run tries them first.
+    pub probes: Vec<&'a Job>,
+    /// The other texts.
+    pub rest: Vec<&'a Job>,
+}
+
+impl<'a> Selection<'a> {
+    pub fn jobs(&self) -> impl Iterator<Item = &'a Job> + '_ {
+        self.probes.iter().chain(&self.rest).copied()
+    }
+}
+
+/// Select the texts that a run makes: the texts that are not in the cache, at most `limit` of `[lines]`. The
+/// probes come first, thus a short test run has as many voices as possible.
+pub fn select<'a>(jobs: &'a IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path) -> Selection<'a> {
+    let mut todo: IndexMap<&str, &Job> = IndexMap::new();
+    for job in jobs.values().filter(|job| !cached(cache, job).is_file()) {
+        todo.entry(job.key.as_str()).or_insert(job);
+    }
+    // a voice with a file in the cache works: check only the other voices
+    let known: std::collections::HashSet<&str> =
+        jobs.values().filter(|job| !todo.contains_key(job.key.as_str())).map(|job| job.voice.as_str()).collect();
+    let mut first: IndexMap<&str, &Job> = IndexMap::new();
+    for job in todo.values().filter(|job| !known.contains(job.voice.as_str())) {
+        first.entry(job.voice.as_str()).or_insert(job);
+    }
+    let mut probes: Vec<&Job> = first.values().copied().collect();
+    let probed: std::collections::HashSet<&str> = probes.iter().map(|p| p.key.as_str()).collect();
+    let mut rest: Vec<&Job> = todo.values().copied().filter(|j| !probed.contains(j.key.as_str())).collect();
+    let limit = if cfg.lines.limit == 0 { usize::MAX } else { cfg.lines.limit };
+    probes.truncate(limit);
+    rest.truncate(limit - probes.len());
+    Selection { texts: todo.len(), probes, rest }
+}
+
 /// The entry of voices.toml that selects the voice of a target: an actor ID, "creature" or "race/sex".
 fn config_entry(path: &[String]) -> String {
     match path {
@@ -217,23 +256,21 @@ pub fn run_jobs(
     speakers: &Speakers,
 ) -> Result<Vec<String>> {
     fs::create_dir_all(cache).ctx(cache)?;
-    let mut todo: IndexMap<&str, &Job> = IndexMap::new();
-    for job in jobs.values().filter(|job| !cached(cache, job).is_file()) {
-        todo.entry(job.key.as_str()).or_insert(job);
-    }
-    if todo.is_empty() {
+    let Selection { texts, probes, rest } = select(jobs, cfg, cache);
+    if probes.is_empty() && rest.is_empty() {
         return Ok(Vec::new());
     }
-    let files = jobs.values().filter(|job| todo.contains_key(job.key.as_str())).count();
-    log::info!("voices: making {} texts ({files} files) with {}", todo.len(), cfg.tts.endpoint);
-    // a voice with a file in the cache works: check only the other voices
-    let known: std::collections::HashSet<&str> =
-        jobs.values().filter(|job| !todo.contains_key(job.key.as_str())).map(|job| job.voice.as_str()).collect();
-    let mut first: IndexMap<&str, &Job> = IndexMap::new();
-    for job in todo.values().filter(|job| !known.contains(job.voice.as_str())) {
-        first.entry(job.voice.as_str()).or_insert(job);
+    let chosen: std::collections::HashSet<&str> = probes.iter().chain(&rest).map(|j| j.key.as_str()).collect();
+    let files = jobs.values().filter(|job| chosen.contains(job.key.as_str())).count();
+    if chosen.len() < texts {
+        log::info!(
+            "voices: making {} of {texts} texts ({files} files) with {} (limit in [lines])",
+            chosen.len(),
+            cfg.tts.endpoint
+        );
+    } else {
+        log::info!("voices: making {texts} texts ({files} files) with {}", cfg.tts.endpoint);
     }
-    let probes: Vec<&Job> = first.values().copied().collect();
     if let Some(job) = probes.first() {
         // one line alone first: an error of the service (not of a voice) then stops the step at once
         log::info!("voices: trying one line for each of {} voices that have no file in the cache", probes.len());
@@ -268,8 +305,6 @@ pub fn run_jobs(
             lines.join("\n")
         );
     }
-    let probed: std::collections::HashSet<&str> = probes.iter().map(|p| p.key.as_str()).collect();
-    let rest: Vec<&Job> = todo.values().copied().filter(|j| !probed.contains(j.key.as_str())).collect();
     let failed = speak_all(&rest, cfg, cache, tts, speakers);
     let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
     for (job, err) in &failed {
@@ -507,6 +542,24 @@ pub(crate) mod tests {
         let err = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &Speakers::new()).unwrap_err().to_string();
         assert!(err.contains("did not make the first line (nord/m/0, voice \"v\"): boom"), "{err}");
         assert_eq!(tts.calls.lock().unwrap().len(), 1);
+    }
+
+    #[rstest]
+    #[case::none(0, 6)]
+    #[case::fewer_than_the_voices(2, 2)]
+    #[case::more_than_the_voices(4, 4)]
+    fn limit_takes_one_line_of_each_voice_first(dir: TempDir, #[case] limit: usize, #[case] calls: usize) {
+        let mut list: Vec<Job> = (0..6).map(|n| job(&n.to_string(), &format!("t{n}"))).collect();
+        list[4].voice = "w".into();
+        list[5].voice = "x".into();
+        let mut cfg = cfg();
+        cfg.lines.limit = limit;
+        let tts = FakeTts::default();
+        run_jobs(&jobs(&list), &cfg, dir.path(), &tts, &Speakers::new()).unwrap();
+        let made: Vec<(String, String)> = tts.calls.lock().unwrap().clone();
+        assert_eq!(made.len(), calls);
+        let voices: std::collections::BTreeSet<&str> = made.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(voices.len(), calls.min(3), "one line of each voice first: {made:?}");
     }
 
     #[rstest]

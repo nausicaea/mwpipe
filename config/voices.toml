@@ -19,6 +19,8 @@ timeout = 300            # seconds for one line
 regenerate_changed = true  # generate again the lines whose text a mod changed
 greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more)
 skip_macros = false        # skip all lines with text macros (%PCRace, %Name, ...)
+limit = 0                  # the most texts that one run makes (0: no limit). For a test, for example 50:
+                           # one line of each voice first. The next run continues from the cache.
 
 # The voice for each race and sex. The race is the race ID in lower case ("dark elf", "high elf", "wood elf",
 # "khajiit", "argonian", "breton", "imperial", "nord", "orc", "redguard", and the IDs of races from mods). The

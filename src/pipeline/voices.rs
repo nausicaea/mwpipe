@@ -167,7 +167,9 @@ fn speakers(
     consent: bool,
 ) -> Result<Speakers> {
     let prefix = format!("{ORIGINAL}:");
-    let mut todo = voices::generate::uncached(jobs, cache)
+    let selection = voices::generate::select(jobs, vcfg, cache);
+    let mut todo = selection
+        .jobs()
         .filter_map(|job| job.voice.strip_prefix(&prefix).map(|name| (job.voice.clone(), name.to_string())))
         .collect::<Vec<_>>();
     todo.sort();
@@ -386,6 +388,21 @@ mod tests {
         let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
         run_with(&s, &tts, &cloner, false).unwrap();
         assert!(tts.calls.lock().unwrap().is_empty() && cloner.references.lock().unwrap().is_empty());
+    }
+
+    #[rstest]
+    fn a_limit_gives_profiles_only_for_the_selected_lines(dir: TempDir) {
+        let s = setup_cloning(dir.path(), "[voices]\ndefault = \"original\"\n[lines]\nlimit = 1");
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        run_with(&s, &tts, &cloner, true).unwrap();
+        assert_eq!((tts.calls.lock().unwrap().len(), cloner.references.lock().unwrap().len()), (1, 1));
+        assert_eq!(output(&s).len(), 1);
+
+        // the next runs continue from the cache
+        for _ in 0..3 {
+            run_with(&s, &FakeTts::default(), &FakeCloner::default(), true).unwrap();
+        }
+        assert_eq!(output(&s).len(), 3);
     }
 
     #[rstest]
