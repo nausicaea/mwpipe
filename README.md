@@ -218,7 +218,11 @@ values of GOCoverify and Lumenaire by hand, run `docker/fetch-gitlab-tool.sh --p
 
 mwpipe follows a redirect only to HTTPS. It does not send the key again after a redirect to a
 different host. Error messages and log messages do not show the query of a URL, because the query of a
-download link can contain a token. mwpipe does not write a file name with a line break into `openmw.cfg`.
+download link can contain a token.
+
+tes3cmd (`--clean`) gets each plugin name after `--`, so a name that starts with `-` is not an option.
+mwpipe does not clean a plugin with `*` or `?` in its name, because tes3cmd reads such a name as a
+pattern. mwpipe does not write a file name with a line break into `openmw.cfg`.
 
 mwpipe extracts archives with 7-Zip. It uses `7zz` (the official build) before `7z`. The Docker image has the
 official 7-Zip, pinned by SHA-256. This 7-Zip can also extract RAR archives. The Alpine package cannot.

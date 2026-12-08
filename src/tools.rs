@@ -51,9 +51,12 @@ impl Runner for SystemRunner {
         if dry_run {
             return Ok(());
         }
+        // Some tools (tes3cmd) find their folders from $PWD, not from the real working directory.
+        let pwd = fs::canonicalize(cwd).ctx(cwd)?;
         let status = Command::new(&cmd[0])
             .args(&cmd[1..])
-            .current_dir(cwd)
+            .current_dir(&pwd)
+            .env("PWD", &pwd)
             .env("OPENMW_CONFIG", cfg)
             .status()
             .map_err(|err| crate::util::Error::new(format!("{}: {err}", cmd[0])))?;
@@ -163,10 +166,17 @@ pub fn tes3cmd_clean(
     let mut changed = Vec::new();
     for plugin in plugins {
         let name = file_name(plugin);
+        if name.contains(['*', '?']) {
+            // tes3cmd expands such a name with Perl's glob, which can select other plugins
+            log::warn!("not cleaning {name}: tes3cmd reads '*' and '?' in a plugin name as a pattern");
+            continue;
+        }
         let work = data_files.join(&name);
         let _ = fs::remove_file(&work);
         fs::copy(plugin, &work).ctx(plugin)?;
-        runner.run(&[bin("tes3cmd"), "clean".into(), "--overwrite".into(), name], workspace, &data_files, dry_run)?;
+        // "--": a plugin name that starts with "-" is a file, not an option
+        let cmd = [bin("tes3cmd"), "clean".into(), "--overwrite".into(), "--".into(), name];
+        runner.run(&cmd, workspace, &data_files, dry_run)?;
         if !dry_run && fs::read(&work).ctx(&work)? != fs::read(plugin).ctx(plugin)? {
             fs::create_dir_all(backup_dir).ctx(backup_dir)?;
             fs::copy(plugin, backup_dir.join(plugin.file_name().unwrap_or_default())).ctx(plugin)?;
@@ -236,6 +246,38 @@ pub(crate) mod tests {
         assert_eq!(runner.calls.borrow().len(), 2);
         assert!(!t.join("ws/Data Files").exists());
         assert!(t.join("ws/Morrowind.ini").exists());
+    }
+
+    #[rstest]
+    #[case::option_like("--output-dir=evil.esp", true)]
+    #[case::dash("-x.esp", true)]
+    #[case::glob_star("*.esp", false)]
+    #[case::glob_question("A?.esp", false)]
+    fn plugin_names_are_not_options_or_patterns(#[case] name: &str, #[case] cleaned: bool, dir: TempDir) {
+        let t = dir.path();
+        let plugin = touch(&t.join("mods").join(name), b"old");
+        let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
+        let plugins = std::slice::from_ref(&plugin);
+        let (result, logs) =
+            crate::util::capture_logs(|| tes3cmd_clean(&runner, plugins, plugins, &t.join("ws"), &t.join("b"), false));
+        result.unwrap();
+        let calls = runner.calls.borrow();
+        if cleaned {
+            assert_eq!(calls[0][1..], ["clean", "--overwrite", "--", name]);
+        } else {
+            assert!(calls.is_empty());
+            assert!(logs.iter().any(|(level, line)| *level == log::Level::Warn && line.contains(name)));
+        }
+    }
+
+    #[rstest]
+    fn system_runner_sets_pwd_to_the_working_directory(dir: TempDir) {
+        let cwd = dir.path().join("work");
+        fs::create_dir(&cwd).unwrap();
+        let cmd: Vec<String> = ["sh", "-c", r#"printf %s "$PWD" > pwd.txt"#].map(String::from).to_vec();
+        SystemRunner.run(&cmd, Path::new("openmw.cfg"), &cwd, false).unwrap();
+        let pwd = fs::read_to_string(cwd.join("pwd.txt")).unwrap();
+        assert_eq!(Path::new(&pwd), fs::canonicalize(&cwd).unwrap());
     }
 
     #[rstest]
