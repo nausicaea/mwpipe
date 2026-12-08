@@ -469,10 +469,12 @@ fn compose_config_files_are_in_the_repository() {
 }
 
 #[test]
-fn tts_service_is_optional_and_the_image_has_ffmpeg() {
+fn tts_service_is_optional_and_the_image_stays_small() {
     let compose = read("compose.yaml");
     assert!(compose.contains("profiles: [tts]"));
-    assert!(read("Dockerfile").lines().any(|l| l.starts_with("RUN apk add") && l.contains(" ffmpeg")));
+    let dockerfile = read("Dockerfile");
+    // the TTS service sends MP3: ffmpeg (approximately 110 MiB) is not necessary
+    assert!(!dockerfile.lines().any(|l| l.starts_with("RUN apk add") && l.contains("ffmpeg")));
 }
 
 #[test]

@@ -2,17 +2,14 @@
 # mwpipe reads this file only when the voices step runs.
 
 [tts]
-# Any server with the OpenAI-compatible POST <endpoint>/audio/speech: LocalAI, TTS-WebUI (OpenAI TTS API
-# extension), Kokoro-FastAPI, OpenVINO Model Server, ... The example is the LocalAI service of the
+# Any server with the OpenAI-compatible POST <endpoint>/audio/speech that can send MP3 (response_format
+# "mp3"): LocalAI, TTS-WebUI (OpenAI TTS API extension), Kokoro-FastAPI, OpenVINO Model Server, ... The example is the LocalAI service of the
 # `tts` profile in compose.yaml. For a server on the host, use http://host.docker.internal:<port>/v1.
 endpoint = "http://localai:8080/v1"
 model = "tts-1"
 concurrency = 2          # requests at the same time
 timeout = 300            # seconds for one line
 # An API key, if the server needs one: set TTS_API_KEY_FILE (or TTS_API_KEY). Never put it in this file.
-
-[output]
-bitrate = "64k"          # MP3, mono, CBR, 44 100 Hz
 
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed

@@ -23,7 +23,8 @@ The design is in [docs/design/voices.md](../design/voices.md).
   It runs after `lightfix`. It stops if no `data=` directory has VoV.
 - mwpipe is only the harness. The user supplies the TTS service and the voices. mwpipe distributes no audio.
 - The interface to the service is the OpenAI-compatible speech endpoint. mwpipe sends a voice name and the
-  text, and requests WAV. ffmpeg (in the image) encodes MP3, mono, CBR, 44 100 Hz.
+  text, and requests MP3. mwpipe does not encode audio: the image has no ffmpeg (approximately 110 MiB).
+  OpenMW plays MP3 files with all sample rates and bit rates. mwpipe makes sure that the answer is MP3.
 - mwpipe reads the dialogue, NPC and creature records itself (`src/tes3.rs`, `src/voices/records.rs`). It does
   not use `tes3conv`.
 - The step follows the lookup order of the VoV script. It makes one file for each race and sex that has no file,
@@ -41,7 +42,8 @@ The design is in [docs/design/voices.md](../design/voices.md).
 - The generation is slow on a CPU (hours for a large collection). `--dry-run` shows the number of lines and
   characters first, and the cache keeps the work of an interrupted run.
 - Lines with the player name lose the name, because one file serves all players.
-- The image is larger because of ffmpeg.
+- The TTS server must support `response_format: "mp3"`. The server selects the sample rate and the bit rate,
+  thus the files of different servers can have different formats.
 - A change in the lookup order of VoV needs a change in `src/voices/mod.rs`.
 - The collection author decides if the collection has the VoV module for Patch for Purists. mwpipe does not
   check it.

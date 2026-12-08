@@ -1,6 +1,5 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # mwpipe: Nexus collection -> OpenMW, plus plox, delta_plugin, GOCoverify, Lumenaire, tes3cmd and 7-Zip.
-# ffmpeg encodes the MP3 files of the optional voices step.
 #
 # Versions are only ever set in the annotated ARG lines below, which Renovate keeps current
 # (see renovate.json5). Base images get their @sha256 digest from Renovate too.
@@ -98,7 +97,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # Alpine packages are not version-pinned: Alpine drops old versions from its mirrors, so pins
 # break builds within weeks. The base image digest (Renovate) is what moves them forward.
-RUN apk add --no-cache perl libarchive-tools ffmpeg
+RUN apk add --no-cache perl libarchive-tools
 
 # OCI image labels (https://github.com/opencontainers/image-spec/blob/main/annotations.md).
 # The labels that change with each build (version, revision, created) are at the end of this file.

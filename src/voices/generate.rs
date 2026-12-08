@@ -1,4 +1,4 @@
-//! Generation: the TTS service, the MP3 encoder, the cache and the output directory.
+//! Generation: the TTS service, the cache and the output directory.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,32 +32,23 @@ pub struct Job {
     pub key: String,
 }
 
-/// The cache key of a file: a change of the model, the voice, the bitrate or the text makes a new file.
+/// The cache key of a file: a change of the model, the voice or the text makes a new file.
 pub fn cache_key(cfg: &VoiceConfig, voice: &str, text: &str) -> String {
-    let raw = serde_json::json!([cfg.tts.model, voice, cfg.output.bitrate, text]).to_string();
+    let raw = serde_json::json!([cfg.tts.model, voice, text]).to_string();
     hex(&Sha256::digest(raw.as_bytes()))
 }
 
 /// A TTS service. Workers call it from more than one thread. Tests replace it.
 pub trait Tts: Sync {
-    /// The audio of one line.
+    /// The audio of one line, as MP3.
     fn speak(&self, cfg: &TtsConfig, voice: &str, text: &str) -> Result<Vec<u8>>;
     /// Stop before the generation if the service does not answer.
     fn check(&self, cfg: &TtsConfig) -> Result<()>;
 }
 
-/// Changes audio to an MP3 file. Tests replace it.
-pub trait Encoder {
-    fn encode(&self, audio: &[u8], target: &Path, bitrate: &str) -> Result<()>;
-}
-
-/// The encoder of the container: ffmpeg.
-pub struct FfmpegEncoder;
-
-impl Encoder for FfmpegEncoder {
-    fn encode(&self, audio: &[u8], target: &Path, bitrate: &str) -> Result<()> {
-        crate::tools::encode_mp3(audio, target, bitrate)
-    }
+/// Return true if the data starts as an MP3 file: an ID3 tag or the sync bits of an MPEG audio frame.
+pub fn is_mp3(data: &[u8]) -> bool {
+    data.starts_with(b"ID3") || matches!(data, [0xff, second, ..] if second & 0xe0 == 0xe0)
 }
 
 /// The optional key of the TTS service: the file in TTS_API_KEY_FILE, or TTS_API_KEY.
@@ -91,7 +82,7 @@ impl<H: Http + Sync> HttpTts<H> {
 
 impl<H: Http + Sync> Tts for HttpTts<H> {
     fn speak(&self, cfg: &TtsConfig, voice: &str, text: &str) -> Result<Vec<u8>> {
-        let body = serde_json::json!({"model": cfg.model, "voice": voice, "input": text, "response_format": "wav"});
+        let body = serde_json::json!({"model": cfg.model, "voice": voice, "input": text, "response_format": "mp3"});
         let mut headers = self.headers();
         headers.push(("content-type".into(), "application/json".into()));
         let response = self.http.send(Request {
@@ -110,6 +101,9 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
         }
         if audio.len() as u64 > MAX_AUDIO {
             bail!("the audio of one line is larger than {} MiB", MAX_AUDIO >> 20);
+        }
+        if !is_mp3(&audio) {
+            bail!("the TTS service did not send MP3. Use a server that supports response_format \"mp3\".");
         }
         Ok(audio)
     }
@@ -139,15 +133,16 @@ pub fn needs_generation(jobs: &IndexMap<Dir, Job>, cache: &Path) -> bool {
     jobs.values().any(|job| !cached(cache, job).is_file())
 }
 
-/// Make the files that are not in the cache. Workers ask the TTS service; this thread encodes the answers.
+/// Write a file in the cache: first a temporary file, then rename it. Thus a stopped run leaves no damaged file.
+fn write_cached(target: &Path, audio: &[u8]) -> Result<()> {
+    let tmp = target.with_extension("tmp");
+    fs::write(&tmp, audio).ctx(&tmp)?;
+    fs::rename(&tmp, target).ctx(target)
+}
+
+/// Make the files that are not in the cache. Workers ask the TTS service; this thread writes the answers.
 /// A failed line does not stop the others. Return the targets that failed.
-pub fn run_jobs(
-    jobs: &IndexMap<Dir, Job>,
-    cfg: &VoiceConfig,
-    cache: &Path,
-    tts: &dyn Tts,
-    encoder: &dyn Encoder,
-) -> Result<Vec<String>> {
+pub fn run_jobs(jobs: &IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path, tts: &dyn Tts) -> Result<Vec<String>> {
     fs::create_dir_all(cache).ctx(cache)?;
     let mut todo: IndexMap<&str, &Job> = IndexMap::new();
     for job in jobs.values().filter(|job| !cached(cache, job).is_file()) {
@@ -175,7 +170,7 @@ pub fn run_jobs(
         }
         drop(sender);
         for (done, (job, audio)) in answers.into_iter().enumerate() {
-            let result = audio.and_then(|audio| encoder.encode(&audio, &cached(cache, job), &cfg.output.bitrate));
+            let result = audio.and_then(|audio| write_cached(&cached(cache, job), &audio));
             if let Err(err) = result {
                 log::warn!("voices: {} failed: {err}", job.path.join("/"));
                 failed.push(job.path.join("/"));
@@ -268,15 +263,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Writes the audio as it is.
-    pub struct CopyEncoder;
-
-    impl Encoder for CopyEncoder {
-        fn encode(&self, audio: &[u8], target: &Path, _: &str) -> Result<()> {
-            fs::write(target, audio).ctx(target)
-        }
-    }
-
     /// A request: (method, url, headers, JSON body).
     type Sent = (String, String, Vec<(String, String)>, Option<Value>);
 
@@ -309,14 +295,14 @@ pub(crate) mod tests {
 
     #[test]
     fn speak_posts_the_openai_request() {
-        let tts = http_tts(Some((200, b"RIFF-audio")), Some("secret"));
-        assert_eq!(tts.speak(&cfg().tts, "dunmer-m", "Hello.").unwrap(), b"RIFF-audio");
+        let tts = http_tts(Some((200, b"ID3-audio")), Some("secret"));
+        assert_eq!(tts.speak(&cfg().tts, "dunmer-m", "Hello.").unwrap(), b"ID3-audio");
         let sent = tts.http.sent.lock().unwrap();
         let (method, url, headers, body) = &sent[0];
         assert_eq!((method.as_str(), url.as_str()), ("POST", "http://tts/v1/audio/speech"));
         assert!(headers.contains(&("authorization".to_string(), "Bearer secret".to_string())));
         let expected =
-            serde_json::json!({"model": "m", "voice": "dunmer-m", "input": "Hello.", "response_format": "wav"});
+            serde_json::json!({"model": "m", "voice": "dunmer-m", "input": "Hello.", "response_format": "mp3"});
         assert_eq!(body.as_ref(), Some(&expected));
     }
 
@@ -333,7 +319,7 @@ pub(crate) mod tests {
         let tts = http_tts(Some((500, b"model not loaded")), Some("secret"));
         let err = tts.speak(&cfg().tts, "v", "t").unwrap_err().to_string();
         assert!(err.contains("HTTP 500: model not loaded") && !err.contains("secret"), "{err}");
-        let without_key = http_tts(Some((200, b"x")), None);
+        let without_key = http_tts(Some((200, b"ID3")), None);
         without_key.speak(&cfg().tts, "v", "t").unwrap();
         assert!(without_key.http.sent.lock().unwrap()[0].2.iter().all(|(name, _)| name != "authorization"));
     }
@@ -370,14 +356,13 @@ pub(crate) mod tests {
     fn failures_are_reported_and_the_others_continue(dir: TempDir) {
         let jobs = jobs(&[job("0", "t0"), job("1", "fail"), job("2", "t2")]);
         let tts = FakeTts::default();
-        let (failed, _) =
-            crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &tts, &CopyEncoder).unwrap());
+        let (failed, _) = crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &tts).unwrap());
         assert_eq!(failed, ["nord/m/1"]);
         let names: Vec<String> = sorted_dir(dir.path()).iter().map(|p| crate::util::file_name(p)).collect();
         assert_eq!(names, ["k0.mp3", "k2.mp3"]);
         assert!(needs_generation(&jobs, dir.path()));
         tts.calls.lock().unwrap().clear();
-        run_jobs(&jobs, &cfg(), dir.path(), &tts, &CopyEncoder).unwrap();
+        run_jobs(&jobs, &cfg(), dir.path(), &tts).unwrap();
         assert_eq!(tts.calls.lock().unwrap().len(), 1); // the cache has the others
     }
 
@@ -400,11 +385,28 @@ pub(crate) mod tests {
         assert!(!out.join("Sound/Vo/AIV/nord").exists());
     }
 
+    #[rstest]
+    #[case::id3(b"ID3\x04", true)]
+    #[case::frame(b"\xff\xfb\x90", true)]
+    #[case::mpeg2_frame(b"\xff\xf3\x40", true)]
+    #[case::wav(b"RIFF....WAVE", false)]
+    #[case::json(b"{\"error\": 1}", false)]
+    #[case::empty(b"", false)]
+    fn mp3_detection(#[case] data: &[u8], #[case] expected: bool) {
+        assert_eq!(is_mp3(data), expected);
+    }
+
+    #[test]
+    fn a_wav_answer_is_an_error() {
+        let err = http_tts(Some((200, b"RIFF....WAVE")), None).speak(&cfg().tts, "v", "t").unwrap_err();
+        assert!(err.to_string().contains("did not send MP3"), "{err}");
+    }
+
     #[test]
     fn cache_key_changes_with_each_input() {
         let base = cache_key(&cfg(), "v", "t");
         let mut other = cfg();
-        other.output.bitrate = "96k".into();
+        other.tts.model = "other".into();
         assert_eq!(base.len(), 64);
         assert!(base != cache_key(&cfg(), "w", "t") && base != cache_key(&cfg(), "v", "u"));
         assert!(base != cache_key(&other, "v", "t"));

@@ -39,13 +39,6 @@ pub struct TtsConfig {
     pub timeout: u64,
 }
 
-/// `[output]`: the MP3 files.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct OutputConfig {
-    #[serde(default = "default_bitrate")]
-    pub bitrate: String,
-}
-
 /// `[lines]`: the lines to generate.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LineConfig {
@@ -61,8 +54,6 @@ pub struct LineConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct VoiceConfig {
     pub tts: TtsConfig,
-    #[serde(default)]
-    pub output: OutputConfig,
     #[serde(default)]
     pub lines: LineConfig,
     /// "race/sex", "creature" and "default" -> voice name.
@@ -85,17 +76,8 @@ fn default_concurrency() -> usize {
 fn default_timeout() -> u64 {
     300
 }
-fn default_bitrate() -> String {
-    "64k".into()
-}
 fn yes() -> bool {
     true
-}
-
-impl Default for OutputConfig {
-    fn default() -> Self {
-        OutputConfig { bitrate: default_bitrate() }
-    }
 }
 
 impl Default for LineConfig {
@@ -174,7 +156,7 @@ mod tests {
     fn parse_normalises_the_keys() {
         let cfg = config();
         assert_eq!((cfg.tts.endpoint.as_str(), cfg.tts.model.as_str()), ("http://x:8080/v1", "kokoro"));
-        assert_eq!((cfg.tts.concurrency, cfg.output.bitrate.as_str()), (2, "64k"));
+        assert_eq!(cfg.tts.concurrency, 2);
         assert_eq!((cfg.macros["pcrace"].as_str(), cfg.macros["cell"].as_str()), ("stranger", "here"));
         assert!(cfg.lines.regenerate_changed);
     }

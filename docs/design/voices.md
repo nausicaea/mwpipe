@@ -156,7 +156,7 @@ If it adds one with this API, mwpipe can use it with no change.
 The request is:
 
 ```json
-{"model": "<model>", "voice": "<voice>", "input": "<text>", "response_format": "wav"}
+{"model": "<model>", "voice": "<voice>", "input": "<text>", "response_format": "mp3"}
 ```
 
 The OpenAI API has no field for reference audio. Thus voice cloning stays in the TTS service:
@@ -178,9 +178,13 @@ edge-tts uses a Microsoft online service with no official API. mwpipe does not s
 
 ## Output format
 
-Tamriel Rebuilt Voices uses MP3, mono, CBR, 64 kbit/s, 44 100 Hz, "for Morrowind". mwpipe uses the same format
-by default. mwpipe requests WAV from the service and encodes the MP3 itself with `ffmpeg`. Thus all files have
-the same format, whatever the service gives. `ffmpeg` goes in the mwpipe image. The bit rate is a setting.
+Tamriel Rebuilt Voices uses MP3, mono, CBR, 64 kbit/s, 44 100 Hz, "for Morrowind". That format is for the
+original engine. OpenMW decodes audio with FFmpeg and plays MP3 files with all sample rates and bit rates.
+
+mwpipe requests MP3 (`response_format: "mp3"`) from the service and writes the answer without a change.
+It does not encode audio, thus the image has no `ffmpeg` (approximately 110 MiB, mostly video codecs).
+mwpipe makes sure that the answer starts with an ID3 tag or an MPEG frame. If not (for example, the server
+ignores `response_format` and sends WAV), the line fails. The server selects the sample rate and the bit rate.
 
 ## Configuration
 
@@ -194,9 +198,6 @@ concurrency = 2
 
 # [convert]                       # optional voice conversion stage
 # endpoint = "http://rvc:8000/convert"
-
-[output]
-bitrate = "64k"                   # mono, CBR, 44 100 Hz
 
 [lines]
 regenerate_changed = true
@@ -224,11 +225,11 @@ after a redirect only to the same host.
 - `compose.yaml` gets an optional `tts` profile with a LocalAI service as an example.
   Without the profile, the user sets `endpoint` to a service on the host or on a different machine.
 - GPU access is a part of the TTS service only. The mwpipe container needs no GPU.
-- The mwpipe image gets `ffmpeg`.
+- The mwpipe image needs no audio tools.
 
 ## Cache
 
-- Key: SHA-256 of the TTS model, voice, bit rate and prepared text. A later conversion stage adds its voice.
+- Key: SHA-256 of the TTS model, voice and prepared text. A later conversion stage adds its voice.
 - Location: `<cache>/voices/<key>.mp3`. The cache is safe to delete.
 - A manifest in `<state>/voices.json` connects each output path to its key.
   When the step runs again, it removes the output files that are no longer in the manifest.

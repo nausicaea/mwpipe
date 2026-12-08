@@ -252,7 +252,8 @@ Requirements:
 
 - OpenMW 0.51 or later, and VoV in the collection (with `Voices of Vvardenfell.omwscripts` in the load order).
   Without VoV, the step stops with an error.
-- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech`, for example LocalAI,
+- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
+  (`response_format: "mp3"`), for example LocalAI,
   TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. mwpipe sends only a voice name. Voice cloning
   and the reference audio are settings of the server.
 - `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice).
@@ -273,7 +274,8 @@ The step does these things:
    Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
 3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
    An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
-4. It writes MP3, mono, CBR, 44 100 Hz files to `GeneratedVoices/`, the last `data=` entry.
+4. It writes the MP3 files of the server to `GeneratedVoices/`, the last `data=` entry. OpenMW plays MP3 files
+   with all sample rates and bit rates. A line fails if the server sends a different format.
 
 The step keeps the audio in the cache, thus a second run sends only new or changed lines.
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step

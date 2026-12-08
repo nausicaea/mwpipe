@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::bail;
 use crate::util::{Result, ext_lower, file_name, sorted_dir};
 use crate::voices::config::VoiceConfig;
-use crate::voices::generate::{Encoder, FfmpegEncoder, HttpTts, Tts, apply, needs_generation, run_jobs};
+use crate::voices::generate::{HttpTts, Tts, apply, needs_generation, run_jobs};
 use crate::voices::records::read_load_order;
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 
@@ -15,10 +15,10 @@ use super::plugins::plugins_by_name;
 
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
-        self.voices_with(&HttpTts::new(), &FfmpegEncoder)
+        self.voices_with(&HttpTts::new())
     }
 
-    pub(super) fn voices_with(&self, tts: &dyn Tts, encoder: &dyn Encoder) -> Result<()> {
+    pub(super) fn voices_with(&self, tts: &dyn Tts) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| **d != out_dir).cloned().collect();
@@ -79,7 +79,7 @@ impl Workspace {
         if needs_generation(&jobs, &cache) {
             tts.check(&vcfg.tts)?;
         }
-        let failed = run_jobs(&jobs, &vcfg, &cache, tts, encoder)?;
+        let failed = run_jobs(&jobs, &vcfg, &cache, tts)?;
         let removed = apply(&jobs, &cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
         log::info!("voices: {} files in {}, {removed} old files removed", jobs.len() - failed.len(), out_dir.display());
         if !failed.is_empty() {
@@ -101,7 +101,7 @@ mod tests {
     use crate::settings::Settings;
     use crate::testutil::{dir, settings, touch};
     use crate::util::{capture_logs, walk_files};
-    use crate::voices::generate::tests::{CopyEncoder, FakeTts};
+    use crate::voices::generate::tests::FakeTts;
     use crate::voices::records::tests::{dial, info, npc, plugin};
     use rstest::rstest;
     use std::fs;
@@ -150,7 +150,7 @@ mod tests {
 
     fn run(s: &Settings, tts: &FakeTts) -> Result<()> {
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();
-        capture_logs(|| ws.voices_with(tts, &CopyEncoder)).0
+        capture_logs(|| ws.voices_with(tts)).0
     }
 
     fn output(s: &Settings) -> Vec<(String, String)> {
