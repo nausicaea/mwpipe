@@ -11,6 +11,7 @@
 //! The code sends the API key only to api.nexusmods.com. It never sends the key to the CDN hosts that serve the files.
 
 mod http;
+mod ids;
 mod manifest;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,7 @@ use crate::util::{Context, Error, Result, UrlParts, file_name, md5sum};
 
 pub use http::filename_from_url;
 use http::{Body, Http, Request, UreqHttp, download, put_presigned};
+pub use ids::{FileId, ModId};
 pub use manifest::{V3Location, V3Manifest, V3Mod, V3Source};
 
 pub const API_HOST: &str = "api.nexusmods.com";
@@ -145,8 +147,8 @@ pub struct ModPage {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MainFile {
-    #[serde(default, deserialize_with = "number")]
-    pub game_scoped_id: Option<u64>,
+    #[serde(default, deserialize_with = "ids::file_id")]
+    pub game_scoped_id: Option<FileId>,
 }
 
 /// A mod file version (v3 /games/{game}/mod-file-versions/{id}).
@@ -161,8 +163,8 @@ pub struct FileVersion {
 /// A file of a mod (v1 /games/{game}/mods/{id}/files.json).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ModFile {
-    #[serde(default, deserialize_with = "number")]
-    pub file_id: Option<u64>,
+    #[serde(default, deserialize_with = "ids::file_id")]
+    pub file_id: Option<FileId>,
     #[serde(default, deserialize_with = "text")]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "text")]
@@ -335,14 +337,14 @@ pub trait Nexus {
     fn collection_name(&self, game: &str, collection_id: &str) -> Option<String>;
 
     /// The signed CDN URL for one mod file (the link expires after four hours).
-    fn file_url(&self, game: &str, mod_id: u64, file_id: u64) -> Result<String>;
+    fn file_url(&self, game: &str, mod_id: ModId, file_id: FileId) -> Result<String>;
 
-    fn mod_info(&self, game: &str, mod_id: u64) -> Result<ModPage>;
+    fn mod_info(&self, game: &str, mod_id: ModId) -> Result<ModPage>;
 
-    fn file_version(&self, game: &str, file_id: u64) -> Result<FileVersion>;
+    fn file_version(&self, game: &str, file_id: FileId) -> Result<FileVersion>;
 
     /// The files of the mod. Empty if the API does not give them.
-    fn mod_files(&self, game: &str, mod_id: u64) -> Vec<ModFile>;
+    fn mod_files(&self, game: &str, mod_id: ModId) -> Vec<ModFile>;
 
     /// Upload a file for a collection. Return the upload ID.
     fn upload_file(&self, path: &Path, filename: &str) -> Result<String>;
@@ -536,7 +538,7 @@ impl Nexus for NexusClient {
         data.name.or_else(|| Named::deserialize(&answer).ok()?.name)
     }
 
-    fn file_url(&self, game: &str, mod_id: u64, file_id: u64) -> Result<String> {
+    fn file_url(&self, game: &str, mod_id: ModId, file_id: FileId) -> Result<String> {
         let v3: Result<Data<Links>> =
             self.api_as(&format!("{}/games/{game}/mod-file-versions/{file_id}/download-link", api_v3()), None, None);
         let err = match v3 {
@@ -563,16 +565,16 @@ impl Nexus for NexusClient {
         }
     }
 
-    fn mod_info(&self, game: &str, mod_id: u64) -> Result<ModPage> {
+    fn mod_info(&self, game: &str, mod_id: ModId) -> Result<ModPage> {
         Ok(self.api_as::<Data<ModPage>>(&format!("{}/games/{game}/mods/{mod_id}", api_v3()), None, None)?.data)
     }
 
-    fn file_version(&self, game: &str, file_id: u64) -> Result<FileVersion> {
+    fn file_version(&self, game: &str, file_id: FileId) -> Result<FileVersion> {
         let url = format!("{}/games/{game}/mod-file-versions/{file_id}", api_v3());
         Ok(self.api_as::<Data<FileVersion>>(&url, None, None)?.data)
     }
 
-    fn mod_files(&self, game: &str, mod_id: u64) -> Vec<ModFile> {
+    fn mod_files(&self, game: &str, mod_id: ModId) -> Vec<ModFile> {
         let url = format!("{}/games/{game}/mods/{mod_id}/files.json", api_v1());
         self.api(&url, None, None).ok().and_then(|answer| ModFiles::deserialize(answer).ok()).unwrap_or_default().files
     }

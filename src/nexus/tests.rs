@@ -104,14 +104,14 @@ fn collection_info() {
 fn v3_download_link() {
     let (c, http) =
         client(vec![Ok((200, json!({"data": {"links": [{"url": "https://cdn/a"}, {"url": "https://cdn/b"}]}})))]);
-    assert_eq!(c.file_url("morrowind", 1, 2).unwrap(), "https://cdn/a");
+    assert_eq!(c.file_url("morrowind", ModId(1), FileId(2)).unwrap(), "https://cdn/a");
     assert!(http.urls()[0].contains("/v3/games/morrowind/mod-file-versions/2/download-link"));
 }
 
 #[test]
 fn falls_back_to_v1_on_404() {
     let (c, http) = client(vec![Ok((404, json!("gone"))), Ok((200, json!([{"URI": "https://cdn/v1"}])))]);
-    let (url, _) = crate::util::capture_logs(|| c.file_url("morrowind", 1, 2));
+    let (url, _) = crate::util::capture_logs(|| c.file_url("morrowind", ModId(1), FileId(2)));
     assert_eq!(url.unwrap(), "https://cdn/v1");
     assert!(http.urls()[1].contains("/v1/games/morrowind/mods/1/files/2/download_link.json"));
 }
@@ -119,18 +119,18 @@ fn falls_back_to_v1_on_404() {
 #[test]
 fn permission_errors_are_not_retried_on_v1() {
     let (c, http) = client(vec![Ok((403, json!("forbidden")))]);
-    assert_eq!(c.file_url("morrowind", 1, 2).unwrap_err().status(), Some(403));
+    assert_eq!(c.file_url("morrowind", ModId(1), FileId(2)).unwrap_err().status(), Some(403));
     assert_eq!(http.sent.borrow().len(), 1);
 }
 
 #[test]
 fn mod_files_parses_v1_and_tolerates_errors() {
     let (c, http) = client(vec![Ok((200, json!({"files": [{"file_id": 1, "name": "A"}, "junk"]})))]);
-    let file = ModFile { file_id: Some(1), name: Some("A".into()), ..ModFile::default() };
-    assert_eq!(c.mod_files("morrowind", 5), vec![file]);
+    let file = ModFile { file_id: Some(FileId(1)), name: Some("A".into()), ..ModFile::default() };
+    assert_eq!(c.mod_files("morrowind", ModId(5)), vec![file]);
     assert!(http.urls()[0].contains("/v1/games/morrowind/mods/5/files.json"));
-    assert!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", 5).is_empty());
-    assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", 5).is_empty());
+    assert!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", ModId(5)).is_empty());
+    assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", ModId(5)).is_empty());
 }
 
 #[rstest]
