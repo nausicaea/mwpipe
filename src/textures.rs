@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::util::{Context, Result, ext_lower, file_name, path_str, sorted_dir, split_ext, walk_files};
@@ -95,27 +94,6 @@ pub fn texture_refs(nif: &[u8]) -> HashSet<String> {
     refs
 }
 
-/// File names in a Morrowind (TES3) BSA. Return [] if the file is not a BSA or the code cannot read it.
-pub fn bsa_names(path: &Path) -> Vec<String> {
-    let read = || -> std::io::Result<Vec<String>> {
-        let mut f = fs::File::open(path)?;
-        let mut head = [0u8; 12];
-        if f.read(&mut head)? < 12 {
-            return Ok(Vec::new());
-        }
-        let word = |i: usize| u64::from(u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]));
-        let (magic, hash_offset, count) = (word(0), word(4), word(8));
-        if magic != 0x100 {
-            return Ok(Vec::new());
-        }
-        f.seek(SeekFrom::Start(12 + 8 * count + 4 * count))?; // file records, then name offsets
-        let mut block = Vec::new();
-        f.take(hash_offset.saturating_sub(12 * count)).read_to_end(&mut block)?;
-        Ok(block.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| n.iter().map(|&b| b as char).collect()).collect())
-    };
-    read().unwrap_or_default()
-}
-
 fn child(folder: &Path, name: &str) -> Option<PathBuf> {
     let exact = folder.join(name);
     if exact.exists() {
@@ -129,7 +107,7 @@ pub fn scan_missing_textures(data_dirs: &[PathBuf], archives: &[PathBuf], mods_d
     let no_ext = |rel: &str| split_ext(rel).0.to_string();
     let mut available: HashSet<String> = HashSet::new();
     for archive in archives {
-        for name in bsa_names(archive) {
+        for name in crate::bsa::names(archive) {
             let rel = name.replace('\\', "/").to_lowercase();
             if let Some(rest) = rel.strip_prefix("textures/") {
                 available.insert(no_ext(rest));
@@ -211,6 +189,7 @@ pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::bsa::tests::bsa;
     use crate::testutil::dir;
     use crate::testutil::touch;
     use rstest::rstest;
@@ -225,19 +204,6 @@ pub(crate) mod tests {
             out.extend(t.as_bytes());
             out.extend(b"\x00\x00\x00");
         }
-        out
-    }
-
-    pub fn bsa(names: &[&str]) -> Vec<u8> {
-        let block: Vec<u8> = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
-        let count = u32::try_from(names.len()).unwrap();
-        let mut out = Vec::new();
-        for word in [0x100, 12 * count + u32::try_from(block.len()).unwrap(), count] {
-            out.extend(u32::to_le_bytes(word));
-        }
-        out.extend(vec![b'x'; 12 * names.len()]); // records, offsets: not names, so not zero here
-        out.extend(&block);
-        out.extend(vec![b'h'; 8 * names.len()]); // hashes: not names either
         out
     }
 
@@ -292,13 +258,6 @@ pub(crate) mod tests {
         touch(&game.join("meshes/m.nif"), &nif(&["gone.dds"]));
         let result = scan_missing_textures(&[game], &[], &dir.path().join("ModData"));
         assert_eq!(result.by_mod(), BTreeMap::from([("Morrowind/Data Files".to_string(), vec!["gone".to_string()])]));
-    }
-
-    #[rstest]
-    fn bsa_names_are_read(dir: TempDir) {
-        let path = touch(&dir.path().join("a.bsa"), &bsa(&["textures\\tx_a.dds", "meshes\\m.nif"]));
-        assert_eq!(bsa_names(&path), ["textures\\tx_a.dds", "meshes\\m.nif"]);
-        assert_eq!(bsa_names(&touch(&dir.path().join("junk.bsa"), b"x")), [] as [String; 0]);
     }
 
     #[rstest]

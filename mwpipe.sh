@@ -16,6 +16,10 @@ for secret in "${NEXUS_API_KEY_SECRET:-./secrets/nexus_api_key}" "${TTS_API_KEY_
     fi
 done
 
+# The folder for the reference clips of the voices step ([cloning] method = "directory"). Create it here, so
+# that it belongs to you and not to root.
+mkdir -p "${TTS_REFERENCE_DIR:-./references}"
+
 # The container user must be your host user. With rootful Docker, this is your UID and GID. With a
 # rootless runtime (rootless Docker, Podman), container UID 0 is your host user, and all other UIDs
 # are subordinate IDs (/etc/subuid). Thus your own UID would become a subuid on the host. Container

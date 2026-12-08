@@ -10,6 +10,8 @@
 //!
 //! The TTS service is a server with the OpenAI-compatible endpoint `POST /v1/audio/speech` (`generate`).
 
+pub mod audio;
+pub mod cloning;
 pub mod config;
 pub mod generate;
 pub mod records;
@@ -20,10 +22,9 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
-use crate::textures::bsa_names;
 use crate::util::{Result, file_name, resolve_ci, sorted_dir, walk_files};
 
-use config::VoiceConfig;
+use config::{ORIGINAL, VoiceConfig};
 use generate::{Job, cache_key};
 use records::{Info, Kind, LoadOrder, Npc, Sex, read_load_order};
 
@@ -82,7 +83,7 @@ pub fn voice_index(data_dirs: &[PathBuf], archives: &[PathBuf]) -> VoiceIndex {
         }
     }
     for archive in archives {
-        for name in bsa_names(archive) {
+        for name in crate::bsa::names(archive) {
             add_to_index(&mut index, &name);
         }
     }
@@ -293,22 +294,52 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
     result
 }
 
-/// The jobs of a plan: a job for each target. Also return the voice names that voices.toml does not have,
-/// with the targets that need them.
+/// The reference of a target directory with the voice `original`: the actor of an actor directory (if voices.toml
+/// gives it `original`), the creature, or the race and sex.
+fn reference_name(directory: &[String], cfg: &VoiceConfig) -> Option<String> {
+    let original = |actor: &String| cfg.actors.get(actor).is_some_and(|v| v == ORIGINAL);
+    match directory {
+        [first, actor, ..] if first == "creature" => Some(actor.clone()),
+        [_, _, actor, ..] if original(actor) => Some(actor.clone()),
+        [race, sex, ..] if race != "creature" => Some(cloning::group_name(race, sex)),
+        _ => None,
+    }
+}
+
+/// The jobs of a plan: a job for each target. Also return the voices that are missing, with the targets that
+/// need them: no entry in voices.toml, or `original` without voice files in the game.
+///
+/// `references` maps a reference name to the hash of its clip. A job with a cloned voice has the voice
+/// `original:<name>`, and its cache key uses the hash of the clip.
 pub fn make_jobs(
     plan: &Plan,
     order: &LoadOrder,
     cfg: &VoiceConfig,
+    references: &HashMap<String, String>,
 ) -> (IndexMap<Dir, Job>, BTreeMap<String, Vec<String>>) {
     let mut jobs = IndexMap::new();
     let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut texts: HashMap<(String, String), String> = HashMap::new();
     for (target, info) in &plan.targets {
         let directory = &target[..target.len() - 1];
+        let missing_name =
+            || if directory[0] == "creature" { "creature".to_string() } else { directory[..2].join("/") };
         let Some(voice) = cfg.voice_for(directory) else {
-            let name = if directory[0] == "creature" { "creature".to_string() } else { directory[..2].join("/") };
-            missing.entry(name).or_default().push(target.join("/"));
+            missing.entry(missing_name()).or_default().push(target.join("/"));
             continue;
+        };
+        let (voice, key_voice) = if voice == ORIGINAL {
+            let name = reference_name(directory, cfg);
+            match name.as_ref().and_then(|n| references.get(n).map(|hash| (n, hash))) {
+                Some((name, hash)) => (format!("{ORIGINAL}:{name}"), format!("reference:{hash}")),
+                None => {
+                    let name = name.unwrap_or_else(missing_name);
+                    missing.entry(format!("{name} ({ORIGINAL})")).or_default().push(target.join("/"));
+                    continue;
+                }
+            }
+        } else {
+            (voice.clone(), voice.clone())
         };
         let speaker = order.npcs.get(&info.actor).or_else(|| match directory {
             [first, _, actor, ..] if first != "creature" => order.npcs.get(actor),
@@ -321,8 +352,8 @@ pub fn make_jobs(
         if text.is_empty() {
             continue;
         }
-        let key = cache_key(cfg, voice, text);
-        jobs.insert(target.clone(), Job { path: target.clone(), voice: voice.clone(), text: text.clone(), key });
+        let key = cache_key(cfg, &key_voice, text);
+        jobs.insert(target.clone(), Job { path: target.clone(), voice, text: text.clone(), key });
     }
     (jobs, missing)
 }
@@ -356,8 +387,8 @@ pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bsa::tests::bsa;
     use crate::testutil::{dir as tmp, touch};
-    use crate::textures::tests::bsa;
     use rstest::rstest;
     use tempfile::TempDir;
 
@@ -375,6 +406,7 @@ mod tests {
             class: String::new(),
             faction: String::new(),
             sex: None,
+            sound: String::new(),
         };
         for (name, value) in conditions {
             let value = value.to_string();
@@ -415,6 +447,7 @@ mod tests {
             infos: infos.into_iter().map(|i| (i.id.clone(), i)).collect(),
             npcs: npcs.into_iter().map(|n| (n.actor.clone(), n)).collect(),
             creatures: creatures.iter().map(|c| c.to_string()).collect(),
+            ..LoadOrder::default()
         }
     }
 
@@ -536,11 +569,47 @@ mod tests {
         let order = order(infos, &["mudcrab"]);
         let cfg = cfg("[voices]\n\"nord/m\" = \"nm\"\n[actors]\na = \"hero\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let (jobs, missing) = make_jobs(&plan, &order, &cfg);
+        let (jobs, missing) = make_jobs(&plan, &order, &cfg, &HashMap::new());
         let found: Vec<(String, &str, &str)> =
             jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.text.as_str())).collect();
         assert_eq!(found, [("nord/m/a/1".to_string(), "hero", "I am a.")]);
         let missing: Vec<(&str, usize)> = missing.iter().map(|(k, v)| (k.as_str(), v.len())).collect();
         assert_eq!(missing, [("creature", 1), ("dark elf/f", 1)]);
+    }
+
+    #[test]
+    fn original_voices_use_the_references() {
+        let infos = vec![
+            line("1", &[("race", "nord"), ("sex", "m")]),
+            line("2", &[("race", "dark elf"), ("sex", "m")]),
+            line("3", &[("actor", "mudcrab")]),
+        ];
+        let order = order(infos, &["mudcrab"]);
+        let cfg = cfg("[voices]\ndefault = \"original\"\ncreature = \"original\"\n[actors]\na = \"original\"\n");
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        let references =
+            HashMap::from([("a".to_string(), "h1".to_string()), ("dark elf/m".to_string(), "h2".to_string())]);
+        let (jobs, missing) = make_jobs(&plan, &order, &cfg, &references);
+        let found: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.voice.as_str())).collect();
+        assert_eq!(
+            found,
+            [("nord/m/a/1".to_string(), "original:a"), ("dark elf/m/2".to_string(), "original:dark elf/m")]
+        );
+        assert_eq!(jobs[0].key, cache_key(&cfg, "reference:h1", "Hello."));
+        let missing: Vec<&str> = missing.keys().map(String::as_str).collect();
+        assert_eq!(missing, ["mudcrab (original)"]);
+    }
+
+    #[rstest]
+    #[case::race(&["nord", "m"], "", Some("nord/m"))]
+    #[case::actor(&["nord", "m", "a"], "a = \"original\"", Some("a"))]
+    #[case::actor_with_named_voice(&["nord", "m", "a"], "a = \"hero\"", Some("nord/m"))]
+    #[case::faction(&["nord", "m", "hlaalu"], "", Some("nord/m"))]
+    #[case::creature(&["creature", "mudcrab"], "", Some("mudcrab"))]
+    #[case::any_creature(&["creature"], "", None)]
+    fn reference_names(#[case] directory: &[&str], #[case] actors: &str, #[case] expected: Option<&str>) {
+        let directory: Vec<String> = directory.iter().map(|d| d.to_string()).collect();
+        let cfg = cfg(&format!("[actors]\n{actors}\n"));
+        assert_eq!(reference_name(&directory, &cfg).as_deref(), expected);
     }
 }

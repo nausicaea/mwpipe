@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -39,6 +39,48 @@ pub struct TtsConfig {
     pub timeout: u64,
 }
 
+/// The voice value that clones the voice of the original game: from its voice files (see `crate::voices::cloning`).
+pub const ORIGINAL: &str = "original";
+
+/// How mwpipe gives a reference clip to the TTS service.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    /// A LocalAI Voice Library profile (`POST /api/voice-profiles`).
+    #[default]
+    Localai,
+    /// A WAV and a text file in a directory that the TTS service reads.
+    Directory,
+    /// The clip in each speech request, in JSON fields.
+    Inline,
+}
+
+/// `[cloning]`: the voices that mwpipe clones from the voice files of the game (the voice "original").
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CloningConfig {
+    #[serde(default)]
+    pub method: Method,
+    /// The length of a reference clip in seconds.
+    #[serde(default = "default_reference_seconds")]
+    pub reference_seconds: f32,
+    /// Clone the voice of each character that has voice files of its own in the game.
+    #[serde(default = "yes")]
+    pub unique_actors: bool,
+    /// `directory`: the directory for the clips, as mwpipe sees it.
+    #[serde(default)]
+    pub directory: Option<PathBuf>,
+    /// `directory` and `inline`: the voice of the speech request. `{name}` is the name of the reference.
+    #[serde(default = "default_voice_template")]
+    pub voice: String,
+    /// `inline`: JSON fields of the speech request. `{audio_base64}` is the WAV clip, `{text}` its words and
+    /// `{name}` the name of the reference.
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+}
+
+/// The limits of `reference_seconds`.
+pub const REFERENCE_SECONDS: std::ops::RangeInclusive<f32> = 3.0..=60.0;
+
 /// `[lines]`: the lines to generate.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LineConfig {
@@ -65,6 +107,8 @@ pub struct VoiceConfig {
     /// Macro name without "%" -> replacement.
     #[serde(default)]
     pub macros: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cloning: CloningConfig,
 }
 
 fn default_model() -> String {
@@ -78,6 +122,25 @@ fn default_timeout() -> u64 {
 }
 fn yes() -> bool {
     true
+}
+fn default_reference_seconds() -> f32 {
+    10.0
+}
+fn default_voice_template() -> String {
+    "{name}".into()
+}
+
+impl Default for CloningConfig {
+    fn default() -> Self {
+        CloningConfig {
+            method: Method::default(),
+            reference_seconds: default_reference_seconds(),
+            unique_actors: true,
+            directory: None,
+            voice: default_voice_template(),
+            fields: BTreeMap::new(),
+        }
+    }
 }
 
 impl Default for LineConfig {
@@ -120,7 +183,28 @@ impl VoiceConfig {
         let mine: BTreeMap<String, String> =
             cfg.macros.iter().map(|(k, v)| (k.trim_start_matches('%').to_lowercase(), v.clone())).collect();
         cfg.macros = DEFAULT_MACROS.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(mine).collect();
+        let cloning = &cfg.cloning;
+        if !REFERENCE_SECONDS.contains(&cloning.reference_seconds) {
+            bail!(
+                "reference_seconds in [cloning] must be from {} to {}",
+                REFERENCE_SECONDS.start(),
+                REFERENCE_SECONDS.end()
+            );
+        }
+        if cloning.method == Method::Directory && cloning.directory.is_none() {
+            bail!("method = \"directory\" in [cloning] needs directory, for example \"/references\"");
+        }
+        if cloning.method == Method::Inline && cloning.fields.is_empty() {
+            bail!(
+                "method = \"inline\" in [cloning] needs [cloning.fields], for example ref_audio = \"{{audio_base64}}\""
+            );
+        }
         Ok(cfg)
+    }
+
+    /// Return true if a voice in this file is `original`, or mwpipe clones the voices of unique characters.
+    pub fn uses_cloning(&self) -> bool {
+        self.cloning.unique_actors || self.voices.values().chain(self.actors.values()).any(|v| v == ORIGINAL)
     }
 
     /// The voice of a target directory (the parts below Sound/Vo/AIV, without the file name).
@@ -188,6 +272,39 @@ mod tests {
     #[case::bad_toml("[tts\n")]
     fn invalid(#[case] text: &str) {
         assert!(VoiceConfig::parse(text).is_err());
+    }
+
+    #[test]
+    fn cloning_defaults() {
+        let cfg = config();
+        assert_eq!(cfg.cloning, CloningConfig::default());
+        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 10.0));
+        assert!(cfg.uses_cloning());
+    }
+
+    #[rstest]
+    #[case::localai("method = \"localai\"", true)]
+    #[case::directory("method = \"directory\"\ndirectory = \"/references\"", true)]
+    #[case::directory_without_path("method = \"directory\"", false)]
+    #[case::inline("method = \"inline\"\n[cloning.fields]\nref_audio = \"{audio_base64}\"", true)]
+    #[case::inline_without_fields("method = \"inline\"", false)]
+    #[case::unknown_method("method = \"magic\"", false)]
+    #[case::short("reference_seconds = 2", false)]
+    #[case::long("reference_seconds = 61", false)]
+    #[case::three("reference_seconds = 3", true)]
+    fn cloning_settings(#[case] cloning: &str, #[case] valid: bool) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\n[cloning]\n{cloning}\n");
+        assert_eq!(VoiceConfig::parse(&text).is_ok(), valid, "{text}");
+    }
+
+    #[rstest]
+    #[case::nothing("unique_actors = false", "", false)]
+    #[case::race("unique_actors = false", "[voices]\n\"nord/m\" = \"original\"", true)]
+    #[case::actor("unique_actors = false", "[actors]\nvivec_god = \"original\"", true)]
+    #[case::unique("", "", true)]
+    fn uses_cloning(#[case] cloning: &str, #[case] rest: &str, #[case] expected: bool) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\n[cloning]\n{cloning}\n{rest}\n");
+        assert_eq!(VoiceConfig::parse(&text).unwrap().uses_cloning(), expected);
     }
 
     #[test]

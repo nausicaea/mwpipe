@@ -58,6 +58,8 @@ pub struct Info {
     /// "ffff" means: the speaker has no faction.
     pub faction: String,
     pub sex: Option<Sex>,
+    /// The sound file of a voiced line (SNAM), relative to `Sound`, for example `Vo\d\m\Hlo_DM001.mp3`.
+    pub sound: String,
 }
 
 /// An NPC. IDs are in lower case.
@@ -78,6 +80,10 @@ pub struct LoadOrder {
     pub infos: IndexMap<String, Info>,
     pub npcs: HashMap<String, Npc>,
     pub creatures: HashSet<String>,
+    /// Script ID (lower case) -> the script text.
+    pub scripts: HashMap<String, String>,
+    /// Actor ID (NPC or creature) -> its script ID (lower case).
+    pub actor_scripts: HashMap<String, String>,
 }
 
 /// The fields of a record: the first sub-record of each tag.
@@ -98,7 +104,7 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
     let mut order = LoadOrder::default();
     for path in plugins {
         let mut kind = Kind::Topic;
-        for_each_record(path, &[b"DIAL", b"INFO", b"NPC_", b"CREA"], |tag, flags, data| {
+        for_each_record(path, &[b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT"], |tag, flags, data| {
             let map = fields(data);
             let deleted = flags & DELETED != 0 || map.contains_key(&b"DELE"[..]);
             match tag {
@@ -127,15 +133,31 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                         class: field(&map, b"CNAM").to_lowercase(),
                         faction: field(&map, b"FNAM").to_lowercase(),
                         sex,
+                        sound: field(&map, b"SNAM"),
                     };
                     order.infos.insert(id, info);
+                }
+                b"SCPT" => {
+                    let id = map.get(&b"SCHD"[..]).map(|h| zstring(&h[..h.len().min(32)])).unwrap_or_default();
+                    let id = id.to_lowercase();
+                    if deleted {
+                        order.scripts.remove(&id);
+                    } else if !id.is_empty() {
+                        let text = map.get(&b"SCTX"[..]).map(|b| crate::util::decode_cp1252(b)).unwrap_or_default();
+                        order.scripts.insert(id, text);
+                    }
                 }
                 _ => {
                     let actor = field(&map, b"NAME").to_lowercase();
                     order.npcs.remove(&actor);
                     order.creatures.remove(&actor);
+                    order.actor_scripts.remove(&actor);
                     if deleted {
                         return;
+                    }
+                    let script = field(&map, b"SCRI").to_lowercase();
+                    if !script.is_empty() {
+                        order.actor_scripts.insert(actor.clone(), script);
                     }
                     if tag == b"CREA" {
                         order.creatures.insert(actor);
@@ -174,7 +196,7 @@ pub(crate) mod tests {
         record(b"DIAL", &[(b"NAME", &z(name)), (b"DATA", &[kind])])
     }
 
-    /// An INFO record. `conditions` are (tag, value): ONAM actor, RNAM race, CNAM class, FNAM faction.
+    /// An INFO record. `conditions` are (tag, value): ONAM actor, RNAM race, CNAM class, FNAM faction, SNAM sound.
     pub fn info(id: &str, text: &str, sex: i8, conditions: &[(&[u8; 4], &str)]) -> Vec<u8> {
         let mut data = [0u8; 12];
         data[9] = sex as u8;
@@ -192,6 +214,13 @@ pub(crate) mod tests {
         record(b"NPC_", &[(b"NAME", &a), (b"FNAM", &a), (b"RNAM", &r), (b"CNAM", &c), (b"ANAM", &f), (b"FLAG", &flag)])
     }
 
+    /// A SCPT record: the header (the name in 32 bytes, then five numbers) and the text.
+    pub fn script(name: &str, text: &str) -> Vec<u8> {
+        let mut header = name.as_bytes().to_vec();
+        header.resize(52, 0);
+        record(b"SCPT", &[(b"SCHD", &header), (b"SCTX", text.as_bytes())])
+    }
+
     pub fn plugin(path: &Path, records: &[Vec<u8>]) -> PathBuf {
         touch(path, &[vec![tes3(&[])], records.to_vec()].concat().concat())
     }
@@ -207,7 +236,10 @@ pub(crate) mod tests {
                 info("101", "A secret.", -1, &[(b"ONAM", "Fargoth")]),
                 npc("Fargoth", "Wood Elf", false, "", "Commoner"),
                 npc("Ama", "Dark Elf", true, "Hlaalu", "Trader"),
-                record(b"CREA", &[(b"NAME", &z("mudcrab_talk"))]),
+                record(b"CREA", &[(b"NAME", &z("mudcrab_talk")), (b"SCRI", &z("Crab_Script"))]),
+                dial("Hello", 1),
+                info("102", "Greetings.", 0, &[(b"ONAM", "Vivec_God"), (b"SNAM", "Vo\\Misc\\Viv_1.mp3")]),
+                script("Crab_Script", "begin crab_script\nSay \"Vo\\Misc\\c.mp3\" \"Click.\"\nend"),
             ],
         );
         let order = read_load_order(&[path]).unwrap();
@@ -223,6 +255,13 @@ pub(crate) mod tests {
             ("dark elf", Sex::Female, "hlaalu", "trader")
         );
         assert_eq!(order.creatures, HashSet::from(["mudcrab_talk".to_string()]));
+        let hello = &order.infos["102"];
+        assert_eq!(
+            (hello.kind, hello.actor.as_str(), hello.sound.as_str()),
+            (Kind::Voice, "vivec_god", "Vo\\Misc\\Viv_1.mp3")
+        );
+        assert_eq!(order.actor_scripts["mudcrab_talk"], "crab_script");
+        assert!(order.scripts["crab_script"].contains("Click."));
     }
 
     #[rstest]

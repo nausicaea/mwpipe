@@ -1,4 +1,5 @@
 .env
 secrets/
+references/
 /target/
 .DS_Store

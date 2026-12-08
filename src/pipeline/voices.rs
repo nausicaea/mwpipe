@@ -1,14 +1,15 @@
 //! The voices step: generate Voices of Vvardenfell files for the lines that have none (see `crate::voices`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::bail;
 use crate::settings::read_tts_key;
 use crate::util::{Result, ext_lower, file_name, sorted_dir};
-use crate::voices::config::VoiceConfig;
-use crate::voices::generate::{HttpTts, Tts, apply, needs_generation, run_jobs};
-use crate::voices::records::read_load_order;
+use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference, Sounds};
+use crate::voices::config::{ORIGINAL, VoiceConfig};
+use crate::voices::generate::{HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
+use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
@@ -16,10 +17,14 @@ use super::plugins::plugins_by_name;
 
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
-        self.voices_with(&HttpTts::new(read_tts_key()?))
+        let key = read_tts_key()?;
+        let cloner = HttpCloner::new(key.clone(), self.settings.state_dir.join("voice-profiles.json"));
+        let consent = cloning::consent_given(std::env::var(CONSENT_VAR).ok().as_deref());
+        self.voices_with(&HttpTts::new(key), &cloner, consent)
     }
 
-    pub(super) fn voices_with(&self, tts: &dyn Tts) -> Result<()> {
+    /// `consent`: the user allows mwpipe to give clips of the game voices to the TTS service, to clone them.
+    pub(super) fn voices_with(&self, tts: &dyn Tts, cloner: &dyn Cloner, consent: bool) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| **d != out_dir).cloned().collect();
@@ -32,7 +37,7 @@ impl Workspace {
         if !cfg.content.iter().any(|c| c.eq_ignore_ascii_case(VOV_CONTENT)) {
             log::warn!("voices: {VOV_CONTENT} is not in content=, thus OpenMW does not run VoV");
         }
-        let vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
+        let mut vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
         let available = plugins_by_name(&data_dirs);
         let plugins: Vec<PathBuf> = cfg
             .content
@@ -51,10 +56,12 @@ impl Workspace {
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
+        let references = references(&order, &mut vcfg, &data_dirs, &archives);
+        let hashes: HashMap<String, String> = references.iter().map(|(n, r)| (n.clone(), r.hash.clone())).collect();
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(&data_dirs, &archives), &vcfg, &base);
-        let (jobs, mut missing) = voices::make_jobs(&plan, &order, &vcfg);
+        let (jobs, mut missing) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
                 "voices: {} creature lines skipped (set 'creature' in [voices], or the creature in [actors])",
@@ -67,7 +74,8 @@ impl Workspace {
                 .map(|(name, paths)| format!("  {name}: {} files, for example {}", paths.len(), paths[0]))
                 .collect();
             bail!(
-                "voices.toml has no voice for these race/sex combinations. Add them to [voices], or set 'default':\n{}",
+                "These voices are missing. Add them to [voices] or [actors] of voices.toml, or set 'default'. \
+                 '{ORIGINAL}' needs voice files of the game for that race and sex or character:\n{}",
                 lines.join("\n")
             );
         }
@@ -80,7 +88,8 @@ impl Workspace {
         if needs_generation(&jobs, &cache) {
             tts.check(&vcfg.tts)?;
         }
-        let failed = run_jobs(&jobs, &vcfg, &cache, tts)?;
+        let speakers = speakers(&jobs, &cache, &references, &vcfg, cloner, consent)?;
+        let failed = run_jobs(&jobs, &vcfg, &cache, tts, &speakers)?;
         let (placed, removed) = apply(&jobs, &cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
         log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
         if !failed.is_empty() {
@@ -99,6 +108,88 @@ impl Workspace {
     }
 }
 
+/// The reference clips for the voice `original`, by reference name. With `unique_actors`, each character
+/// with a reference of its own gets the voice `original` in `[actors]` (if voices.toml does not set it).
+fn references(
+    order: &LoadOrder,
+    vcfg: &mut VoiceConfig,
+    data_dirs: &[PathBuf],
+    archives: &[PathBuf],
+) -> BTreeMap<String, Reference> {
+    let mut found = BTreeMap::new();
+    if !vcfg.uses_cloning() {
+        return found;
+    }
+    let groups = vcfg.voices.values().any(|v| v == ORIGINAL);
+    let sounds = Sounds::new(data_dirs, archives);
+    for (name, clips) in cloning::find_clips(order) {
+        let is_group = name.contains('/');
+        let wanted = if is_group {
+            groups
+        } else {
+            vcfg.cloning.unique_actors || vcfg.actors.get(&name).is_some_and(|v| v == ORIGINAL)
+        };
+        if !wanted {
+            continue;
+        }
+        match cloning::build(&name, &clips, &sounds, vcfg.cloning.reference_seconds) {
+            Some(reference) => {
+                log::debug!("voices: reference {name}: {:.1} s: {}", reference.seconds, reference.text);
+                found.insert(name, reference);
+            }
+            None => log::debug!(
+                "voices: reference {name}: the game has less than {} s of usable clips",
+                cloning::MIN_SECONDS
+            ),
+        }
+    }
+    let mut unique = 0;
+    if vcfg.cloning.unique_actors {
+        for name in found.keys().filter(|n| !n.contains('/')) {
+            if !vcfg.actors.contains_key(name) {
+                vcfg.actors.insert(name.clone(), ORIGINAL.to_string());
+                unique += 1;
+            }
+        }
+    }
+    log::info!("voices: {} voices cloned from the voice files of the game ({unique} unique characters)", found.len());
+    found
+}
+
+/// The speakers of the cloned voices that have lines to make: give their references to the TTS service. Stop if
+/// the user did not give the consent.
+fn speakers(
+    jobs: &indexmap::IndexMap<voices::Dir, voices::generate::Job>,
+    cache: &std::path::Path,
+    references: &BTreeMap<String, Reference>,
+    vcfg: &VoiceConfig,
+    cloner: &dyn Cloner,
+    consent: bool,
+) -> Result<Speakers> {
+    let prefix = format!("{ORIGINAL}:");
+    let mut todo = voices::generate::uncached(jobs, cache)
+        .filter_map(|job| job.voice.strip_prefix(&prefix).map(|name| (job.voice.clone(), name.to_string())))
+        .collect::<Vec<_>>();
+    todo.sort();
+    todo.dedup();
+    let mut speakers = Speakers::new();
+    if todo.is_empty() {
+        return Ok(speakers);
+    }
+    if !consent {
+        bail!(
+            "The voice '{ORIGINAL}' clones the voices of the game: mwpipe gives clips of them to your TTS service. \
+             If you have the right to do this, set {CONSENT_VAR}=yes in .env, then run the step again. Or set \
+             other voices in voices.toml."
+        );
+    }
+    for (voice, name) in todo {
+        let Some(reference) = references.get(&name) else { continue };
+        speakers.insert(voice, cloner.speaker(vcfg, reference)?);
+    }
+    Ok(speakers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +198,8 @@ mod tests {
     use crate::settings::Settings;
     use crate::testutil::{dir, settings, touch};
     use crate::util::{capture_logs, walk_files};
+    use crate::voices::audio::tests::TONE;
+    use crate::voices::cloning::tests::FakeCloner;
     use crate::voices::generate::tests::FakeTts;
     use crate::voices::records::tests::{dial, info, npc, plugin};
     use rstest::rstest;
@@ -155,8 +248,12 @@ mod tests {
     }
 
     fn run(s: &Settings, tts: &FakeTts) -> Result<()> {
+        run_with(s, tts, &FakeCloner::default(), true)
+    }
+
+    fn run_with(s: &Settings, tts: &FakeTts, cloner: &FakeCloner, consent: bool) -> Result<()> {
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();
-        capture_logs(|| ws.voices_with(tts)).0
+        capture_logs(|| ws.voices_with(tts, cloner, consent)).0
     }
 
     fn output(s: &Settings) -> Vec<(String, String)> {
@@ -225,5 +322,111 @@ mod tests {
         capture_logs(|| ws.configure()).0.unwrap();
         let data = OpenMWConfig::load(&s.openmw_cfg).unwrap().data;
         assert_eq!(data[data.len() - 2..], [s.generated_dir.clone(), s.voices_dir()]);
+    }
+
+    /// The setup of `setup`, with voiced lines in the game: three clips of the nord men, and three clips of the
+    /// unique character "a" (a Say in its script). Each clip is one second.
+    fn setup_cloning(dir: &Path, voices: &str) -> Settings {
+        let s = setup(dir);
+        let config = format!("[tts]\nendpoint = \"http://tts/v1\"\n[cloning]\nreference_seconds = 3\n{voices}\n");
+        touch(&s.config_dir.join("voices.toml"), config.as_bytes());
+        let mut records = vec![
+            dial("t", 0),
+            info("1", "Hello.", -1, &[(b"RNAM", "Nord")]),
+            info("2", "Bye.", -1, &[(b"RNAM", "Nord")]),
+            npc("a", "Nord", false, "", ""),
+            crate::testutil::record(
+                b"NPC_",
+                &[
+                    (b"NAME", b"a\0"),
+                    (b"FNAM", b"a\0"),
+                    (b"RNAM", b"Nord\0"),
+                    (b"SCRI", b"a_script\0"),
+                    (b"FLAG", &[0; 4]),
+                ],
+            ),
+            npc("b", "Nord", false, "", ""),
+            dial("Hello", 1),
+        ];
+        let mut say = String::from("begin a_script\n");
+        for i in 0..3 {
+            let sound = format!("Vo\\n\\m\\Hlo_{i}.mp3");
+            records.push(info(
+                &format!("v{i}"),
+                "Well met, my friend.",
+                0,
+                &[(b"RNAM", "Nord"), (b"SNAM", sound.as_str())],
+            ));
+            touch(&s.morrowind_data.join(format!("Sound/Vo/n/m/Hlo_{i}.mp3")), TONE);
+            say.push_str(&format!("Say \"Vo\\a\\{i}.mp3\" \"I am the one and only.\"\n"));
+            touch(&s.morrowind_data.join(format!("Sound/Vo/a/{i}.mp3")), TONE);
+        }
+        records.push(crate::voices::records::tests::script("a_script", &format!("{say}end")));
+        plugin(&s.morrowind_data.join("Morrowind.esm"), &records);
+        s
+    }
+
+    #[rstest]
+    fn original_voices_are_cloned_and_unique_characters_get_their_own(dir: TempDir) {
+        let s = setup_cloning(dir.path(), "[voices]\ndefault = \"original\"");
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        run_with(&s, &tts, &cloner, true).unwrap();
+        let mut voices: Vec<(String, String)> = tts.calls.lock().unwrap().clone();
+        voices.sort();
+        // line 2 has a VoV file for nord/m: the step replaces only that file
+        let expected = [("clone-a", "New line."), ("clone-nord-m", "Goodbye."), ("clone-nord-m", "New line.")];
+        assert_eq!(voices, expected.map(|(a, b)| (a.to_string(), b.to_string())));
+        let mut references = cloner.references.lock().unwrap().clone();
+        references.sort();
+        assert_eq!(references, ["a", "nord/m"]);
+        let files: Vec<String> = output(&s).into_iter().map(|(path, _)| path).collect();
+        assert_eq!(files, ["nord/m/2.mp3", "nord/m/3.mp3", "nord/m/a/3.mp3"]);
+
+        // the second run uses the cache: no references, no lines
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        run_with(&s, &tts, &cloner, false).unwrap();
+        assert!(tts.calls.lock().unwrap().is_empty() && cloner.references.lock().unwrap().is_empty());
+    }
+
+    #[rstest]
+    fn cloning_needs_the_consent(dir: TempDir) {
+        let s = setup_cloning(dir.path(), "[voices]\ndefault = \"original\"");
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        let err = run_with(&s, &tts, &cloner, false).unwrap_err().to_string();
+        assert!(err.contains("VOICE_CLONING_CONSENT=yes"), "{err}");
+        assert!(tts.calls.lock().unwrap().is_empty() && cloner.references.lock().unwrap().is_empty());
+    }
+
+    #[rstest]
+    #[case::named_voices("[cloning]\nunique_actors = false\n", "[voices]\ndefault = \"n\"", &["n"])]
+    #[case::unique_only("", "[voices]\ndefault = \"n\"", &["clone-a", "n"])]
+    #[case::actor_named("", "[voices]\ndefault = \"original\"\n[actors]\na = \"hero\"", &["clone-nord-m", "hero"])]
+    fn the_settings_select_the_voices(
+        dir: TempDir,
+        #[case] cloning: &str,
+        #[case] voices: &str,
+        #[case] expected: &[&str],
+    ) {
+        let s = setup_cloning(dir.path(), voices);
+        if !cloning.is_empty() {
+            let config = format!("[tts]\nendpoint = \"http://tts/v1\"\n{cloning}{voices}\n");
+            touch(&s.config_dir.join("voices.toml"), config.as_bytes());
+        }
+        let tts = FakeTts::default();
+        run_with(&s, &tts, &FakeCloner::default(), true).unwrap();
+        let mut voices: Vec<String> = tts.calls.lock().unwrap().iter().map(|(v, _)| v.clone()).collect();
+        voices.sort();
+        voices.dedup();
+        assert_eq!(voices, expected);
+    }
+
+    #[rstest]
+    fn a_race_without_voice_files_is_reported(dir: TempDir) {
+        let s = setup_cloning(dir.path(), "[voices]\ndefault = \"original\"");
+        for i in 0..3 {
+            fs::remove_file(s.morrowind_data.join(format!("Sound/Vo/n/m/Hlo_{i}.mp3"))).unwrap();
+        }
+        let err = run(&s, &FakeTts::default()).unwrap_err().to_string();
+        assert!(err.contains("nord/m (original)"), "{err}");
     }
 }

@@ -56,10 +56,11 @@ fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
 #[case::util(
     "util",
     &["archives", "collection", "downloads", "fomod", "install", "json", "modlist", "nexus", "openmw_cfg", "pipeline",
-      "publish", "settings", "textures", "tools"]
+      "publish", "settings", "textures", "tools", "bsa", "tes3", "voices", "mlox"]
 )]
 #[case::downloads("downloads", &["pipeline", "publish", "modlist", "install", "nexus"])]
 #[case::mlox("mlox", &["pipeline", "publish", "modlist", "install", "tools", "downloads"])]
+#[case::bsa("bsa", &["pipeline", "publish", "modlist", "install", "nexus", "downloads", "tools", "textures", "voices"])]
 #[case::tes3("tes3", &["pipeline", "publish", "modlist", "install", "nexus", "downloads", "tools"])]
 #[case::openmw_steps("pipeline/openmw", &["nexus", "downloads", "archives", "install"])]
 #[case::voices("voices", &["pipeline", "publish", "modlist", "install", "downloads", "archives"])]

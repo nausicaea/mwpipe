@@ -141,6 +141,24 @@ fn existing_secrets_are_not_changed_and_paths_can_be_set() {
     assert!(!w.project().join("secrets").exists());
 }
 
+#[rstest]
+#[case::default(None, "references")]
+#[case::set(Some("refs/voices"), "refs/voices")]
+fn reference_folder_is_created(#[case] var: Option<&str>, #[case] expected: &str) {
+    let w = Wrapper::new().with_env_file();
+    let path = var.map(|v| w.project().join(v));
+    let vars: Vec<(&str, &str)> = path.iter().map(|p| ("TTS_REFERENCE_DIR", p.to_str().unwrap())).collect();
+    assert!(w.run(&["run"], &vars).status.success());
+    assert!(w.project().join(expected).is_dir());
+}
+
+#[test]
+fn compose_passes_the_cloning_settings() {
+    let compose = read("compose.yaml");
+    assert!(compose.contains("VOICE_CLONING_CONSENT: ${VOICE_CLONING_CONSENT:-}"));
+    assert!(compose.contains(r#"source: "${TTS_REFERENCE_DIR:-./references}", target: /references"#));
+}
+
 #[test]
 fn compose_mounts_both_secrets() {
     let compose = read("compose.yaml");

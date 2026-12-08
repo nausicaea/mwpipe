@@ -188,6 +188,7 @@ differently.
 | --- | --- |
 | Nexus API key | `--api-key-file`, `NEXUS_API_KEY_FILE`, Docker secret `/run/secrets/nexus_api_key`, `NEXUS_API_KEY`, `--api-key-stdin`, prompt |
 | TTS API key (voices step, optional) | `TTS_API_KEY_FILE`, Docker secret `/run/secrets/tts_api_key`, `TTS_API_KEY`. No key is not an error. |
+| Consent to clone the game voices (voices step) | `VOICE_CLONING_CONSENT=yes` in `.env`. Without it, the voice `original` stops the step. |
 | Collection | positional argument, `MWPIPE_COLLECTION`, last fetched collection |
 | Paths | flags (`--data-dir`, `--openmw-cfg`, ...) have priority over environment variables (`OPENMW_DATA_DIR`, `OPENMW_CONFIG_DIR`, `OPENMW_CONFIG`, `MORROWIND_DATA_FILES`, `MODS_DIR`, `GENERATED_DIR`, `DOWNLOADS_DIR`, `MWPIPE_CACHE_DIR`, `MWPIPE_STATE_DIR`, `MWPIPE_CONFIG_DIR`) |
 
@@ -257,11 +258,11 @@ Requirements:
   Without VoV, the step stops with an error.
 - A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
   (`response_format: "mp3"`), for example LocalAI,
-  TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. mwpipe sends only a voice name. Voice cloning
-  and the reference audio are settings of the server.
-- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). Each voice
-  must be a voice that your server knows. The step makes one line for each voice first. If the server rejects
-  a voice, the step stops and shows the entries of `voices.toml` that use it.
+  TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server.
+- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). A voice is
+  `original` (see [Original voices](#original-voices)) or a voice that your server knows. The step makes one
+  line for each voice first. If the server rejects a voice, the step stops and shows the entries of
+  `voices.toml` that use it.
 - If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
   [Input and secrets](#input-and-secrets)). Do not put the key in `voices.toml`. LocalAI reads its own keys
   only from `LOCALAI_API_KEY` (or `--api-keys`). The example `localai` service has no key and publishes no
@@ -293,6 +294,33 @@ whose speaker it cannot find. It removes `%PCName` from the text and replaces th
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 The design is in [docs/design/voices.md](docs/design/voices.md).
 
+### Original voices
+
+The voice `original` (the default of the example `voices.toml`) makes the new lines sound like the voice
+actors of the game. The TTS model must clone a voice from a reference clip, for example Qwen3-TTS
+(`qwen3-tts-llamacpp` in LocalAI). You do not set up voices on the server. mwpipe does these things:
+
+1. It finds the voiced lines of the game: their sound files (`Sound/Vo/...`, loose or in a BSA) and their words.
+   A line for a race and sex gives a clip of that voice. A line for one character, or a `Say` in the script of
+   one character, gives a clip of that character.
+2. It joins some of these clips into one WAV clip (24 kHz, mono) of about `reference_seconds` seconds, with
+   their words as the transcript.
+3. It gives the clip to the TTS service, with the `method` of `[cloning]`:
+   - `localai`: a LocalAI voice profile (`POST /api/voice-profiles`). mwpipe keeps the profiles in
+     `state/voice-profiles.json` and makes a new one only if the clip changes or the server lost it.
+   - `directory`: `<name>.wav` and `<name>.txt` in a folder that the server reads. `compose.yaml` mounts
+     `TTS_REFERENCE_DIR` (default `./references`) at `/references`. Give your server the same folder.
+   - `inline`: the clip in each speech request, in JSON fields that you set in `[cloning.fields]`.
+
+With `unique_actors = true`, each character with voice files of its own (for example Vivec or Dagoth Ur)
+gets its own voice and its own actor directory. An entry in `[actors]` replaces that voice. A race from a
+mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
+
+The step sends clips of the game voices to your TTS service only after you allow it: set
+`VOICE_CLONING_CONSENT=yes` in `.env`. Set it only if you have the right to clone these voices. mwpipe
+distributes no clip and no generated audio. The cache key of a line uses the hash of the clip, thus the method
+does not change the cache, and a different clip makes the lines again.
+
 ## Layout
 
 ```
@@ -306,7 +334,7 @@ $OPENMW_DATA_DIR/
 | | Where | Contents |
 | --- | --- | --- |
 | cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`, `voices/`. You can safely delete it. |
-| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`. If you delete it, you must install the mods again. |
+| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`, `voice-profiles.json`. If you delete it, you must install the mods again. |
 | config | `./config/overrides.json`, `./config/lumenaire.toml`, `./config/voices.toml`, mounted read-only on `/config` | You edit these files. mwpipe never writes them. Without `lumenaire.toml`, the packaged defaults apply. |
 
 The volumes stay after `run --rm`. `docker compose down -v` deletes them.
@@ -430,7 +458,8 @@ Code map (`src/`):
 | `openmw_cfg.rs` | config file |
 | `textures.rs` | missing texture report |
 | `tes3.rs` | reader for TES3 plugins (records and sub-records) |
-| `voices/` | voices step: dialogue records (`records.rs`), plan (`mod.rs`), text (`text.rs`), TTS and output (`generate.rs`), `voices.toml` (`config.rs`) |
+| `bsa.rs` | reader for TES3 BSA archives (file names and contents) |
+| `voices/` | voices step: dialogue records (`records.rs`), plan (`mod.rs`), text (`text.rs`), TTS and output (`generate.rs`), `voices.toml` (`config.rs`), the voice `original` (`cloning.rs`, `audio.rs`) |
 | `tools.rs` | external tools |
 | `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`) |
 | `downloads.rs` | the downloads cache: MD5 values and duplicates |

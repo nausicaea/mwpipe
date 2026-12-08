@@ -159,9 +159,43 @@ The request is:
 {"model": "<model>", "voice": "<voice>", "input": "<text>", "response_format": "mp3"}
 ```
 
-The OpenAI API has no field for reference audio. Thus voice cloning stays in the TTS service:
-the service maps a voice name to a reference clip. mwpipe sends only the voice name. The user selects
-the reference clips. mwpipe does not take clips from the game files by default.
+A voice in `voices.toml` is a voice name of the service, or `original`. For a voice name, mwpipe sends only
+that name, and the service selects the voice.
+
+### The voice `original`
+
+Most users expect the new lines to sound like the voice actors of the game. A TTS model that clones a voice
+from a short reference clip (for example Qwen3-TTS) can do this. The service must get the clip, and the
+OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selects how the service gets them.
+
+1. **Find the clips.** The game has voiced lines: INFO records of the `voice` type with a sound file (`SNAM`,
+   relative to `Sound/`) and their words (`NAME`). An actor condition gives a clip of that character, and a race
+   and sex condition gives a clip of that race and sex. `Say "<file>" "<words>"` in a script gives a clip of the
+   target of `->`, or of the only NPC or creature with that script. mwpipe uses only clips with three words or
+   more and no text macros.
+2. **Make one reference.** mwpipe reads the clips from the loose files or the BSAs (loose files have priority),
+   decodes them (the crate `symphonia`, MP3 only), makes them mono at 24 kHz, and joins them with 0.25 s of
+   silence until the clip has `reference_seconds` (default 10, from 3 to 60). The words of the clips are the
+   transcript. A voice with less than 3 s of usable clips has no reference.
+3. **Give the reference to the service.** The trait `Cloner` returns the voice of the speech requests. The
+   settings of `[cloning]` select the method:
+
+| `method` | The service gets the clip | `voice` of the request |
+| --- | --- | --- |
+| `localai` | a LocalAI voice profile, `POST /api/voice-profiles` (JSON: `transcript`, `audio_base64`, `consent_confirmed`). `<state>/voice-profiles.json` keeps the profiles; mwpipe makes a new one only if the clip changes or the server lost it. | `localai://voice-profiles/<id>` |
+| `directory` | `<name>.wav` and `<name>.txt` in `directory`, a folder that the service also reads | the template `voice`, for example `voices/{name}.wav` |
+| `inline` | the JSON fields of `[cloning.fields]` in each request, with `{audio_base64}`, `{text}` and `{name}` | the template `voice` |
+
+The fields of `inline` cannot replace `model`, `voice`, `input` or `response_format`. `<name>` is the
+reference name in lower case with only letters, digits, `_` and `-` (`dark-elf-m`, `vivec_god`).
+
+With `unique_actors` (default on), each character with a reference of its own gets the voice `original` in
+`[actors]`, thus an actor directory. An entry in `[actors]` has priority. A race from a mod without voice files
+gets no reference; the step stops and names it, as for a missing voice.
+
+The step gives clips to the service only if `VOICE_CLONING_CONSENT` is `yes` (`.env`). The voices of the game
+belong to their voice actors and to the publisher of the game. The user decides if they have the right to clone
+them. mwpipe distributes no clip and no audio.
 
 ### Optional voice conversion
 
@@ -193,7 +227,7 @@ A new file `config/voices.toml`, mounted read-only, as `lumenaire.toml`:
 ```toml
 [tts]
 endpoint = "http://localai:8080/v1"
-model = "tts-1"
+model = "qwen3-tts-llamacpp"
 concurrency = 2
 
 # [convert]                       # optional voice conversion stage
@@ -204,16 +238,20 @@ regenerate_changed = true
 greetings_only = false
 skip_macros = false
 
-# race/sex -> voice name, as the TTS service knows it
+# race/sex -> "original" or a voice name, as the TTS service knows it
 [voices]
-default = "narrator"
-"dark elf/m" = "dunmer-m"
+default = "original"
 "dark elf/f" = "dunmer-f"
 # ...
 
 # optional: one voice for a specific NPC or creature (actor ID)
 [actors]
 "caius cosades" = "caius"
+
+[cloning]
+reference_seconds = 10
+unique_actors = true
+method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
 ```
 
 An optional API key comes from the file in `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
@@ -225,11 +263,15 @@ after a redirect only to the same host.
 - `compose.yaml` gets an optional `tts` profile with a LocalAI service as an example.
   Without the profile, the user sets `endpoint` to a service on the host or on a different machine.
 - GPU access is a part of the TTS service only. The mwpipe container needs no GPU.
-- The mwpipe image needs no audio tools.
+- The mwpipe image needs no audio tools. mwpipe decodes the MP3 clips of the game itself.
+- `compose.yaml` passes `VOICE_CLONING_CONSENT`, and mounts `TTS_REFERENCE_DIR` (default `./references`) at
+  `/references` for the method `directory`. `mwpipe.sh` makes that folder, so that it belongs to the user.
 
 ## Cache
 
-- Key: SHA-256 of the TTS model, voice and prepared text. A later conversion stage adds its voice.
+- Key: SHA-256 of the TTS model, voice and prepared text. For the voice `original`, the voice part is the
+  SHA-256 of the reference clip and its words, thus the method does not change the key, and a new clip
+  makes the lines again. A later conversion stage adds its voice.
 - Location: `<cache>/voices/<key>.mp3`. The cache is safe to delete.
 - A manifest in `<state>/voices.json` connects each output path to its key.
   When the step runs again, it removes the output files that are no longer in the manifest.
