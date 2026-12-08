@@ -36,7 +36,7 @@ pub fn bin(tool: &str) -> String {
 
 /// Runs an external tool. Tests replace it.
 pub trait Runner {
-    /// Run `cmd` in `cwd` with OPENMW_CONFIG=`cfg`. In a dry run, only log the command.
+    /// Run `cmd` in `cwd` with OPENMW_CONFIG=`cfg` and RUST_LOG_STYLE=never. In a dry run, only log the command.
     fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, dry_run: bool) -> Result<()>;
 }
 
@@ -59,6 +59,8 @@ impl Runner for SystemRunner {
             .current_dir(&pwd)
             .env("PWD", &pwd)
             .env("OPENMW_CONFIG", cfg)
+            // The tools that use env_logger (plox) do not write ANSI colour codes to the log.
+            .env("RUST_LOG_STYLE", "never")
             .status()
             .map_err(|err| crate::util::Error::new(format!("{}: {err}", cmd[0])))?;
         if !status.success() {
@@ -291,6 +293,13 @@ pub(crate) mod tests {
         SystemRunner.run(&cmd, Path::new("openmw.cfg"), &cwd, false).unwrap();
         let pwd = fs::read_to_string(cwd.join("pwd.txt")).unwrap();
         assert_eq!(Path::new(&pwd), fs::canonicalize(&cwd).unwrap());
+    }
+
+    #[rstest]
+    fn system_runner_disables_log_colours(dir: TempDir) {
+        let cmd: Vec<String> = ["sh", "-c", r#"printf %s "$RUST_LOG_STYLE" > style.txt"#].map(String::from).to_vec();
+        SystemRunner.run(&cmd, Path::new("openmw.cfg"), dir.path(), false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("style.txt")).unwrap(), "never");
     }
 
     #[rstest]
