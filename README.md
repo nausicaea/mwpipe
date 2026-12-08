@@ -347,8 +347,7 @@ Code map (`src/`):
 
 | File | Contents |
 | --- | --- |
-| `main.rs`, `lib.rs` | the binary calls `cli::main`; the library declares the modules |
-| `cli.rs` | arguments |
+| `main.rs` | the binary: arguments; it declares the modules |
 | `settings.rs` | paths and secrets |
 | `nexus/` | Nexus API (`http.rs`: requests, redirects, downloads) |
 | `modlist.rs`, `publish/` | change a mod list to a collection (`resolve.rs`, `manifest.rs`) |

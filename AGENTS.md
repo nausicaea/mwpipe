@@ -24,8 +24,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 
 | Path | Contents |
 | --- | --- |
-| `src/main.rs`, `src/lib.rs` | The binary calls `cli::main`. The library exports only `cli::main`. |
-| `src/cli.rs` | Arguments (clap). The doc comments are the `--help` text. |
+| `src/main.rs` | The binary: it declares the modules. Arguments (clap): the doc comments are the `--help` text. |
 | `src/pipeline/` | `Pipeline` and the driver `run` (`mod.rs`), the steps (`steps.rs`), plugin files (`plugins.rs`). |
 | `src/nexus/` | The Nexus APIs (v1, v3, GraphQL) behind the trait `Nexus`; HTTP and downloads in `http.rs`. |
 | `src/collection.rs`, `src/json.rs` | `collection.json`, `overrides.json` and the serde helpers for them. |
