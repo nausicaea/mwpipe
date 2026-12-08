@@ -34,7 +34,6 @@ use crate::settings::Settings;
 use crate::tools::Runner;
 use crate::util::{Context, Result, file_name, load_json_or_default, save_json};
 
-pub use manifest::V3Manifest;
 use manifest::{Info, make_bundle, v3_manifest, vortex_manifest};
 use resolve::{apply_picks, fetch_archives, resolve};
 

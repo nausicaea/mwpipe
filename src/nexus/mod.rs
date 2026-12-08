@@ -11,6 +11,7 @@
 //! The code sends the API key only to api.nexusmods.com. It never sends the key to the CDN hosts that serve the files.
 
 mod http;
+mod manifest;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ use crate::util::{Context, Error, Result, UrlParts, file_name, md5sum};
 
 pub use http::filename_from_url;
 use http::{Body, Http, Request, UreqHttp, download, put_presigned};
+pub use manifest::{V3Location, V3Manifest, V3Mod, V3Source};
 
 pub const API_HOST: &str = "api.nexusmods.com";
 pub const API_ROOT: &str = "https://api.nexusmods.com";
@@ -302,7 +304,7 @@ struct UploadState {
 #[derive(Debug, Clone, Serialize)]
 pub struct CollectionData {
     pub adult_content: bool,
-    pub collection_manifest: crate::publish::V3Manifest,
+    pub collection_manifest: V3Manifest,
     pub collection_schema_id: u64,
 }
 

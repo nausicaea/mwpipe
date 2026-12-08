@@ -1,0 +1,63 @@
+//! Tests for the dependencies between the modules (ADR 0009).
+//!
+//! Each case gives a module and the modules that it must not use. The test reads the source files of the
+//! module and finds each `crate::name` path.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use regex::Regex;
+use rstest::rstest;
+
+const SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+
+/// The source files of a module: `src/name.rs`, or all files in `src/name/`.
+fn sources(module: &str) -> Vec<PathBuf> {
+    let file = Path::new(SRC).join(format!("{module}.rs"));
+    if file.is_file() {
+        return vec![file];
+    }
+    let mut files: Vec<PathBuf> = fs::read_dir(Path::new(SRC).join(module))
+        .unwrap_or_else(|e| panic!("no module {module}: {e}"))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// The top-level modules that the source text uses with `crate::name` or `crate::{name, ...}`.
+fn used_modules(text: &str) -> BTreeSet<String> {
+    let path = Regex::new(r"crate::([a-z_][a-z0-9_]*)").unwrap();
+    let group = Regex::new(r"crate::\{([^}]*)\}").unwrap();
+    let mut used: BTreeSet<String> = path.captures_iter(text).map(|c| c[1].to_string()).collect();
+    for c in group.captures_iter(text) {
+        used.extend(c[1].split(',').filter_map(|item| item.trim().split("::").next()).map(str::to_string));
+    }
+    used.retain(|name| !name.is_empty());
+    used
+}
+
+#[rstest]
+#[case::path("use crate::nexus::Nexus;", &["nexus"])]
+#[case::group("use crate::{json::Id, util};", &["json", "util"])]
+#[case::inline("let x = crate::publish::V3Manifest::default();", &["publish"])]
+fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
+    let expected: BTreeSet<String> = expected.iter().map(|s| s.to_string()).collect();
+    assert_eq!(used_modules(text), expected);
+}
+
+/// The Nexus client is a port to an external system. It does not know the flows that use it.
+#[rstest]
+#[case::nexus("nexus", &["pipeline", "publish", "modlist", "install", "tools"])]
+fn module_does_not_use(#[case] module: &str, #[case] forbidden: &[&str]) {
+    let mut errors = Vec::new();
+    for file in sources(module) {
+        let used = used_modules(&fs::read_to_string(&file).unwrap());
+        for name in forbidden.iter().filter(|name| used.contains(**name)) {
+            errors.push(format!("{} uses crate::{name}", file.display()));
+        }
+    }
+    assert!(errors.is_empty(), "forbidden module dependencies (ADR 0009):\n{}", errors.join("\n"));
+}
