@@ -135,6 +135,8 @@ pub struct Plan {
     pub lines: usize,
     /// The lines for which the step found no speaker.
     pub no_speaker: usize,
+    /// The lines whose speakers are never in the game world, or never in the cell of the line.
+    pub elsewhere: usize,
     /// The lines whose text is different from the base game.
     pub changed: usize,
     pub macros_skipped: usize,
@@ -175,6 +177,11 @@ impl<'a> Group<'a> {
     }
 }
 
+/// Return true if the NPC can say the line: faction, class and cell. The caller checks race and sex.
+fn can_say(npc: &Npc, info: &Info, order: &LoadOrder) -> bool {
+    matches(npc, info) && order.can_be_in(&npc.actor, &info.cell)
+}
+
 /// Return true if the NPC can say the line (faction and class; the caller checks race and sex).
 fn matches(npc: &Npc, info: &Info) -> bool {
     if info.faction == "ffff" {
@@ -203,7 +210,7 @@ fn norm(text: &str) -> String {
 pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text: &HashMap<String, String>) -> Plan {
     let mut result = Plan::default();
     let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
-    for npc in order.npcs.values().filter(|n| !n.race.is_empty()) {
+    for npc in order.npcs.values().filter(|n| !n.race.is_empty() && order.in_world(&n.actor)) {
         groups.entry((npc.race.as_str(), npc.sex)).or_default().add(npc);
     }
     let with_voice: HashMap<GroupKey, Vec<&Npc>> = groups
@@ -235,12 +242,18 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
         }
         let speakers: Vec<(GroupKey, Speakers)> = if !info.actor.is_empty() {
             if order.creatures.contains(&info.actor) {
-                if !covered(paths, "", "", &info.actor, "") {
+                if !order.in_world(&info.actor) || !order.can_be_in(&info.actor, &info.cell) {
+                    result.elsewhere += 1;
+                } else if !covered(paths, "", "", &info.actor, "") {
                     result.add(dir(&["creature", &info.actor]), info);
                 }
                 continue;
             }
             match order.npcs.get(&info.actor).filter(|n| !n.race.is_empty()) {
+                Some(npc) if !order.in_world(&npc.actor) || !order.can_be_in(&npc.actor, &info.cell) => {
+                    result.elsewhere += 1;
+                    continue;
+                }
                 Some(npc) => vec![((npc.race.as_str(), npc.sex), Speakers::One(npc))],
                 None => {
                     result.no_speaker += 1;
@@ -249,16 +262,24 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
             }
         } else {
             let sex = info.sex;
-            groups
+            let candidates: Vec<(&GroupKey, &Group)> = groups
                 .iter()
                 .filter(|((race, s), group)| {
                     (info.race.is_empty() || *race == info.race) && sex.is_none_or(|x| x == *s) && group.any_match(info)
                 })
+                .collect();
+            if candidates.is_empty() {
+                result.no_speaker += 1;
+                continue;
+            }
+            candidates
+                .into_iter()
+                .filter(|(_, group)| info.cell.is_empty() || group.npcs.iter().any(|n| can_say(n, info, order)))
                 .map(|(key, group)| (*key, Speakers::Group(group)))
                 .collect()
         };
         if speakers.is_empty() {
-            result.no_speaker += 1;
+            result.elsewhere += 1;
             continue;
         }
         for ((race, sex), found) in speakers {
@@ -270,15 +291,16 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
             let npcs: Vec<&Npc> = match found {
                 Speakers::Group(group) if paths.is_empty() => {
                     // the usual case: no file for this line at all
-                    if special.len() < group.npcs.len() {
+                    let generic = |n: &&Npc| !cfg.actors.contains_key(&n.actor) && can_say(n, info, order);
+                    if group.npcs.iter().any(generic) {
                         result.add(race_sex, info);
                     }
-                    for npc in special.iter().filter(|n| matches(n, info)) {
+                    for npc in special.iter().filter(|n| can_say(n, info, order)) {
                         result.add(dir(&[race, sex.dir(), &npc.actor]), info);
                     }
                     continue;
                 }
-                Speakers::Group(group) => group.npcs.iter().copied().filter(|n| matches(n, info)).collect(),
+                Speakers::Group(group) => group.npcs.iter().copied().filter(|n| can_say(n, info, order)).collect(),
                 Speakers::One(npc) => vec![npc],
             };
             let missing: Vec<&Npc> =
@@ -306,16 +328,20 @@ fn reference_name(directory: &[String], cfg: &VoiceConfig) -> Option<String> {
     }
 }
 
+/// A reference name (an actor ID, or "race/sex") -> the name of its voice and the hash of its clip. The copies of a
+/// character have the voice of the first ID (`cloning::merge_copies`).
+pub type ReferenceHashes = HashMap<String, (String, String)>;
+
 /// The jobs of a plan: a job for each target. Also return the voices that are missing, with the targets that
 /// need them: no entry in voices.toml, or `original` without voice files in the game.
 ///
-/// `references` maps a reference name to the hash of its clip. A job with a cloned voice has the voice
-/// `original:<name>`, and its cache key uses the hash of the clip.
+/// A job with a cloned voice has the voice `original:<name>` (the name of the voice in `references`), and its
+/// cache key uses the hash of the clip. Thus the copies of a character share their texts.
 pub fn make_jobs(
     plan: &Plan,
     order: &LoadOrder,
     cfg: &VoiceConfig,
-    references: &HashMap<String, String>,
+    references: &ReferenceHashes,
 ) -> (IndexMap<Dir, Job>, BTreeMap<String, Vec<String>>) {
     let mut jobs = IndexMap::new();
     let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -330,7 +356,7 @@ pub fn make_jobs(
         };
         let (voice, key_voice) = if voice == ORIGINAL {
             let name = reference_name(directory, cfg);
-            match name.as_ref().and_then(|n| references.get(n).map(|hash| (n, hash))) {
+            match name.as_ref().and_then(|n| references.get(n)) {
                 Some((name, hash)) => (format!("{ORIGINAL}:{name}"), format!("reference:{hash}")),
                 None => {
                     let name = name.unwrap_or_else(missing_name);
@@ -372,10 +398,12 @@ pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
         String::new()
     };
     log::info!(
-        "voices: {} lines that VoV can play, {} changed by mods, {} with no speaker that mwpipe can find{macros}",
+        "voices: {} lines that VoV can play, {} changed by mods, {} with no speaker that mwpipe can find, {} only \
+         for actors that are not in the game world or not in the cell of the line{macros}",
         plan.lines,
         plan.changed,
-        plan.no_speaker
+        plan.no_speaker,
+        plan.elsewhere
     );
     for (voice, (files, chars)) in &by_voice {
         log::info!("voices:   {voice:<24} {files:>6} files {chars:>9} characters");
@@ -407,6 +435,7 @@ mod tests {
             faction: String::new(),
             sex: None,
             sound: String::new(),
+            cell: String::new(),
         };
         for (name, value) in conditions {
             let value = value.to_string();
@@ -416,6 +445,7 @@ mod tests {
                 "class" => info.class = value,
                 "faction" => info.faction = value,
                 "text" => info.text = value,
+                "cell" => info.cell = value,
                 "sex" => info.sex = Some(if value == "f" { Sex::Female } else { Sex::Male }),
                 "kind" => {
                     info.kind = match value.as_str() {
@@ -443,10 +473,15 @@ mod tests {
             person("c", "dark elf", Sex::Male, "", "trader"),
             person("d", "dark elf", Sex::Female, "", "commoner"),
         ];
+        let places = [("a", "balmora"), ("b", "balmora"), ("c", "seyda neen, census office"), ("d", "seyda neen")];
+        let mut cells: HashMap<String, HashSet<String>> =
+            places.iter().map(|(a, c)| (a.to_string(), HashSet::from([c.to_string()]))).collect();
+        cells.extend(creatures.iter().map(|c| (c.to_string(), HashSet::from(["bitter coast region".to_string()]))));
         LoadOrder {
             infos: infos.into_iter().map(|i| (i.id.clone(), i)).collect(),
             npcs: npcs.into_iter().map(|n| (n.actor.clone(), n)).collect(),
             creatures: creatures.iter().map(|c| c.to_string()).collect(),
+            cells,
             ..LoadOrder::default()
         }
     }
@@ -477,6 +512,51 @@ mod tests {
             plan(&order(vec![line("1", conditions)], &["mudcrab"]), &VoiceIndex::new(), &cfg(""), &HashMap::new());
         assert_eq!(targets(&plan), expected);
         assert_eq!(plan.no_speaker, expected.is_empty() as usize);
+    }
+
+    #[rstest]
+    #[case::start_of_the_name("seyda neen", &["dark elf/f/1", "dark elf/m/1"], 0)]
+    #[case::whole_name("balmora", &["nord/f/1", "nord/m/1"], 0)]
+    #[case::interior("seyda neen, census", &["dark elf/m/1"], 0)]
+    #[case::no_actor_there("vivec", &[], 1)]
+    fn the_cell_condition_selects_the_actors_there(
+        #[case] cell: &str,
+        #[case] expected: &[&str],
+        #[case] elsewhere: usize,
+    ) {
+        let plan = plan(&order(vec![line("1", &[("cell", cell)])], &[]), &VoiceIndex::new(), &cfg(""), &HashMap::new());
+        assert_eq!((targets(&plan), plan.elsewhere), (expected.iter().map(|s| s.to_string()).collect(), elsewhere));
+    }
+
+    #[rstest]
+    #[case::placed("", &["a"], &[], &["nord/m/a/1"])]
+    #[case::not_in_the_world("", &[], &[], &[])]
+    #[case::named_by_a_script("", &[], &["a"], &["nord/m/a/1"])]
+    #[case::other_cell("vivec", &["a"], &[], &[])]
+    #[case::moved_by_a_script("vivec", &["a", "moving"], &[], &["nord/m/a/1"])]
+    fn actor_lines_need_the_actor_in_the_world(
+        #[case] cell: &str,
+        #[case] flags: &[&str],
+        #[case] named: &[&str],
+        #[case] expected: &[&str],
+    ) {
+        let mut order = order(vec![line("1", &[("actor", "a"), ("cell", cell)])], &[]);
+        if !flags.contains(&"a") {
+            order.cells.remove("a");
+        }
+        if flags.contains(&"moving") {
+            order.moving.insert("a".to_string());
+        }
+        order.named.extend(named.iter().map(|n| n.to_string()));
+        let plan = plan(
+            &order,
+            &VoiceIndex::new(),
+            &cfg("[actors]
+a = \"hero\"\n"),
+            &HashMap::new(),
+        );
+        assert_eq!(targets(&plan), expected);
+        assert_eq!(plan.elsewhere, expected.is_empty() as usize);
     }
 
     #[test]
@@ -569,7 +649,7 @@ mod tests {
         let order = order(infos, &["mudcrab"]);
         let cfg = cfg("[voices]\n\"nord/m\" = \"nm\"\n[actors]\na = \"hero\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let (jobs, missing) = make_jobs(&plan, &order, &cfg, &HashMap::new());
+        let (jobs, missing) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
         let found: Vec<(String, &str, &str)> =
             jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.text.as_str())).collect();
         assert_eq!(found, [("nord/m/a/1".to_string(), "hero", "I am a.")]);
@@ -587,8 +667,8 @@ mod tests {
         let order = order(infos, &["mudcrab"]);
         let cfg = cfg("[voices]\ndefault = \"original\"\ncreature = \"original\"\n[actors]\na = \"original\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let references =
-            HashMap::from([("a".to_string(), "h1".to_string()), ("dark elf/m".to_string(), "h2".to_string())]);
+        let entry = |name: &str, voice: &str, hash: &str| (name.to_string(), (voice.to_string(), hash.to_string()));
+        let references = HashMap::from([entry("a", "a", "h1"), entry("dark elf/m", "dark elf/m", "h2")]);
         let (jobs, missing) = make_jobs(&plan, &order, &cfg, &references);
         let found: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.voice.as_str())).collect();
         assert_eq!(
@@ -598,6 +678,26 @@ mod tests {
         assert_eq!(jobs[0].key, cache_key(&cfg, "reference:h1", "Hello."));
         let missing: Vec<&str> = missing.keys().map(String::as_str).collect();
         assert_eq!(missing, ["mudcrab (original)"]);
+    }
+
+    #[test]
+    fn copies_of_a_character_share_the_voice_and_the_texts() {
+        let mut order = order(vec![line("1", &[("race", "nord"), ("sex", "m")])], &[]);
+        order.npcs.insert("e".into(), person("e", "nord", Sex::Male, "", "commoner"));
+        order.cells.insert("e".into(), HashSet::from(["balmora".to_string()]));
+        let cfg = cfg("[actors]\na = \"original\"\ne = \"original\"\n");
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        let hash = || ("a".to_string(), "h1".to_string());
+        let references = HashMap::from([("a".to_string(), hash()), ("e".to_string(), hash())]);
+        let (jobs, _) = make_jobs(&plan, &order, &cfg, &references);
+        let mut found: Vec<(String, &str, &str)> =
+            jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.key.as_str())).collect();
+        found.sort();
+        let key = cache_key(&cfg, "reference:h1", "Hello.");
+        assert_eq!(
+            found,
+            [("nord/m/a/1".into(), "original:a", key.as_str()), ("nord/m/e/1".into(), "original:a", &key)]
+        );
     }
 
     #[rstest]

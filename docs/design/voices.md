@@ -75,13 +75,24 @@ Thus it can run after the post-processing steps, and `./mwpipe.sh run --steps vo
 
 1. **Find VoV.** Look for `scripts/AIVoices/player.lua` in the `data=` directories. If it is not there, stop.
 2. **Extract.** Read each plugin in `content=`, in load order, with the TES3 reader of mwpipe
-   (`src/tes3.rs` and `src/voices/records.rs`; it reads only four record types, so mwpipe does not need `tes3conv`). Keep the last version of each
-   dialogue line (INFO record), and of each NPC, creature and race record. Keep the topic type, the speaker
-   conditions (actor, race, sex, faction, class) and the text.
+   (`src/tes3.rs` and `src/voices/records.rs`; it reads only the record types that it needs, so mwpipe does
+   not need `tes3conv`). Keep the last version of each dialogue line (INFO record), and of each NPC, creature
+   and race record. Keep the topic type, the speaker conditions (actor, race, sex, faction, class, cell) and
+   the text. Also find where each actor can be:
+   - The cells of its references (CELL records). The name of an exterior cell for the dialogue is its name,
+     else the name of its region (REGN), else "wilderness". For an exterior, the 8 cells next to it count
+     too, because the player can talk to the actor from the next cell.
+   - An actor that no reference, script, dialogue result (BNAM) or leveled creature list (LEVC) names is not
+     in the game world. The step makes no lines for it (for example `dialog placeholder`, an unused actor of
+     Morrowind.esm).
+   - An actor that a line with a movement command names (`AiTravel`, `AiFollow`, `AiEscort`, `PositionCell`,
+     `Position`, `MoveWorld`, `PlaceAt...`, `PlaceItem...`), or whose script or own dialogue result has one,
+     can be in all cells. So can an actor without references (a leveled list or a script makes it).
 3. **Find the speakers.** For each line, find the NPCs and creatures in the load order that can say it.
-   Use only these conditions: actor, race, sex, faction, class. Ignore the cell condition, because the step
-   does not read the cell references.
-   Ignore the other conditions (they can only remove speakers).
+   Use these conditions: actor, race, sex, faction, class, cell. OpenMW compares the start of the cell name,
+   without case. Ignore the other conditions (they can only remove speakers).
+   If the step removes a speaker by mistake (an NPC that a mod moves with a Lua script, or a companion of a
+   generic dialogue), VoV plays the file of the race and sex, if it exists.
 4. **Select the target files.** For each line and each speaker, find the path that VoV plays (the lookup
    order above), with the files that exist now in the VFS (the `data=` directories and the BSAs in
    `fallback-archive=`; reuse `textures::bsa_names`). If VoV finds a file, skip the line for that speaker.
@@ -190,7 +201,9 @@ The fields of `inline` cannot replace `model`, `voice`, `input` or `response_for
 reference name in lower case with only letters, digits, `_` and `-` (`dark-elf-m`, `vivec_god`).
 
 With `unique_actors` (default on), each character with a reference of its own gets the voice `original` in
-`[actors]`, thus an actor directory. An entry in `[actors]` has priority. A race from a mod without voice files
+`[actors]`, thus an actor directory. An entry in `[actors]` has priority. NPCs with clips and the same name, race and sex are
+copies of one character (`cloning::merge_copies`): their clips make one reference, named after the first ID.
+Each copy keeps its actor directory, but the jobs have the same voice and cache key, so each text is made once. A race from a mod without voice files
 gets no reference; the step stops and names it, as for a missing voice.
 
 The step gives clips to the service only if `VOICE_CLONING_CONSENT` is `yes` (`.env`). The voices of the game

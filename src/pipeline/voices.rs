@@ -56,8 +56,28 @@ impl Workspace {
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
-        let references = references(&order, &mut vcfg, &data_dirs, &archives);
-        let hashes: HashMap<String, String> = references.iter().map(|(n, r)| (n.clone(), r.hash.clone())).collect();
+        let mut absent: Vec<&String> =
+            order.npcs.keys().chain(&order.creatures).filter(|a| !order.in_world(a)).collect();
+        absent.sort();
+        if !absent.is_empty() {
+            log::info!(
+                "voices: {} NPCs and creatures are not in the game world (no reference in a cell, no script, no \
+                 leveled list), thus no lines for them",
+                absent.len()
+            );
+            log::debug!(
+                "voices: not in the game world: {}",
+                absent.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
+            );
+        }
+        let (references, copies) = references(&order, &mut vcfg, &data_dirs, &archives);
+        let mut hashes: voices::ReferenceHashes =
+            references.iter().map(|(n, r)| (n.clone(), (n.clone(), r.hash.clone()))).collect();
+        for (copy, first) in &copies {
+            if let Some(reference) = references.get(first) {
+                hashes.insert(copy.clone(), (first.clone(), reference.hash.clone()));
+            }
+        }
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(&data_dirs, &archives), &vcfg, &base);
@@ -108,26 +128,39 @@ impl Workspace {
     }
 }
 
-/// The reference clips for the voice `original`, by reference name. With `unique_actors`, each character
-/// with a reference of its own gets the voice `original` in `[actors]` (if voices.toml does not set it).
+/// The reference clips for the voice `original`, by reference name, and the copies of characters (each other ID
+/// with the first ID, see `cloning::merge_copies`). With `unique_actors`, each character with a reference of its
+/// own gets the voice `original` in `[actors]` (if voices.toml does not set it).
 fn references(
     order: &LoadOrder,
     vcfg: &mut VoiceConfig,
     data_dirs: &[PathBuf],
     archives: &[PathBuf],
-) -> BTreeMap<String, Reference> {
+) -> (BTreeMap<String, Reference>, BTreeMap<String, String>) {
     let mut found = BTreeMap::new();
     if !vcfg.uses_cloning() {
-        return found;
+        return (found, BTreeMap::new());
     }
     let groups = vcfg.voices.values().any(|v| v == ORIGINAL);
     let sounds = Sounds::new(data_dirs, archives);
-    for (name, clips) in cloning::find_clips(order) {
+    let mut clips = cloning::find_clips(order);
+    clips.retain(|name, _| name.contains('/') || order.in_world(name));
+    let copies = cloning::merge_copies(order, &mut clips);
+    if !copies.is_empty() {
+        log::info!("voices: {} actor IDs are copies of other characters and share their voices", copies.len());
+        for (copy, first) in &copies {
+            log::debug!("voices: {copy} has the voice of {first}");
+        }
+    }
+    let original = |name: &str| vcfg.actors.get(name).is_some_and(|v| v == ORIGINAL);
+    for (name, clips) in clips {
         let is_group = name.contains('/');
         let wanted = if is_group {
             groups
         } else {
-            vcfg.cloning.unique_actors || vcfg.actors.get(&name).is_some_and(|v| v == ORIGINAL)
+            vcfg.cloning.unique_actors
+                || original(&name)
+                || copies.iter().any(|(copy, first)| *first == name && original(copy))
         };
         if !wanted {
             continue;
@@ -146,14 +179,17 @@ fn references(
     let mut unique = 0;
     if vcfg.cloning.unique_actors {
         for name in found.keys().filter(|n| !n.contains('/')) {
-            if !vcfg.actors.contains_key(name) {
-                vcfg.actors.insert(name.clone(), ORIGINAL.to_string());
-                unique += 1;
+            let ids = std::iter::once(name).chain(copies.iter().filter(|(_, f)| *f == name).map(|(c, _)| c));
+            for id in ids {
+                if !vcfg.actors.contains_key(id) {
+                    vcfg.actors.insert(id.clone(), ORIGINAL.to_string());
+                    unique += (id == name) as usize;
+                }
             }
         }
     }
     log::info!("voices: {} voices cloned from the voice files of the game ({unique} unique characters)", found.len());
-    found
+    (found, copies)
 }
 
 /// The speakers of the cloned voices that have lines to make: give their references to the TTS service. Stop if
@@ -203,7 +239,7 @@ mod tests {
     use crate::voices::audio::tests::TONE;
     use crate::voices::cloning::tests::FakeCloner;
     use crate::voices::generate::tests::FakeTts;
-    use crate::voices::records::tests::{dial, info, npc, plugin};
+    use crate::voices::records::tests::{cell, dial, info, npc, plugin};
     use rstest::rstest;
     use std::fs;
     use std::path::Path;
@@ -224,6 +260,7 @@ mod tests {
                 info("1", "Hello.", -1, &nord),
                 info("2", "Bye.", -1, &nord),
                 npc("a", "Nord", false, "", ""),
+                cell("Balmora", None, "", &["a"]),
             ],
         );
         let vov = s.mods_dir.join("VoV");
@@ -348,6 +385,7 @@ mod tests {
                 ],
             ),
             npc("b", "Nord", false, "", ""),
+            cell("Balmora", None, "", &["a", "b"]),
             dial("Hello", 1),
         ];
         let mut say = String::from("begin a_script\n");

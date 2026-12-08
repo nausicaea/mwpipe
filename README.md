@@ -318,6 +318,9 @@ With `unique_actors = true`, each character with voice files of its own (for exa
 gets its own voice and its own actor directory. An entry in `[actors]` replaces that voice. A race from a
 mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
 
+Some characters have more than one actor ID, for example `svenja snow-song` and `svenja_outside`. NPCs with
+voice files and the same name, race and sex share one voice, and mwpipe makes each of their texts one time.
+
 The step sends clips of the game voices to your TTS service only after you allow it: set
 `VOICE_CLONING_CONSENT=yes` in `.env`. Set it only if you have the right to clone these voices. mwpipe
 distributes no clip and no generated audio. The cache key of a line uses the hash of the clip, thus the method

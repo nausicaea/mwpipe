@@ -1,9 +1,12 @@
-//! The dialogue lines, NPCs and creatures of a load order (the DIAL, INFO, NPC_ and CREA records).
+//! The dialogue lines, NPCs and creatures of a load order (the DIAL, INFO, NPC_ and CREA records), and where the
+//! actors can be (the CELL, REGN and LEVC records, the scripts and the dialogue results).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use indexmap::IndexMap;
+use regex::Regex;
 
 use crate::tes3::{DELETED, for_each_record, subrecords, zstring};
 use crate::util::Result;
@@ -60,6 +63,8 @@ pub struct Info {
     pub sex: Option<Sex>,
     /// The sound file of a voiced line (SNAM), relative to `Sound`, for example `Vo\d\m\Hlo_DM001.mp3`.
     pub sound: String,
+    /// The cell condition (ANAM): the start of the name of the cell, in lower case.
+    pub cell: String,
 }
 
 /// An NPC. IDs are in lower case.
@@ -84,6 +89,101 @@ pub struct LoadOrder {
     pub scripts: HashMap<String, String>,
     /// Actor ID (NPC or creature) -> its script ID (lower case).
     pub actor_scripts: HashMap<String, String>,
+    /// Actor ID -> the names (lower case) of the cells where the game can show it: the cells of its references
+    /// and, for an exterior, the cells next to them. Only actors with references.
+    pub cells: HashMap<String, HashSet<String>>,
+    /// The IDs (lower case) that a script or a dialogue result names, and the entries of the leveled creature
+    /// lists. The game can put these actors into the world.
+    pub named: HashSet<String>,
+    /// The actors that a script or a dialogue result can move to another cell (AiTravel, PositionCell, ...).
+    pub moving: HashSet<String>,
+}
+
+impl LoadOrder {
+    /// Return false if the game never shows the actor: it has no reference in a cell, and no script, dialogue
+    /// result or leveled list names it. (A Lua script of a mod can still make it. mwpipe cannot see this.)
+    pub fn in_world(&self, actor: &str) -> bool {
+        self.cells.contains_key(actor) || self.named.contains(actor)
+    }
+
+    /// Return true if the actor can say a line with this cell condition. OpenMW compares the start of the cell
+    /// name, without case. An actor without references, or one that scripts can move, can be in all cells.
+    pub fn can_be_in(&self, actor: &str, cell: &str) -> bool {
+        if cell.is_empty() || self.moving.contains(actor) {
+            return true;
+        }
+        self.cells.get(actor).is_none_or(|cells| cells.iter().any(|c| c.starts_with(cell)))
+    }
+}
+
+/// A command that puts an actor into a cell or moves it to an other cell.
+static MOVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:aitravel|aifollow|aifollowcell|aiescort|aiescortcell|positioncell|position|moveworld|placeatpc|placeatme|placeitem|placeitemcell)\b",
+    )
+    .unwrap()
+});
+
+/// A name in a line of a script: a quoted text, or a word.
+static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""([^"\r\n]+)"|([^\s,"()]+)"#).unwrap());
+
+/// Add the names in a line of a script to `out` (lower case).
+fn names_in(line: &str, out: &mut HashSet<String>) {
+    for part in line.split("->") {
+        for name in NAME.captures_iter(part) {
+            if let Some(m) = name.get(1).or_else(|| name.get(2)) {
+                out.insert(m.as_str().trim().to_lowercase());
+            }
+        }
+    }
+}
+
+/// The scripts and dialogue results of a load order: which actors they name, and which they can move.
+fn script_names(order: &mut LoadOrder, results: &[(String, String)]) {
+    let texts = order.scripts.values().map(|t| (None, t.as_str()));
+    let texts =
+        texts.chain(results.iter().map(|(actor, t)| (Some(actor.as_str()).filter(|a| !a.is_empty()), t.as_str())));
+    let mut named = HashSet::new();
+    let mut moving = HashSet::new();
+    let mut own: HashSet<String> = HashSet::new();
+    let owners: HashMap<&str, Vec<&str>> =
+        order.actor_scripts.iter().fold(HashMap::new(), |mut map, (actor, script)| {
+            map.entry(script.as_str()).or_default().push(actor.as_str());
+            map
+        });
+    for (script, text) in &order.scripts {
+        if MOVE.is_match(text) {
+            own.extend(owners.get(script.as_str()).into_iter().flatten().map(|a| a.to_string()));
+        }
+    }
+    for (speaker, text) in texts {
+        for line in text.lines() {
+            names_in(line, &mut named);
+            if MOVE.is_match(line) {
+                names_in(line, &mut moving);
+                if let Some(actor) = speaker {
+                    own.insert(actor.to_string()); // the result of a line runs on its speaker
+                }
+            }
+        }
+    }
+    moving.extend(own);
+    order.named.extend(named);
+    order.moving = moving;
+}
+
+/// The cell of a reference, before the names of the regions are known.
+enum Place {
+    Named(String),
+    Exterior(i32, i32),
+}
+
+/// The name of an exterior cell for the dialogue: its name, else the name of its region, else the default name.
+fn exterior_name(name: &str, region: &str, regions: &HashMap<String, String>) -> String {
+    if !name.is_empty() {
+        return name.to_lowercase();
+    }
+    regions.get(region).cloned().unwrap_or_else(|| "wilderness".to_string())
 }
 
 /// The fields of a record: the first sub-record of each tag.
@@ -102,12 +202,32 @@ fn field(map: &HashMap<&[u8], &[u8]>, tag: &[u8]) -> String {
 /// Read the plugins in load order. A later version of a record replaces the earlier version.
 pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
     let mut order = LoadOrder::default();
+    let mut results: Vec<(String, String)> = Vec::new();
+    let mut regions: HashMap<String, String> = HashMap::new();
+    // exterior grid position -> (name, region ID); actor -> places
+    let mut exteriors: HashMap<(i32, i32), (String, String)> = HashMap::new();
+    let mut places: HashMap<String, Vec<Place>> = HashMap::new();
+    let wanted: [&[u8; 4]; 8] = [b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT", b"CELL", b"REGN", b"LEVC"];
     for path in plugins {
         let mut kind = Kind::Topic;
-        for_each_record(path, &[b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT"], |tag, flags, data| {
+        for_each_record(path, &wanted, |tag, flags, data| {
+            if tag == b"CELL" {
+                read_cell(data, &mut exteriors, &mut places);
+                return;
+            }
             let map = fields(data);
             let deleted = flags & DELETED != 0 || map.contains_key(&b"DELE"[..]);
             match tag {
+                b"REGN" => {
+                    regions.insert(field(&map, b"NAME").to_lowercase(), field(&map, b"FNAM").to_lowercase());
+                }
+                b"LEVC" => {
+                    for (sub, body) in subrecords(data) {
+                        if sub == b"CNAM" {
+                            order.named.insert(zstring(body).to_lowercase());
+                        }
+                    }
+                }
                 b"DIAL" => kind = Kind::from_byte(map.get(&b"DATA"[..]).and_then(|d| d.first().copied()).unwrap_or(0)),
                 b"INFO" => {
                     let id = field(&map, b"INAM").to_lowercase();
@@ -134,7 +254,12 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                         faction: field(&map, b"FNAM").to_lowercase(),
                         sex,
                         sound: field(&map, b"SNAM"),
+                        cell: field(&map, b"ANAM").to_lowercase(),
                     };
+                    let result = field(&map, b"BNAM");
+                    if !result.is_empty() {
+                        results.push((info.actor.clone(), result));
+                    }
                     order.infos.insert(id, info);
                 }
                 b"SCPT" => {
@@ -177,7 +302,69 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
             }
         })?;
     }
+    script_names(&mut order, &results);
+    let name_at = |x: i32, y: i32| exteriors.get(&(x, y)).map(|(name, region)| exterior_name(name, region, &regions));
+    for (actor, list) in places {
+        if !order.npcs.contains_key(&actor) && !order.creatures.contains(&actor) {
+            continue;
+        }
+        let mut cells = HashSet::new();
+        for place in list {
+            match place {
+                Place::Named(name) => {
+                    cells.insert(name);
+                }
+                Place::Exterior(x, y) => {
+                    // the player can talk to the actor from the next cell
+                    for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                        cells.extend(name_at(x + dx, y + dy));
+                    }
+                }
+            }
+        }
+        order.cells.insert(actor, cells);
+    }
     Ok(order)
+}
+
+/// Read a CELL record: its name or grid position, and the object IDs of its references.
+fn read_cell(
+    data: &[u8],
+    exteriors: &mut HashMap<(i32, i32), (String, String)>,
+    places: &mut HashMap<String, Vec<Place>>,
+) {
+    let (mut name, mut region, mut flags, mut grid) = (String::new(), String::new(), 0u32, (0i32, 0i32));
+    let mut refs: Vec<String> = Vec::new();
+    let mut in_refs = false;
+    for (tag, body) in subrecords(data) {
+        match tag {
+            b"FRMR" => in_refs = true,
+            b"NAME" if in_refs => refs.push(zstring(body).to_lowercase()),
+            b"NAME" => name = zstring(body),
+            b"RGNN" if !in_refs => region = zstring(body).to_lowercase(),
+            b"DATA" if !in_refs && body.len() >= 12 => {
+                let int = |i: usize| i32::from_le_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]);
+                flags = int(0) as u32;
+                grid = (int(4), int(8));
+            }
+            _ => {}
+        }
+    }
+    let place = || {
+        if flags & 1 != 0 { Place::Named(name.to_lowercase()) } else { Place::Exterior(grid.0, grid.1) }
+    };
+    if flags & 1 == 0 {
+        let entry = exteriors.entry(grid).or_default();
+        if !name.is_empty() {
+            entry.0 = name.clone();
+        }
+        if !region.is_empty() {
+            entry.1 = region.clone();
+        }
+    }
+    for id in refs {
+        places.entry(id).or_default().push(place());
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +408,25 @@ pub(crate) mod tests {
         record(b"SCPT", &[(b"SCHD", &header), (b"SCTX", text.as_bytes())])
     }
 
+    /// A CELL record with references to `objects`: an interior with `name`, or the exterior at `grid`.
+    pub fn cell(name: &str, grid: Option<(i32, i32)>, region: &str, objects: &[&str]) -> Vec<u8> {
+        let mut data = Vec::new();
+        let (x, y) = grid.unwrap_or_default();
+        data.extend((grid.is_none() as u32).to_le_bytes());
+        data.extend(x.to_le_bytes());
+        data.extend(y.to_le_bytes());
+        let (name, region) = (z(name), z(region));
+        let ids: Vec<Vec<u8>> = objects.iter().map(|o| z(o)).collect();
+        let mut subs: Vec<(&[u8], &[u8])> = vec![(b"NAME", &name), (b"DATA", &data)];
+        if grid.is_some() {
+            subs.push((b"RGNN", &region));
+        }
+        for id in &ids {
+            subs.extend([(&b"FRMR"[..], &[0u8; 4][..]), (b"NAME", id.as_slice())]);
+        }
+        record(b"CELL", &subs)
+    }
+
     pub fn plugin(path: &Path, records: &[Vec<u8>]) -> PathBuf {
         touch(path, &[vec![tes3(&[])], records.to_vec()].concat().concat())
     }
@@ -262,6 +468,43 @@ pub(crate) mod tests {
         );
         assert_eq!(order.actor_scripts["mudcrab_talk"], "crab_script");
         assert!(order.scripts["crab_script"].contains("Click."));
+    }
+
+    #[rstest]
+    fn reads_where_the_actors_can_be(dir: TempDir) {
+        let npcs = ["inside", "outside", "spawned", "placed_by_script", "traveller", "follower", "nowhere"];
+        let mut records: Vec<Vec<u8>> = npcs.iter().map(|n| npc(n, "Nord", false, "", "")).collect();
+        records.extend([
+            record(b"REGN", &[(b"NAME", &z("Bitter Coast Region")), (b"FNAM", &z("Bitter Coast Region"))]),
+            cell("Seyda Neen, Census and Excise Office", None, "", &["inside", "chair"]),
+            cell("Seyda Neen", Some((-2, -9)), "Bitter Coast Region", &[]),
+            cell("", Some((-3, -9)), "Bitter Coast Region", &["outside"]),
+            cell("", Some((-5, -9)), "", &[]),
+            record(b"LEVC", &[(b"CNAM", &z("Spawned"))]),
+            script(
+                "move_it",
+                "begin move_it\n\"Traveller\"->AiTravel 1 2 3\nPlaceAtPC \"placed_by_script\" 1 1 1\nend",
+            ),
+            dial("follow me", 0),
+            info("1", "Lead on.", -1, &[(b"ONAM", "Follower"), (b"BNAM", "AiFollow player 0 0 0 0")]),
+        ]);
+        let order = read_load_order(&[plugin(&dir.path().join("a.esp"), &records)]).unwrap();
+        assert_eq!(order.cells["inside"], HashSet::from(["seyda neen, census and excise office".to_string()]));
+        // the next cells: the named cell and the region of the cells without a name
+        assert_eq!(
+            order.cells["outside"],
+            HashSet::from(["seyda neen".to_string(), "bitter coast region".to_string()])
+        );
+        assert!(!order.cells.contains_key("chair"));
+        let in_world: Vec<&str> = npcs.iter().copied().filter(|n| order.in_world(n)).collect();
+        assert_eq!(in_world, ["inside", "outside", "spawned", "placed_by_script", "traveller"]);
+        let can_be_in = |actor: &str, cell: &str| order.can_be_in(actor, cell);
+        assert!(can_be_in("inside", "seyda neen"));
+        assert!(!can_be_in("inside", "balmora"));
+        assert!(can_be_in("outside", "bitter coast"));
+        assert!(can_be_in("traveller", "balmora"));
+        assert!(can_be_in("follower", "balmora"));
+        assert!(can_be_in("spawned", "balmora"));
     }
 
     #[rstest]

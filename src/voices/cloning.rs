@@ -27,7 +27,7 @@ use crate::util::{Context, Result, hex, load_json_or_default, resolve_ci, save_j
 
 use super::audio::{self, Pcm, RATE};
 use super::config::{Method, VoiceConfig};
-use super::records::{Kind, LoadOrder};
+use super::records::{Kind, LoadOrder, Sex};
 
 /// A reference is not usable if it is shorter than this, in seconds.
 pub const MIN_SECONDS: f32 = 3.0;
@@ -111,6 +111,31 @@ pub fn find_clips(order: &LoadOrder) -> BTreeMap<String, Vec<Clip>> {
     }
     clips.retain(|_, list| !list.is_empty());
     clips
+}
+
+/// Join the clips of the copies of one character. A quest can use more than one actor ID for one character (for
+/// example `svenja snow-song` and `svenja_outside`). NPCs with clips and the same name, race and sex are copies:
+/// their clips go to the first ID. Return each other ID with the first ID.
+pub fn merge_copies(order: &LoadOrder, clips: &mut BTreeMap<String, Vec<Clip>>) -> BTreeMap<String, String> {
+    let mut characters: BTreeMap<(String, &str, Sex), Vec<&str>> = BTreeMap::new();
+    for name in clips.keys() {
+        let Some(npc) = order.npcs.get(name).filter(|n| !n.name.trim().is_empty()) else { continue };
+        characters.entry((npc.name.trim().to_lowercase(), &npc.race, npc.sex)).or_default().push(name);
+    }
+    let mut aliases = BTreeMap::new();
+    for ids in characters.into_values().filter(|ids| ids.len() > 1) {
+        for id in &ids[1..] {
+            aliases.insert(id.to_string(), ids[0].to_string()); // the keys of a BTreeMap are sorted
+        }
+    }
+    for (copy, first) in &aliases {
+        let moved = clips.remove(copy).unwrap_or_default();
+        let list = clips.entry(first.clone()).or_default();
+        list.extend(moved);
+        list.sort();
+        list.dedup_by(|a, b| a.sound == b.sound);
+    }
+    aliases
 }
 
 /// The sound files of the data directories and the BSAs. Loose files have priority over BSAs, and later
@@ -430,6 +455,43 @@ pub(crate) mod tests {
         );
         assert_eq!(clips["yagrum"][0].sound, "vo/misc/yagrum_1.mp3");
         assert_eq!(clips["twin_a"][0].text, "We are two of us.");
+    }
+
+    #[rstest]
+    fn copies_of_a_character_share_the_clips(dir: TempDir) {
+        let voiced = |id: &str, actor: &str| {
+            info(id, "A line with some words.", -1, &[(b"ONAM", actor), (b"SNAM", &format!("Vo\\{id}.mp3"))])
+        };
+        let named = |actor: &str, name: &str, race: &str| {
+            record(b"NPC_", &[(b"NAME", &z(actor)), (b"FNAM", &z(name)), (b"RNAM", &z(race)), (b"FLAG", &[1, 0, 0, 0])])
+        };
+        let order = load(
+            dir.path(),
+            &[
+                named("svenja snow-song", "Svenja Snow-Song", "Nord"),
+                named("svenja_outside", "Svenja Snow-Song ", "Nord"),
+                named("svenja_ghost", "Svenja Snow-Song", "Breton"),
+                named("other", "Other", "Nord"),
+                dial("Hello", 1),
+                voiced("1", "svenja_outside"),
+                voiced("2", "svenja snow-song"),
+                voiced("3", "svenja_ghost"),
+                voiced("4", "other"),
+            ],
+        );
+        let mut clips = find_clips(&order);
+        let aliases = merge_copies(&order, &mut clips);
+        assert_eq!(aliases, BTreeMap::from([("svenja_outside".to_string(), "svenja snow-song".to_string())]));
+        let sounds: Vec<(&str, Vec<&str>)> =
+            clips.iter().map(|(n, l)| (n.as_str(), l.iter().map(|c| c.sound.as_str()).collect())).collect();
+        assert_eq!(
+            sounds,
+            [
+                ("other", vec!["vo/4.mp3"]),
+                ("svenja snow-song", vec!["vo/1.mp3", "vo/2.mp3"]),
+                ("svenja_ghost", vec!["vo/3.mp3"]),
+            ]
+        );
     }
 
     #[rstest]
