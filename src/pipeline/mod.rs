@@ -35,7 +35,7 @@ use crate::nexus::{CollectionRef, Nexus};
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::Settings;
 use crate::tools::{Runner, SystemRunner};
-use crate::util::{Result, load_json, load_json_or_default};
+use crate::util::{Result, load_json, load_json_or_default, save_json};
 
 pub use plugins::plugins_by_name;
 
@@ -205,6 +205,24 @@ pub type ClientFactory = Box<dyn Fn() -> Result<Rc<dyn Nexus>>>;
 /// Lower-case plugin name -> file, in data order (OpenMW rule: later data directories have priority).
 pub type Plugins = IndexMap<String, PathBuf>;
 
+/// Make `current` the current collection (state/current.json), and run `steps` on it.
+///
+/// `publish` uses this to install a collection that it made. The result is the workspace, to read the results.
+pub fn run_collection(
+    settings: Settings,
+    options: Options,
+    client: Rc<dyn Nexus>,
+    runner: Rc<dyn Runner>,
+    current: &Current,
+    steps: &[Step],
+) -> Result<Workspace> {
+    let mut pipe =
+        Pipeline::new(settings, options)?.with_client(Box::new(move || Ok(client.clone()))).with_runner(runner);
+    save_json(&pipe.ws.current_file, current)?;
+    pipe.run(steps, None)?;
+    Ok(pipe.ws)
+}
+
 /// The parts of a pipeline that the openmw.cfg steps use (see `openmw.rs`). It has no Nexus client and no
 /// downloads cache.
 pub struct Workspace {
@@ -228,14 +246,7 @@ impl Pipeline {
     pub fn new(settings: Settings, options: Options) -> Result<Self> {
         Ok(Pipeline {
             downloads: DownloadCache::new(&settings),
-            ws: Workspace {
-                overrides: load_json_or_default(&settings.overrides_file)?,
-                current_file: settings.state_dir.join("current.json"),
-                manifest_file: settings.state_dir.join("manifest.json"),
-                settings,
-                options,
-                runner: Rc::new(SystemRunner),
-            },
+            ws: Workspace::new(settings, options)?,
             client_factory: None,
             client: None,
         })
@@ -300,6 +311,17 @@ impl Pipeline {
 }
 
 impl Workspace {
+    pub fn new(settings: Settings, options: Options) -> Result<Self> {
+        Ok(Workspace {
+            overrides: load_json_or_default(&settings.overrides_file)?,
+            current_file: settings.state_dir.join("current.json"),
+            manifest_file: settings.state_dir.join("manifest.json"),
+            settings,
+            options,
+            runner: Rc::new(SystemRunner),
+        })
+    }
+
     pub fn current(&self) -> Result<Current> {
         match load_json(&self.current_file)? {
             Some(current) => Ok(current),

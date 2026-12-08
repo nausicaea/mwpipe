@@ -26,10 +26,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::bail;
 use crate::collection::{Choice, ChoiceGroup, ChoiceStep, Choices, ModOverrides, Overrides};
+use crate::downloads::DownloadCache;
 use crate::json::Id;
 use crate::modlist::{FomodOption, ModEntry, parse_mod_list};
 use crate::nexus::{CollectionData, Nexus, parse_collection_ref};
-use crate::pipeline::{BASE_MASTERS, Current, Options, Pipeline, SortMode, Step, collection_dir_name, plugins_by_name};
+use crate::pipeline::{
+    BASE_MASTERS, Current, Options, SortMode, Step, Workspace, collection_dir_name, plugins_by_name, run_collection,
+};
 use crate::settings::Settings;
 use crate::tools::Runner;
 use crate::util::{Context, Result, file_name, load_json_or_default, save_json};
@@ -202,11 +205,6 @@ pub struct BuildOptions {
     pub pipeline_options: Options,
 }
 
-fn client_factory(client: &Rc<dyn Nexus>) -> crate::pipeline::ClientFactory {
-    let client = client.clone();
-    Box::new(move || Ok(client.clone()))
-}
-
 /// Install a built collection.json into the real setup of the user, as `mwpipe run` installs a fetched collection.
 ///
 /// The file becomes the current collection. Thus a later `mwpipe run` without a collection uses it again.
@@ -222,12 +220,9 @@ fn install_build(
     let target = settings.state_dir.join("collections").join(format!("modlist-{}", current.slug));
     fs::create_dir_all(&target).ctx(&target)?;
     fs::copy(manifest, target.join("collection.json")).ctx(manifest)?;
-    let mut pipe = Pipeline::new(settings.clone(), options.clone())?
-        .with_client(client_factory(client))
-        .with_runner(runner.clone());
     current.dir = target.strip_prefix(&settings.state_dir).unwrap_or(&target).to_path_buf();
-    save_json(&pipe.ws.current_file, &current)?;
-    pipe.run(steps, None)
+    run_collection(settings.clone(), options.clone(), client.clone(), runner.clone(), &current, steps)?;
+    Ok(())
 }
 
 /// What build-collection did.
@@ -326,16 +321,13 @@ pub fn build_collection(
     };
     let scratch_options =
         Options { sort_mode: SortMode::Plox, plugins_only: true, show_options: true, ..Options::default() };
-    let mut pipe = Pipeline::new(scratch.clone(), scratch_options)?
-        .with_client(client_factory(&client))
-        .with_runner(runner.clone());
     scratch.ensure_dirs()?;
-    pipe.ws.check_morrowind_data()?; // before the downloads: the load order needs Morrowind.esm
+    Workspace::new(scratch.clone(), scratch_options.clone())?.check_morrowind_data()?; // before the downloads: the load order needs Morrowind.esm
     fs::create_dir_all(&out_dir).ctx(&out_dir)?;
 
     log::info!("== download ==");
     fetch_archives(
-        &mut pipe,
+        &mut DownloadCache::new(&scratch),
         client.as_ref(),
         &mut mods,
         &settings.cache_dir.join("archives.json"),
@@ -347,17 +339,24 @@ pub fn build_collection(
     let draft = vortex_manifest(&vec![("name", name.clone())], &mods, &game, &[], &[]); // has the '+' picks that the install reads
     save_json(&draft_dir.join("collection.json"), &draft)?;
     let current = Current { slug: slug.clone(), game: game.clone(), name: name.clone(), ..Current::default() };
-    save_json(&pipe.ws.current_file, &Current { dir: PathBuf::from("draft"), ..current.clone() })?;
     log::info!("== install, configure, sort (plox) ==");
-    pipe.run(&[Step::Install, Step::Configure, Step::Sort], None)?;
-    let present = plugins_by_name(&pipe.ws.load_cfg()?.data);
+    let ws = run_collection(
+        scratch,
+        scratch_options,
+        client.clone(),
+        runner.clone(),
+        &Current { dir: PathBuf::from("draft"), ..current.clone() },
+        &[Step::Install, Step::Configure, Step::Sort],
+    )?;
+    let cfg = ws.load_cfg()?;
+    let present = plugins_by_name(&cfg.data);
     for plugin in &parsed.disabled {
         if !present.contains_key(&plugin.to_lowercase()) {
             log::warn!("'- {plugin}' does not match a plugin of the listed mods (check the spelling)");
         }
     }
     // The base masters stay in the exported order, because a rule can put a plugin before Bloodmoon.esm.
-    let load_order = pipe.ws.load_cfg()?.content;
+    let load_order = cfg.content;
     let base: HashSet<String> = BASE_MASTERS.iter().map(|m| m.to_lowercase()).collect();
     let plugin_count = load_order.iter().filter(|c| !base.contains(&c.to_lowercase())).count();
     log::info!("plox load order: {plugin_count} plugins");

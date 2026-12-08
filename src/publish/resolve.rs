@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{GENERIC_SEGMENTS, ListedMod, MAGIC_SUFFIX};
 use crate::bail;
+use crate::downloads::DownloadCache;
 use crate::modlist::{ModEntry, Pick, PickTarget};
 use crate::nexus::{ModFile, Nexus, filename_from_url};
-use crate::pipeline::Pipeline;
 use crate::util::{Context, Error, Result, UrlParts, file_name, load_json_or_default, save_json, split_ext, unquote};
 
 /// A readable name for a URL that is not Nexus: the project in a GitLab or GitHub path, or else the file stem.
@@ -160,7 +160,7 @@ pub struct ArchiveRecord {
 /// missing or old, the code adopts the files in the downloads directory by name and size. If a new
 /// download is identical to an existing file, the code merges it into that file.
 pub fn fetch_archives(
-    pipe: &mut Pipeline,
+    cache: &mut DownloadCache,
     client: &dyn Nexus,
     mods: &mut [ListedMod],
     index_file: &Path,
@@ -171,13 +171,13 @@ pub fn fetch_archives(
         None => BTreeMap::new(),
     };
     index.extend(load_json_or_default::<BTreeMap<String, ArchiveRecord>>(index_file)?);
-    let downloads = pipe.ws.settings.downloads_dir.clone();
+    let downloads = cache.dir().to_path_buf();
     for module in mods.iter_mut() {
         let key = module.cache_key();
         if let Some(record) = index.get(&key) {
             let path = downloads.join(&record.file);
             if !record.file.is_empty() && path.is_file() {
-                let digest = pipe.downloads.md5(&path)?;
+                let digest = cache.md5(&path)?;
                 if digest == record.md5 {
                     module.archive = Some(path);
                     module.md5 = Some(digest);
@@ -219,13 +219,13 @@ pub fn fetch_archives(
                 }
                 let _ = &name;
                 // same bytes under another name: keep one copy
-                match pipe.downloads.dedupe(Some(&dest))?.into_iter().next() {
+                match cache.dedupe(Some(&dest))?.into_iter().next() {
                     Some(duplicate) => duplicate.kept,
                     None => dest,
                 }
             }
         };
-        let md5 = pipe.downloads.md5(&dest)?;
+        let md5 = cache.md5(&dest)?;
         index.insert(key, ArchiveRecord { file: file_name(&dest), md5: md5.clone() });
         module.archive = Some(dest);
         module.md5 = Some(md5);
