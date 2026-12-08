@@ -104,10 +104,11 @@ pub fn plox_sort(
             fs::write(&rules_file, rules.join("\n\n") + "\n").ctx(&rules_file)?;
         }
     }
+    // --log-level warn: plox logs only warnings and errors.
     // --no-download: plox uses the pinned rules, not the newest rules of the internet
     let cmd = [bin("plox")]
         .into_iter()
-        .chain(strings(&["--non-interactive", "--game", "openmw", "sort", "--no-download"]))
+        .chain(strings(&["--non-interactive", "--log-level", "warn", "--game", "openmw", "sort", "--no-download"]))
         .collect::<Vec<_>>();
     runner.run(&cmd, cfg, work_dir, dry_run)
 }
@@ -322,6 +323,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&rules).unwrap(), "[Order]\na.esm\nb.esm\n");
         plox_sort(&runner, &cfg, &work, false, &[], &source).unwrap();
         assert!(!rules.exists());
-        assert!(runner.calls.borrow()[0].ends_with(&["sort".to_string(), "--no-download".to_string()]));
+        let expected = ["--non-interactive", "--log-level", "warn", "--game", "openmw", "sort", "--no-download"];
+        assert_eq!(runner.calls.borrow()[0][1..], expected.map(String::from));
     }
 }
