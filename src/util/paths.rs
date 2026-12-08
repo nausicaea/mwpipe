@@ -71,45 +71,42 @@ pub fn ext_lower(path: &Path) -> String {
     split_ext(&file_name(path)).1.to_lowercase()
 }
 
-/// An absolute path without "..", with each existing part resolved through its symlinks.
-/// The parts that do not exist are kept as they are (like Python's non-strict `Path.resolve`).
-pub fn resolve(path: &Path) -> PathBuf {
-    let absolute =
-        if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
-    let mut out = PathBuf::new();
-    let mut exists = true; // below a missing part, nothing can exist or be a symlink
-    for comp in absolute.components() {
-        match comp {
-            Component::Prefix(_) | Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(name) => {
-                out.push(name);
-                if exists {
-                    match fs::canonicalize(&out) {
-                        Ok(real) => out = real,
-                        Err(_) => exists = false,
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Return true if `path` is `base` or below it, after the code resolves '..' and symlinks.
+///
+/// Both paths must exist (see `fs::canonicalize`). A path that does not exist is not inside.
 pub fn is_inside(base: &Path, path: &Path) -> bool {
-    resolve(path).starts_with(resolve(base))
+    match (fs::canonicalize(base), fs::canonicalize(path)) {
+        (Ok(base), Ok(path)) => path.starts_with(base),
+        _ => false,
+    }
 }
 
 /// Join a path from an untrusted file (FOMOD, collection.json) to `base`.
-/// Return an error if the result is outside `base` (for example, '../x').
+///
+/// The code removes each ".." with the part before it, so that the result has no "..". Return an error if a
+/// ".." goes above `base`, or if the deepest part of the result that exists is outside `base` (for example,
+/// a symlink in `base` that points out, or a dangling symlink).
 pub fn safe_join(base: &Path, rel: &str) -> Result<PathBuf> {
-    let target = base.join(norm_rel(rel));
-    if !is_inside(base, &target) {
-        bail!("The path leaves its directory: {rel:?}");
+    let rel_norm = norm_rel(rel);
+    let mut parts = Vec::new();
+    for part in rel_norm.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    bail!("The path leaves its directory: {rel:?}");
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    let target = parts.iter().fold(base.to_path_buf(), |path, part| path.join(part));
+    if fs::symlink_metadata(base).is_ok() {
+        // Below `base`, only the parts that exist can be symlinks.
+        let existing = target.ancestors().find(|p| fs::symlink_metadata(p).is_ok());
+        if !existing.is_some_and(|p| is_inside(base, p)) {
+            bail!("The path leaves its directory: {rel:?}");
+        }
     }
     Ok(target)
 }
@@ -164,6 +161,35 @@ mod tests {
     #[rstest]
     fn safe_join_refuses_paths_outside(#[values("../x", "a/../../x", "..\\x")] bad: &str) {
         assert!(safe_join(Path::new("/tmp/mwpipe-test-base"), bad).is_err());
+    }
+
+    #[rstest]
+    #[case::new_file("new/x", true)]
+    #[case::existing_folder("folder/x", true)]
+    #[case::symlink_out("link/x", false)]
+    #[case::missing_then_symlink("missing/../link/x", false)]
+    #[case::parent_inside("folder/../new", true)]
+    #[case::dangling_symlink("dangling", false)]
+    fn safe_join_checks_symlinks(#[case] rel: &str, #[case] ok: bool, dir: tempfile::TempDir) {
+        let base = dir.path().join("base");
+        fs::create_dir_all(base.join("folder")).unwrap();
+        fs::create_dir_all(dir.path().join("outside")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside"), base.join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside/none"), base.join("dangling")).unwrap();
+        let joined = safe_join(&base, rel);
+        assert_eq!(joined.is_ok(), ok, "{rel}");
+        assert!(!joined.is_ok_and(|p| p.components().any(|c| c == Component::ParentDir)));
+    }
+
+    #[rstest]
+    fn is_inside_resolves_symlinks_and_needs_existing_paths(dir: tempfile::TempDir) {
+        let base = dir.path().join("base");
+        fs::create_dir_all(base.join("a")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), base.join("up")).unwrap();
+        assert!(is_inside(&base, &base.join("a")));
+        assert!(is_inside(&base, &base.join("a/../a")));
+        assert!(!is_inside(&base, &base.join("up")));
+        assert!(!is_inside(&base, &base.join("missing")));
     }
 
     #[rstest]

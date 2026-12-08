@@ -206,7 +206,8 @@ if one of these paths tries to leave its folder:
 
 The extracted size of one archive has a limit of 10 GiB. A FOMOD install has the same limit. To
 change the limit, use `--extract-limit GIB` or set `MWPIPE_EXTRACT_LIMIT` in `.env`. For a moment,
-an install needs this space twice: in the cache volume and in `ModData`.
+an install needs this space twice: in the cache volume and in `ModData`. The same limit applies to
+the size of one download. A download also stops when it gets no data for 120 seconds.
 
 The Dockerfile pins each tool: delta_plugin and plox by git commit, GOCoverify and Lumenaire by the
 SHA-256 of each zip, and 7-Zip by the SHA-256 of each release file. Renovate updates the tags and the
@@ -216,7 +217,8 @@ tool whose version changed. If the zip of an unchanged version changes, the buil
 values of GOCoverify and Lumenaire by hand, run `docker/fetch-gitlab-tool.sh --print-sha256 NAME VERSION`.
 
 mwpipe follows a redirect only to HTTPS. It does not send the key again after a redirect to a
-different host. mwpipe does not write a file name with a line break into `openmw.cfg`.
+different host. Error messages and log messages do not show the query of a URL, because the query of a
+download link can contain a token. mwpipe does not write a file name with a line break into `openmw.cfg`.
 
 mwpipe extracts archives with 7-Zip. It uses `7zz` (the official build) before `7z`. The Docker image has the
 official 7-Zip, pinned by SHA-256. This 7-Zip can also extract RAR archives. The Alpine package cannot.

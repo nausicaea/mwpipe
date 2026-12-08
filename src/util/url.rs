@@ -83,6 +83,18 @@ impl UrlParts {
     }
 }
 
+/// The URL without user information, query and fragment, for messages and logs. The query of a download
+/// link or of a presigned upload URL contains a token.
+pub fn redact(url: &str) -> String {
+    let mut parts = UrlParts::split(url);
+    if let Some((_, host)) = parts.netloc.rsplit_once('@') {
+        parts.netloc = host.to_string();
+    }
+    parts.query.clear();
+    parts.fragment.clear();
+    parts.join()
+}
+
 /// Percent-encode `text` as Python's `urllib.parse.quote(text, safe)` does.
 pub fn quote(text: &str, safe: &str) -> String {
     let mut out = String::new();
@@ -128,5 +140,13 @@ mod tests {
         assert_eq!(parts.query_param("file_id").as_deref(), Some("4"));
         assert_eq!(UrlParts::split("https://user@Host.example:8443/p").hostname(), "host.example");
         assert_eq!(unquote("a%20b%2"), "a b%2");
+    }
+
+    #[rstest::rstest]
+    #[case::query("https://cdn.example/a.7z?md5=x&expires=1#f", "https://cdn.example/a.7z")]
+    #[case::user("https://user:pw@cdn.example/a.7z", "https://cdn.example/a.7z")]
+    #[case::plain("https://api.nexusmods.com/v1/x.json", "https://api.nexusmods.com/v1/x.json")]
+    fn redacted_urls(#[case] url: &str, #[case] expected: &str) {
+        assert_eq!(redact(url), expected);
     }
 }

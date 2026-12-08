@@ -16,8 +16,8 @@ use crate::bail;
 use crate::collection::{HashEntry, Mod};
 use crate::fomod::{FomodInstaller, find_module_config};
 use crate::util::{
-    Context, Error, Result, ext_lower, file_name, move_path, norm_rel, path_str, remove_tree, resolve, resolve_ci,
-    safe_join, sorted_dir, split_ext, walk_files,
+    Context, Error, Result, ext_lower, file_name, move_path, norm_rel, path_str, remove_tree, resolve_ci, safe_join,
+    sorted_dir, split_ext, walk_files,
 };
 
 pub const PLUGIN_EXTS: &[&str] = &[".esm", ".esp", ".omwaddon", ".omwgame", ".omwscripts"];
@@ -133,7 +133,8 @@ fn fomod_hints(module: &Mod, archive_name: &str, installer: &FomodInstaller) -> 
 }
 
 fn folder_hints(module: &Mod, archive_name: &str, tree: &Path, roots: &[PathBuf], picked: &[PathBuf]) -> Vec<String> {
-    let chosen: HashSet<PathBuf> = picked.iter().map(|r| resolve(r)).collect();
+    let canonical = |p: &PathBuf| fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+    let chosen: HashSet<PathBuf> = picked.iter().map(canonical).collect();
     let mut lines = vec![format!(
         "{} ({archive_name}) has {} data folders; [x] is installed now. To choose, add to the mod list: + {} | <folder>",
         module.name,
@@ -141,7 +142,7 @@ fn folder_hints(module: &Mod, archive_name: &str, tree: &Path, roots: &[PathBuf]
         module.list_url()
     )];
     for r in roots {
-        let mark = if chosen.contains(&resolve(r)) { 'x' } else { ' ' };
+        let mark = if chosen.contains(&canonical(r)) { 'x' } else { ' ' };
         lines.push(format!("  [{mark}] {}", path_str(r.strip_prefix(tree).unwrap_or(r))));
     }
     lines

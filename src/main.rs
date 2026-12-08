@@ -78,7 +78,7 @@ struct Cli {
     /// show the changes, but do not write them
     #[arg(long)]
     dry_run: bool,
-    /// maximum extracted size of one archive, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
+    /// maximum extracted size of one archive and maximum size of one download, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
     #[arg(long, value_name = "GIB")]
     extract_limit: Option<f64>,
 
@@ -302,12 +302,13 @@ fn run(cli: Cli) -> Result<()> {
     }
     let stdin_key = if cli.api_key_stdin { Some(read_api_key(None, true)?) } else { None };
     let key_file = cli.api_key_file.clone();
+    let download_limit = settings.extract_limit;
     let client = move || -> Result<Rc<dyn Nexus>> {
         let key = match &stdin_key {
             Some(key) => key.clone(),
             None => read_api_key(key_file.as_deref(), false)?,
         };
-        let nexus = NexusClient::new(&key);
+        let nexus = NexusClient::new(&key).with_download_limit(download_limit);
         let user = nexus.user()?;
         log::info!("Nexus account: {}", user.name.as_deref().unwrap_or("None"));
         Ok(Rc::new(nexus))

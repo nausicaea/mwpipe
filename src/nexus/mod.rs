@@ -27,9 +27,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::archives::DEFAULT_LIMIT;
 use crate::bail;
 use crate::json::{Id, items, lenient, number, text, truthy};
-use crate::util::{Context, Error, Result, UrlParts, file_name, md5sum};
+use crate::util::{Context, Error, Result, UrlParts, file_name, md5sum, redact};
 
 pub use http::filename_from_url;
 use http::{Body, Http, Request, UreqHttp, download, put_presigned};
@@ -364,6 +365,7 @@ pub trait Nexus {
 /// Client for the Nexus APIs. It sends the API key only to api.nexusmods.com.
 pub struct NexusClient {
     api_key: String,
+    download_limit: u64,  // bytes: the maximum size of one download
     user: OnceCell<User>, // the answer of the first user() call
     http: Box<dyn Http>,
     sleep: fn(Duration),
@@ -375,13 +377,25 @@ impl NexusClient {
     }
 
     pub fn with_http(api_key: &str, http: Box<dyn Http>) -> Self {
-        NexusClient { api_key: api_key.to_string(), user: OnceCell::new(), http, sleep: std::thread::sleep }
+        NexusClient {
+            api_key: api_key.to_string(),
+            download_limit: DEFAULT_LIMIT,
+            user: OnceCell::new(),
+            http,
+            sleep: std::thread::sleep,
+        }
+    }
+
+    /// Set the maximum size of one download, in bytes (default: the default extract limit).
+    pub fn with_download_limit(mut self, limit: u64) -> Self {
+        self.download_limit = limit;
+        self
     }
 
     /// Call the API and parse the answer.
     fn api_as<T: DeserializeOwned>(&self, url: &str, body: Option<&Value>, method: Option<&str>) -> Result<T> {
         let answer = self.api(url, body, method)?;
-        T::deserialize(answer).map_err(|err| Error::new(format!("{url}: unexpected answer: {err}")))
+        T::deserialize(answer).map_err(|err| Error::new(format!("{}: unexpected answer: {err}", redact(url))))
     }
 
     /// Call the API. Return the JSON answer, or an error with the HTTP status.
@@ -391,7 +405,7 @@ impl NexusClient {
 
     fn api_retries(&self, url: &str, body: Option<&Value>, method: Option<&str>, retries: u32) -> Result<Value> {
         if UrlParts::split(url).hostname() != API_HOST {
-            bail!("The code does not send the API key to {url}");
+            bail!("The code does not send the API key to {}", redact(url));
         }
         let version = env!("CARGO_PKG_VERSION");
         let mut headers: Vec<(String, String)> = [
@@ -424,7 +438,8 @@ impl NexusClient {
                 if text.trim().is_empty() {
                     return Ok(json!({}));
                 }
-                return serde_json::from_str(&text).map_err(|err| Error::new(format!("{url}: invalid JSON: {err}")));
+                return serde_json::from_str(&text)
+                    .map_err(|err| Error::new(format!("{}: invalid JSON: {err}", redact(url))));
             }
             let detail: String = String::from_utf8_lossy(&raw).chars().take(1500).collect();
             match status {
@@ -441,7 +456,7 @@ impl NexusClient {
                         403,
                     ));
                 }
-                _ => return Err(Error::api(format!("Nexus API error {status} for {url}: {detail}"), status)),
+                _ => return Err(Error::api(format!("Nexus API error {status} for {}: {detail}", redact(url)), status)),
             }
         }
         Err(Error::api("The Nexus rate limit is exceeded. Try again later.", 429))
@@ -622,6 +637,6 @@ impl Nexus for NexusClient {
     }
 
     fn download(&self, url: &str, dest: &Path, md5: Option<&str>) -> Result<PathBuf> {
-        download(self.http.as_ref(), url, dest, md5)
+        download(self.http.as_ref(), url, dest, md5, self.download_limit)
     }
 }

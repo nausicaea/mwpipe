@@ -13,13 +13,13 @@ use std::fs;
 use std::io::{self, Read, Seek};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::bail;
-use crate::util::{Context, Error, Result, is_inside, remove_tree, resolve, walk_files, which};
+use crate::util::{Context, Error, Result, is_inside, remove_tree, walk_files, which};
 
 pub const GIB: u64 = 1 << 30;
 pub const DEFAULT_LIMIT: u64 = 10 * GIB; // the largest Morrowind texture packs unpack to a few GiB
@@ -227,9 +227,9 @@ fn extract_zip(mut zip: zip::ZipArchive<fs::File>, archive: &Path, dest: &Path, 
     if total > limit {
         return Err(too_large(archive, limit));
     }
-    let root = resolve(dest);
+    // The fallback writes only files and folders (no symlinks), so a name without ".." and root stays inside.
     for name in &names {
-        if !resolve(&dest.join(name)).starts_with(&root) {
+        if Path::new(name).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
             bail!("{}: entry leaves the extraction directory: {name}", crate::util::file_name(archive));
         }
     }
@@ -255,7 +255,6 @@ fn extract_zip(mut zip: zip::ZipArchive<fs::File>, archive: &Path, dest: &Path, 
 /// Remove each symlink. Set the permissions of files to 0644 and of directories to 0755.
 /// Return an error if an entry resolves to a path outside `root`.
 pub fn sanitise(root: &Path) -> Result<()> {
-    let root_real = resolve(root);
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for path in crate::util::sorted_dir(&dir) {
@@ -265,7 +264,7 @@ pub fn sanitise(root: &Path) -> Result<()> {
                 fs::remove_file(&path).ctx(&path)?;
                 continue;
             }
-            if !is_inside(&root_real, &path) {
+            if !is_inside(root, &path) {
                 bail!("Archive entry leaves the extraction directory: {}", path.display());
             }
             let mode = if meta.is_dir() { 0o755 } else { 0o644 };
