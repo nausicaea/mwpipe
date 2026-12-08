@@ -53,6 +53,11 @@ fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
 /// the downloads cache.
 #[rstest]
 #[case::nexus("nexus", &["pipeline", "publish", "modlist", "install", "tools"])]
+#[case::util(
+    "util",
+    &["archives", "collection", "downloads", "fomod", "install", "json", "modlist", "nexus", "openmw_cfg", "pipeline",
+      "publish", "settings", "textures", "tools"]
+)]
 #[case::downloads("downloads", &["pipeline", "publish", "modlist", "install", "nexus"])]
 #[case::openmw_steps("pipeline/openmw", &["nexus", "downloads", "archives", "install"])]
 fn module_does_not_use(#[case] module: &str, #[case] forbidden: &[&str]) {

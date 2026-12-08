@@ -358,12 +358,13 @@ Code map (`src/`):
 | `openmw_cfg.rs` | config file |
 | `textures.rs` | missing texture report |
 | `tools.rs` | external tools |
-| `pipeline/` | the steps (`steps.rs`) and plugin files (`plugins.rs`) |
+| `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`) |
+| `downloads.rs` | the downloads cache: MD5 values and duplicates |
 | `json.rs` | serde helpers for JSON with mixed types |
-| `util.rs` | shared helpers (errors, logging, paths, JSON files, URLs) |
+| `util/` | shared helpers: one file for each concern (errors, logging, paths, files, JSON files, URLs) |
 
 The unit tests are next to the code (in a module folder: `tests.rs`). `tests/scripts.rs` tests the shell scripts, the workflows and the
-container settings. The built-in Lumenaire defaults and the fallback key list are in `data/`.
+container settings. `tests/architecture.rs` tests the dependencies between the modules (ADR 0009). The built-in Lumenaire defaults and the fallback key list are in `data/`.
 
 ## Dependency updates and releases
 
