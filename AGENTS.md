@@ -32,6 +32,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `src/archives.rs`, `src/install.rs`, `src/fomod.rs` | Extraction, data folders and FOMOD installers. |
 | `src/openmw_cfg.rs`, `src/tools.rs`, `src/textures.rs` | `openmw.cfg`, the external tools and the texture report. |
 | `src/mlox.rs` | The pinned mlox rules for plox (ADR 0010): download and SHA-256 check. |
+| `src/tes3.rs` | The reader for TES3 plugins (the header record and the sub-records). |
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util/`, `src/settings.rs` | Errors, logging, paths, files, JSON files, URLs (one file for each; `util/mod.rs` re-exports all items); the settings and their defaults. |
 | `tests/architecture.rs` | The rules for the dependencies between the modules (ADR 0009). Add a rule when you add a boundary. |

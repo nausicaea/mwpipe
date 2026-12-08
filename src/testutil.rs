@@ -200,3 +200,39 @@ impl Nexus for FakeClient {
         Ok(dest.to_path_buf())
     }
 }
+
+/// A TES3 header record with these masters.
+pub fn tes3(masters: &[&str]) -> Vec<u8> {
+    let mut subs = Vec::new();
+    for m in masters {
+        subs.extend(b"MAST");
+        subs.extend(u32::try_from(m.len() + 1).unwrap().to_le_bytes());
+        subs.extend(m.as_bytes());
+        subs.push(0);
+        subs.extend(b"DATA");
+        subs.extend(8u32.to_le_bytes());
+        subs.extend([0u8; 8]);
+    }
+    let mut out = b"TES3".to_vec();
+    for word in [u32::try_from(subs.len()).unwrap(), 0, 0] {
+        out.extend(word.to_le_bytes());
+    }
+    out.extend(subs);
+    out
+}
+
+/// A record of a TES3 plugin, with its sub-records (tag, data).
+pub fn record(tag: &[u8], subs: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (t, d) in subs {
+        body.extend(*t);
+        body.extend(u32::try_from(d.len()).unwrap().to_le_bytes());
+        body.extend(*d);
+    }
+    let mut out = tag.to_vec();
+    for word in [u32::try_from(body.len()).unwrap(), 0, 0] {
+        out.extend(word.to_le_bytes());
+    }
+    out.extend(body);
+    out
+}

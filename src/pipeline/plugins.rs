@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 
 use crate::install::is_plugin;
-use crate::util::{decode_cp1252, ext_lower, file_name, is_inside, sorted_dir};
+use crate::tes3::{read_header, subrecords, zstring};
+use crate::util::{ext_lower, file_name, is_inside, sorted_dir};
 
 use super::Plugins;
 
@@ -25,46 +26,12 @@ pub fn plugins_by_name(data_dirs: &[PathBuf]) -> Plugins {
     found
 }
 
-/// Read the header record of a TES3-format plugin: its data. None for anything else.
-fn tes3_header(path: &Path) -> Option<(fs::File, Vec<u8>)> {
-    let mut f = fs::File::open(path).ok()?;
-    let mut head = [0u8; 16];
-    f.read_exact(&mut head).ok()?;
-    if &head[..4] != b"TES3" {
-        return None;
-    }
-    let size = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
-    let mut data = Vec::new();
-    (&mut f).take(size).read_to_end(&mut data).ok()?;
-    Some((f, data))
-}
-
-/// The sub-records of a record body: (tag, data).
-fn subrecords(data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    let mut pos = 0;
-    std::iter::from_fn(move || {
-        if pos + 8 > data.len() {
-            return None;
-        }
-        let tag = &data[pos..pos + 4];
-        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
-        let body = &data[(pos + 8).min(data.len())..(pos + 8).saturating_add(size).min(data.len())];
-        pos = pos.saturating_add(8).saturating_add(size);
-        Some((tag, body))
-    })
-}
-
-/// A string sub-record: the text up to the first NUL.
-fn zstring(data: &[u8]) -> String {
-    decode_cp1252(data.split(|&b| b == 0).next().unwrap_or(&[]))
-}
-
 /// Master names from the header of a TES3-format plugin. Empty for anything else (scripts, files that cannot be read).
 pub(super) fn plugin_masters(path: &Path) -> Vec<String> {
     if !matches!(ext_lower(path).as_str(), ".esp" | ".esm" | ".omwaddon" | ".omwgame") {
         return Vec::new();
     }
-    let Some((_, data)) = tes3_header(path) else { return Vec::new() };
+    let Some((_, data)) = read_header(path) else { return Vec::new() };
     subrecords(&data).filter(|(tag, _)| *tag == b"MAST").map(|(_, body)| zstring(body)).collect()
 }
 
@@ -78,7 +45,7 @@ pub(super) fn is_groundcover_plugin(path: &Path) -> bool {
     if !matches!(ext_lower(path).as_str(), ".esp" | ".esm" | ".omwaddon") {
         return false;
     }
-    let Some((mut f, _)) = tes3_header(path) else { return false };
+    let Some((mut f, _)) = read_header(path) else { return false };
     let mut statics = 0;
     loop {
         let mut head = [0u8; 16];
@@ -183,44 +150,10 @@ pub(super) fn drop_missing_masters(content: &[String], available: &Plugins) -> V
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testutil::dir;
     use crate::testutil::touch;
+    use crate::testutil::{dir, record, tes3};
     use rstest::rstest;
     use tempfile::TempDir;
-
-    pub(crate) fn tes3(masters: &[&str]) -> Vec<u8> {
-        let mut subs = Vec::new();
-        for m in masters {
-            subs.extend(b"MAST");
-            subs.extend(u32::try_from(m.len() + 1).unwrap().to_le_bytes());
-            subs.extend(m.as_bytes());
-            subs.push(0);
-            subs.extend(b"DATA");
-            subs.extend(8u32.to_le_bytes());
-            subs.extend([0u8; 8]);
-        }
-        let mut out = b"TES3".to_vec();
-        for word in [u32::try_from(subs.len()).unwrap(), 0, 0] {
-            out.extend(word.to_le_bytes());
-        }
-        out.extend(subs);
-        out
-    }
-
-    pub(crate) fn record(tag: &[u8], subs: &[(&[u8], &[u8])]) -> Vec<u8> {
-        let mut body = Vec::new();
-        for (t, d) in subs {
-            body.extend(*t);
-            body.extend(u32::try_from(d.len()).unwrap().to_le_bytes());
-            body.extend(*d);
-        }
-        let mut out = tag.to_vec();
-        for word in [u32::try_from(body.len()).unwrap(), 0, 0] {
-            out.extend(word.to_le_bytes());
-        }
-        out.extend(body);
-        out
-    }
 
     pub(crate) fn stat(id: &str, model: &str) -> Vec<u8> {
         let (id, model) = (format!("{id}\0"), format!("{model}\0"));

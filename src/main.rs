@@ -21,6 +21,7 @@ mod openmw_cfg;
 mod pipeline;
 mod publish;
 mod settings;
+mod tes3;
 #[cfg(test)]
 mod testutil;
 mod textures;

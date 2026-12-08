@@ -1,9 +1,10 @@
 use super::openmw::groundcover_enabled;
-use super::plugins::tests::{cat, stat, tes3};
+use super::plugins::tests::{cat, stat};
 use super::steps::spec_hash;
 use super::*;
 use crate::openmw_cfg::quote;
 use crate::testutil::dir;
+use crate::testutil::tes3;
 use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, touch, write_json};
 use crate::tools;
 use crate::tools::tests::FnRunner;
