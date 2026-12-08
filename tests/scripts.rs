@@ -230,10 +230,15 @@ fn print_sha256_stops_if_the_published_checksum_differs() {
 // -- docker/update-tool-hashes.sh (the renovate-hashes workflow uses it on Renovate branches) ------
 
 fn tool_dockerfile(gocoverify: &str) -> String {
+    tool_dockerfile_with(gocoverify, "26.06")
+}
+
+fn tool_dockerfile_with(gocoverify: &str, sevenzip: &str) -> String {
     let zero = "0".repeat(64);
     format!(
         "ARG GOCOVERIFY_VERSION={gocoverify}\nARG GOCOVERIFY_SHA256_AMD64={zero}\nARG GOCOVERIFY_SHA256_ARM64={zero}\n\
-         ARG LUMENAIRE_VERSION=1.0\nARG LUMENAIRE_SHA256_AMD64={zero}\nARG LUMENAIRE_SHA256_ARM64={zero}\n"
+         ARG LUMENAIRE_VERSION=1.0\nARG LUMENAIRE_SHA256_AMD64={zero}\nARG LUMENAIRE_SHA256_ARM64={zero}\n\
+         ARG SEVENZIP_VERSION={sevenzip}\nARG SEVENZIP_SHA256_AMD64={zero}\nARG SEVENZIP_SHA256_ARM64={zero}\n"
     )
 }
 
@@ -247,7 +252,10 @@ impl HashRepo {
         let dir = tempfile::tempdir().unwrap();
         executable(
             &dir.path().join("bin/curl"),
-            &format!("#!/bin/sh\ncase \"$*\" in *sha256sum*) exit 22;; esac\n{WRITE_DATA}"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/../curl.log\"\n\
+                 case \"$*\" in *sha256sum*) exit 22;; esac\n{WRITE_DATA}"
+            ),
         );
         let repo = HashRepo { dir };
         fs::create_dir(repo.repo()).unwrap();
@@ -301,6 +309,22 @@ fn only_the_tool_with_a_new_version_gets_new_values() {
     assert!(lines.contains(&format!("ARG GOCOVERIFY_SHA256_AMD64={digest}").as_str()));
     assert!(lines.contains(&format!("ARG GOCOVERIFY_SHA256_ARM64={digest}").as_str()));
     assert!(lines.contains(&format!("ARG LUMENAIRE_SHA256_AMD64={}", "0".repeat(64)).as_str())); // the version did not change
+}
+
+#[test]
+fn a_new_7zip_version_gets_new_values_from_the_release_files() {
+    let r = HashRepo::new();
+    fs::write(r.dockerfile(), tool_dockerfile_with("1.0", "26.07")).unwrap();
+    let output = r.run();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let digest = sha256_hex(b"data");
+    let text = fs::read_to_string(r.dockerfile()).unwrap();
+    assert!(text.contains(&format!("ARG SEVENZIP_SHA256_AMD64={digest}\n")));
+    assert!(text.contains(&format!("ARG SEVENZIP_SHA256_ARM64={digest}\n")));
+    assert!(text.contains(&format!("ARG GOCOVERIFY_SHA256_AMD64={}\n", "0".repeat(64))));
+    let urls = fs::read_to_string(r.dir.path().join("curl.log")).unwrap();
+    assert!(urls.contains("https://github.com/ip7z/7zip/releases/download/26.07/7z2607-linux-x64.tar.xz"), "{urls}");
+    assert!(urls.contains("https://github.com/ip7z/7zip/releases/download/26.07/7z2607-linux-arm64.tar.xz"));
 }
 
 #[test]
@@ -382,7 +406,7 @@ fn tools_are_pinned_by_commit_and_sha256() {
         assert!(Regex::new(&format!(r"ARG {tool}_COMMIT=[0-9a-f]{{40}}\n")).unwrap().is_match(&dockerfile), "{tool}");
         assert!(dockerfile.contains(&format!("--rev \"${tool}_COMMIT\"")), "{tool}");
     }
-    for tool in ["GOCOVERIFY", "LUMENAIRE"] {
+    for tool in ["GOCOVERIFY", "LUMENAIRE", "SEVENZIP"] {
         for arch in ["AMD64", "ARM64"] {
             let arg = Regex::new(&format!(r"ARG {tool}_SHA256_{arch}=[0-9a-f]{{64}}\n")).unwrap();
             assert!(arg.is_match(&dockerfile), "{tool} {arch}");

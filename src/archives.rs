@@ -105,7 +105,7 @@ pub(crate) fn is_p7zip(banner: &str) -> bool {
 
 /// Return false for p7zip. p7zip is not maintained, and it can write through a symlink from the archive.
 ///
-/// The Docker image has 7-Zip from Alpine, which is safe. p7zip is possible when mwpipe runs outside Docker.
+/// The Docker image has the official 7-Zip, which is safe. p7zip is possible when mwpipe runs outside Docker.
 fn seven_zip_is_safe(binary: &Path) -> bool {
     let mut cache = SEVEN_ZIP_OK.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_with(HashMap::new);
@@ -128,11 +128,25 @@ fn seven_zip_is_safe(binary: &Path) -> bool {
     })
 }
 
+/// The names of 7-Zip, in the order to use them. `7zz` is the official build (the Docker image, Homebrew); it can
+/// also extract RAR. `7z` is the name in many Linux packages, and also the name of p7zip.
+const SEVEN_ZIP_NAMES: [&str; 2] = ["7zz", "7z"];
+
+/// The first 7-Zip that `find` finds and that is `safe`.
+fn find_seven_zip(find: impl Fn(&str) -> Option<PathBuf>, safe: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    SEVEN_ZIP_NAMES.iter().filter_map(|name| find(name)).find(|path| safe(path))
+}
+
+/// The 7-Zip in PATH that mwpipe uses, or None.
+pub fn seven_zip() -> Option<PathBuf> {
+    find_seven_zip(which, seven_zip_is_safe)
+}
+
 /// The extractor commands that are installed and safe, in the order to try them.
 fn system_extractors(archive: &Path, dest: &Path) -> Vec<Vec<String>> {
     let (archive, dest) = (archive.display().to_string(), dest.display().to_string());
     let mut commands = Vec::new();
-    if let Some(seven) = which("7z").filter(|p| seven_zip_is_safe(p)) {
+    if let Some(seven) = seven_zip() {
         commands.push(vec![
             seven.display().to_string(),
             "x".into(),
@@ -272,6 +286,20 @@ mod tests {
     use rstest::rstest;
     use std::os::unix::fs::symlink;
     use tempfile::TempDir;
+
+    #[rstest]
+    #[case::official_first(&["7zz", "7z"], &[], Some("7zz"))]
+    #[case::only_7z(&["7z"], &[], Some("7z"))]
+    #[case::unsafe_7z(&["7z"], &["7z"], None)]
+    #[case::unsafe_7zz_then_7z(&["7zz", "7z"], &["7zz"], Some("7z"))]
+    #[case::none(&[], &[], None)]
+    fn seven_zip_prefers_7zz(#[case] installed: &[&str], #[case] unsafe_: &[&str], #[case] expected: Option<&str>) {
+        let found = find_seven_zip(
+            |name| installed.contains(&name).then(|| PathBuf::from(name)),
+            |path| !unsafe_.iter().any(|u| path == Path::new(u)),
+        );
+        assert_eq!(found, expected.map(PathBuf::from));
+    }
 
     const LIMIT: u64 = 1 << 20; // 1 MiB keeps the tests fast
 
