@@ -484,9 +484,11 @@ mod tests {
         let t = dir.path().join("t");
         touch(&t.join("Hair.DDS"), b"upper");
         touch(&t.join("Hair.dds"), b"lower");
+        // On a file system that ignores case (macOS by default), the two names are one file.
+        let two_files = names_in(&t).len() == 2;
         let (result, logs) = crate::util::capture_logs(|| lowercase_textures(&t));
         result.unwrap();
-        assert!(logs.iter().any(|(level, _)| *level == log::Level::Warn));
+        assert_eq!(logs.iter().any(|(level, _)| *level == log::Level::Warn), two_files);
         let contents: HashSet<Vec<u8>> = sorted_dir(&t).iter().map(|p| fs::read(p).unwrap()).collect();
         assert!(!contents.is_empty() && contents.iter().all(|c| c == b"upper" || c == b"lower"));
     }

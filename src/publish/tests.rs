@@ -495,5 +495,9 @@ fn seven_zip_command(dir: TempDir) {
     let bundle = make_bundle_with(&out, Some(script)).unwrap();
     assert_eq!(file_name(&bundle), "collection.7z");
     let args = fs::read_to_string(dir.path().join("args.txt")).unwrap();
-    assert_eq!(args.trim(), format!("{} a -t7z -bso0 -bsp0 collection.7z collection.json", out.display()));
+    // $PWD is the real path: on macOS, the temporary directory is behind the link /var -> /private/var.
+    assert_eq!(
+        args.trim(),
+        format!("{} a -t7z -bso0 -bsp0 collection.7z collection.json", out.canonicalize().unwrap().display())
+    );
 }
