@@ -351,8 +351,8 @@ pub trait Nexus {
 
     fn file_version(&self, game: &str, file_id: FileId) -> Result<FileVersion>;
 
-    /// The files of the mod. Empty if the API does not give them.
-    fn mod_files(&self, game: &str, mod_id: ModId) -> Vec<ModFile>;
+    /// The files of the mod. An error if the API does not give them (for example, the rate limit).
+    fn mod_files(&self, game: &str, mod_id: ModId) -> Result<Vec<ModFile>>;
 
     /// Upload a file for a collection. Return the upload ID.
     fn upload_file(&self, path: &Path, filename: &str) -> Result<String>;
@@ -596,9 +596,9 @@ impl Nexus for NexusClient {
         Ok(self.api_as::<Data<FileVersion>>(&url, None, None)?.data)
     }
 
-    fn mod_files(&self, game: &str, mod_id: ModId) -> Vec<ModFile> {
+    fn mod_files(&self, game: &str, mod_id: ModId) -> Result<Vec<ModFile>> {
         let url = format!("{}/games/{game}/mods/{mod_id}/files.json", api_v1());
-        self.api(&url, None, None).ok().and_then(|answer| ModFiles::deserialize(answer).ok()).unwrap_or_default().files
+        Ok(self.api_as::<ModFiles>(&url, None, None)?.files)
     }
 
     /// Create a single-part upload session, PUT to the presigned URL, then finalise.

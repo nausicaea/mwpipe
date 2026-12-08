@@ -124,13 +124,19 @@ fn permission_errors_are_not_retried_on_v1() {
 }
 
 #[test]
-fn mod_files_parses_v1_and_tolerates_errors() {
+fn mod_files_parses_v1_and_tolerates_bad_items() {
     let (c, http) = client(vec![Ok((200, json!({"files": [{"file_id": 1, "name": "A"}, "junk"]})))]);
     let file = ModFile { file_id: Some(FileId(1)), name: Some("A".into()), ..ModFile::default() };
-    assert_eq!(c.mod_files("morrowind", ModId(5)), vec![file]);
+    assert_eq!(c.mod_files("morrowind", ModId(5)).unwrap(), vec![file]);
     assert!(http.urls()[0].contains("/v1/games/morrowind/mods/5/files.json"));
-    assert!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", ModId(5)).is_empty());
-    assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", ModId(5)).is_empty());
+}
+
+#[rstest]
+#[case::not_found(Ok((404, json!("nope"))), Some(404))]
+#[case::not_an_object(Ok((200, json!(["not", "a", "dict"]))), None)]
+fn mod_files_gives_the_api_error(#[case] answer: Result<(u16, Value)>, #[case] status: Option<u16>) {
+    let err = client(vec![answer]).0.mod_files("morrowind", ModId(5)).unwrap_err();
+    assert_eq!(err.status(), status, "{err}");
 }
 
 #[rstest]

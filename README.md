@@ -89,7 +89,7 @@ The `build-collection` command changes a list of mod URLs into a draft collectio
 | `+ <mod url> \| Step > Group > Option` | Select an option of the FOMOD installer of the mod. The names must be the same as in `fomod/ModuleConfig.xml`. mwpipe stores the option as the `choices` of the mod. |
 | `- plugin.esp` | Remove the plugin from the load order. Use this for either/or plugins. plox reports these plugins as `[CONFLICT]`. |
 | `! first.esm < second.esm` | plox order rule: first.esm loads before second.esm. |
-| `= plugin.esp` | The load order. Add one line for each plugin, in load order. If the list has `=` lines, plox does not run, the `!` lines are ignored, and only the `=` plugins are enabled (and the `.omwscripts` and `.omwaddon` files that are not in the load order). |
+| `= plugin.esp` | The load order. Add one line for each plugin, in load order. If the list has `=` lines, plox does not run, the `!` lines are ignored, and only the `=` plugins are enabled (and the `.omwscripts` and `.omwaddon` files that are not in the load order). mwpipe writes a warning for each installed plugin that has no `=` or `-` line. |
 
 You can put `+`, `-` and `=` lines anywhere in the list.
 
@@ -143,7 +143,8 @@ correct manually:
 - a mod that you must download manually (for example, from mega.nz or from a web page);
 - an action of Modding-OpenMW.com that mwpipe does not do (remove or rename a file, `tes3cmd clean` of
   one plugin). To clean the plugins, use `run --clean`;
-- a data path that mwpipe cannot give to an archive.
+- a data path that mwpipe cannot give to an archive;
+- a Nexus file list that mwpipe cannot read (for example, because of the rate limit). Import the list again later.
 
 mwpipe does not import the `fallback=` values and the groundcover plugins of the list. mwpipe finds the
 groundcover plugins itself. Put the `fallback=` values that you need in `config/overrides.json`.

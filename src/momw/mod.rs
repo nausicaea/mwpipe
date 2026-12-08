@@ -46,7 +46,11 @@ const PREVIEW_HOST_SUFFIX: &str = ".nexusmods.com";
 const OLD_CATEGORIES: &[&str] = &["OLD_VERSION", "ARCHIVED", "REMOVED"];
 
 static GITLAB_PAGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^https://modding-openmw\.gitlab\.io/([A-Za-z0-9_.-]+)(?:/([A-Za-z0-9_.-]+))?/?$").unwrap()
+    // A part cannot start with "." or "-" (no "..").
+    Regex::new(
+        r"^https://modding-openmw\.gitlab\.io/([A-Za-z0-9_][A-Za-z0-9_.-]*)(?:/([A-Za-z0-9_][A-Za-z0-9_.-]*))?/?$",
+    )
+    .unwrap()
 });
 static COMMENT_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|\s)#").unwrap());
 static LIST_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,99}$").unwrap());
@@ -143,6 +147,11 @@ fn clean_path(path: &str) -> Option<String> {
     let path = norm_rel(path);
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     (!parts.contains(&"..")).then(|| parts.join("/"))
+}
+
+/// True if `path` is `dir` or is in `dir` (both from `clean_path`). An empty `dir` is the root: it has all paths.
+fn is_in(path: &str, dir: &str) -> bool {
+    dir.is_empty() || path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Percent-encode the characters of a URL path that cannot stand in a URL or in a mod list line. A `%` with two
@@ -248,10 +257,13 @@ struct Archive {
     unused: bool, // no data path of the list is in the archive folder: OpenMW does not load it
 }
 
+/// The file list of a mod, or the error text of the Nexus API.
+type FileList = std::result::Result<Vec<ModFile>, String>;
+
 struct Importer<'a> {
     http: &'a dyn Http,
     client: &'a dyn Nexus,
-    files: RefCell<HashMap<(String, ModId), Vec<ModFile>>>,
+    files: RefCell<HashMap<(String, ModId), FileList>>,
     previews: RefCell<HashMap<String, Option<Preview>>>,
     missing_previews: Cell<usize>, // Nexus files without a content preview (HTTP 404)
     problems: RefCell<Vec<String>>,
@@ -271,9 +283,11 @@ impl Importer<'_> {
         format!("# ! {}", one_line(&full))
     }
 
-    fn mod_files(&self, game: &str, mod_id: ModId) -> Vec<ModFile> {
+    /// The file list of a mod, or the error of the Nexus API (for example, the rate limit).
+    fn mod_files(&self, game: &str, mod_id: ModId) -> FileList {
         let key = (game.to_string(), mod_id);
-        self.files.borrow_mut().entry(key).or_insert_with(|| self.client.mod_files(game, mod_id)).clone()
+        let get = || self.client.mod_files(game, mod_id).map_err(|err| one_line(&err.to_string()));
+        self.files.borrow_mut().entry(key).or_insert_with(get).clone()
     }
 
     fn preview(&self, link: &str) -> Option<Preview> {
@@ -285,7 +299,7 @@ impl Importer<'_> {
             match get_json::<Value>(self.http, &encode_url(link), JSON_LIMIT) {
                 Ok(value) => Some(Preview::parse(&value)),
                 // Nexus has no content preview for many older files.
-                Err(err) if err.to_string().starts_with("HTTP 404 ") => {
+                Err(err) if err.status() == Some(404) => {
                     log::debug!("no content preview: {err}");
                     self.missing_previews.set(self.missing_previews.get() + 1);
                     None
@@ -296,7 +310,7 @@ impl Importer<'_> {
                 }
             }
         } else {
-            log::warn!("content preview ignored, it is not on nexusmods.com: {link}");
+            log::warn!("content preview ignored, it is not on nexusmods.com: {}", one_line(link));
             None
         };
         self.previews.borrow_mut().insert(link.to_string(), preview.clone());
@@ -367,12 +381,24 @@ impl Importer<'_> {
         let (game, mod_id) = (entry.game.clone().unwrap_or_default(), entry.mod_id.unwrap_or_default());
         let files = self.mod_files(&game, mod_id);
         let file = match (download.nexus_file_id.map(FileId), download.file_name.as_deref()) {
-            (Some(file_id), _) => files.iter().find(|f| f.file_id == Some(file_id)).cloned().or_else(|| {
+            (Some(file_id), _) => {
+                if let Err(err) = &files {
+                    log::warn!("{name}: Nexus file list not read, so the content preview is not known: {err}");
+                }
+                let listed = files.as_deref().unwrap_or_default().iter().find(|f| f.file_id == Some(file_id));
                 // the file list can be incomplete: keep the ID of MOMW
-                Some(ModFile { file_id: Some(file_id), ..ModFile::default() })
-            }),
+                Some(listed.cloned().unwrap_or(ModFile { file_id: Some(file_id), ..ModFile::default() }))
+            }
             (None, Some(file_name)) => {
-                let (file, count) = pick_file(&files, file_name);
+                let files = match &files {
+                    Ok(files) => files,
+                    Err(err) => {
+                        let text = format!("Nexus file list not read, so the file {file_name:?} is not known: {err}");
+                        notes.push(self.problem(name, format!("{text}; {url}")));
+                        return archive;
+                    }
+                };
+                let (file, count) = pick_file(files, file_name);
                 if count > 1 {
                     log::info!("{name}: {count} current Nexus files are named {file_name:?}; using the newest");
                 }
@@ -403,7 +429,7 @@ impl Importer<'_> {
             // the longest archive folder that contains the data path
             let owner = archives
                 .iter()
-                .filter(|a| path == a.extract_to || path.starts_with(&format!("{}/", a.extract_to)))
+                .filter(|a| is_in(&path, &a.extract_to))
                 .map(|a| a.extract_to.clone())
                 .max_by_key(String::len);
             let Some(owner) = owner else {
@@ -421,7 +447,7 @@ impl Importer<'_> {
                 .collect();
             // The data path is the shared folder itself, and no other data path is in it: each archive gives its root.
             let only_root = folder == "."
-                && !data_paths.iter().filter_map(|p| clean_path(p)).any(|p| p.starts_with(&format!("{owner}/")));
+                && !data_paths.iter().filter_map(|p| clean_path(p)).any(|p| p != owner && is_in(&p, &owner));
             let targets: Vec<usize> = match group.as_slice() {
                 [] => continue, // the archive has a problem already
                 [one] => vec![*one],
@@ -457,9 +483,7 @@ impl Importer<'_> {
             let paths: Vec<String> = data_paths.iter().filter_map(|p| clean_path(p)).collect();
             for archive in archives.iter_mut().filter(|a| a.line.is_some()) {
                 let dir = &archive.extract_to;
-                archive.unused = !paths
-                    .iter()
-                    .any(|p| p == dir || p.starts_with(&format!("{dir}/")) || dir.starts_with(&format!("{p}/")));
+                archive.unused = !paths.iter().any(|p| is_in(p, dir) || is_in(dir, p));
                 if archive.unused {
                     log::info!("{name}: the list does not use {}", archive.line.as_deref().unwrap_or_default());
                 }

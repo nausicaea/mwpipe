@@ -520,3 +520,17 @@ fn load_order_lines_replace_plox(#[from(env)] e: Env, #[case] order: &str, #[cas
     let coll = Collection::load(&out.join("collection.json"), &Overrides::default(), false).unwrap();
     assert_eq!(coll.plugin_order().unwrap(), expected);
 }
+
+#[rstest]
+#[case::not_listed("= 2-20.esp\n", true)]
+#[case::disabled("= 2-20.esp\n- 1-10.esp\n", false)]
+#[case::listed("= 1-10.esp\n= 2-20.esp\n", false)]
+fn a_plugin_without_a_load_order_line_gets_a_warning(#[from(env)] e: Env, #[case] order: &str, #[case] warned: bool) {
+    let client = Rc::new(FakeClient::default());
+    let text = format!("{MOD12}{order}");
+    let o = no_upload("Ordered List");
+    let (result, logs) = crate::util::capture_logs(|| build_collection(&e.settings, client, no_tools(), &text, &o));
+    result.unwrap();
+    let warning = logs.iter().any(|(_, l)| l.contains("1-10.esp is not enabled, because it has no '=' line"));
+    assert_eq!(warning, warned, "{logs:?}");
+}

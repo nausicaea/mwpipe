@@ -109,6 +109,8 @@ pub struct FakeClient {
     pub files: RefCell<Vec<ModFile>>,
     /// The files of one mod (by mod ID). A mod that is not here has `files`.
     pub files_by_mod: RefCell<std::collections::HashMap<ModId, Vec<ModFile>>>,
+    /// Mods whose file list gives the error of the Nexus rate limit (HTTP 429).
+    pub failing_mods: RefCell<std::collections::HashSet<ModId>>,
 }
 
 /// The default archive of a download: one plugin.
@@ -166,11 +168,14 @@ impl Nexus for FakeClient {
         Ok(FileVersion { version: Some(format!("v{file_id}")), size_in_bytes: Some(size as u64) })
     }
 
-    fn mod_files(&self, _game: &str, mod_id: ModId) -> Vec<ModFile> {
-        if let Some(files) = self.files_by_mod.borrow().get(&mod_id) {
-            return files.clone();
+    fn mod_files(&self, _game: &str, mod_id: ModId) -> Result<Vec<ModFile>> {
+        if self.failing_mods.borrow().contains(&mod_id) {
+            return Err(crate::util::Error::api("The Nexus rate limit is exceeded. Try again later.", 429));
         }
-        self.files.borrow().clone()
+        if let Some(files) = self.files_by_mod.borrow().get(&mod_id) {
+            return Ok(files.clone());
+        }
+        Ok(self.files.borrow().clone())
     }
 
     fn upload_file(&self, path: &Path, filename: &str) -> Result<String> {

@@ -361,6 +361,18 @@ pub fn build_collection(
             log::warn!("'- {plugin}' does not match a plugin of the listed mods (check the spelling)");
         }
     }
+    if explicit_order {
+        // With '=' lines, a plugin that has no '=' line is not enabled. Tell the user, because this is easy to miss.
+        let known: HashSet<String> = (cfg.content.iter().chain(&cfg.groundcover))
+            .chain(&parsed.load_order)
+            .chain(&parsed.disabled)
+            .map(|p| p.to_lowercase())
+            .collect();
+        for path in present.iter().filter(|(key, _)| !known.contains(*key)).map(|(_, path)| path) {
+            let plugin = file_name(path);
+            log::warn!("{plugin} is not enabled, because it has no '=' line (add '= {plugin}' or '- {plugin}')");
+        }
+    }
     // The base masters stay in the exported order, because a rule can put a plugin before Bloodmoon.esm.
     let load_order = cfg.content;
     let base: HashSet<String> = BASE_MASTERS.iter().map(|m| m.to_lowercase()).collect();

@@ -9,7 +9,7 @@ pub enum Error {
     /// A problem that the user can correct.
     #[error("{0}")]
     Message(String),
-    /// An HTTP error from the Nexus API. The caller uses the status to decide if it must use a fallback.
+    /// An HTTP error (the Nexus API, or `get_json`). The caller uses the status to decide if it must use a fallback.
     #[error("{message}")]
     Api { message: String, status: u16 },
     /// A failed file operation. The text starts with the path, so that the user knows which file failed.
@@ -32,7 +32,7 @@ impl Error {
         Error::Api { message: message.into(), status }
     }
 
-    /// The HTTP status of a Nexus API error.
+    /// The HTTP status of an HTTP error.
     pub fn status(&self) -> Option<u16> {
         match self {
             Error::Api { status, .. } => Some(*status),

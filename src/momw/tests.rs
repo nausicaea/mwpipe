@@ -310,20 +310,65 @@ fn urls_get_an_encoded_path(#[case] url: &str, #[case] expected: &str) {
     assert_eq!(encode_url(url), expected);
 }
 
-#[test]
-fn a_missing_preview_is_not_a_warning() {
-    let http = UrlHttp::default();
-    let client = fake_nexus();
-    let importer = Importer {
-        http: &http,
-        client: &client,
+fn importer<'a>(http: &'a UrlHttp, client: &'a FakeClient) -> Importer<'a> {
+    Importer {
+        http,
+        client,
         files: RefCell::new(HashMap::new()),
         previews: RefCell::new(HashMap::new()),
         missing_previews: Cell::new(0),
         problems: RefCell::new(Vec::new()),
-    };
+    }
+}
+
+#[test]
+fn a_missing_preview_is_not_a_warning() {
+    let http = UrlHttp::default();
+    let client = fake_nexus();
+    let importer = importer(&http, &client);
     let (preview, logs) = crate::util::capture_logs(|| importer.preview(PREVIEW_A));
     assert!(preview.is_none());
     assert_eq!(importer.missing_previews.get(), 1);
     assert!(logs.iter().all(|(level, _)| *level > log::Level::Warn), "{logs:?}");
+}
+
+#[test]
+fn a_nexus_api_error_is_not_a_missing_file() {
+    let client = fake_nexus();
+    client.failing_mods.borrow_mut().insert(ModId(1));
+    let http = http();
+    let text = crate::util::capture_logs(|| import_list(&http, &client, "test-list")).0.unwrap();
+    let expected = "# ! Nexus file list not read, so the file \"Plugins Patched\" is not known: The Nexus rate limit";
+    assert!(text.contains(expected), "{text}");
+    assert!(!text.contains("no file named \"Plugins Patched\""), "{text}");
+}
+
+#[test]
+fn an_archive_without_extract_to_is_the_root() {
+    let list = json!([{"name": "No Folder", "url": "https://www.nexusmods.com/morrowind/mods/4",
+                       "download_info": [{"file_name": "Part A"}], "data_paths": ["00 Core"]}]);
+    let mut http = http();
+    http.answers.insert(LIST_URL.into(), (200, list));
+    let text = import(&http).0.unwrap();
+    assert!(text.contains("\n+ https://www.nexusmods.com/morrowind/mods/4?file_id=40 | 00 Core\n"), "{text}");
+    assert!(!text.contains("does not use"), "{text}");
+}
+
+#[rstest]
+#[case::project("https://modding-openmw.gitlab.io/go-home/", true)]
+#[case::variant("https://modding-openmw.gitlab.io/go-home/1.1", true)]
+#[case::dot_dot("https://modding-openmw.gitlab.io/../", false)]
+#[case::dot_dot_variant("https://modding-openmw.gitlab.io/go-home/..", false)]
+#[case::dash_start("https://modding-openmw.gitlab.io/-x/", false)]
+fn gitlab_pages_have_safe_names(#[case] url: &str, #[case] matches: bool) {
+    assert_eq!(GITLAB_PAGE.is_match(url), matches);
+}
+
+#[test]
+fn a_preview_link_off_nexus_is_logged_on_one_line() {
+    let http = UrlHttp::default();
+    let client = fake_nexus();
+    let importer = importer(&http, &client);
+    let (_, logs) = crate::util::capture_logs(|| importer.preview("https://evil.example/\u{1b}[2J\nfake line"));
+    assert!(logs.iter().all(|(_, l)| !l.chars().any(char::is_control)), "{logs:?}");
 }

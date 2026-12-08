@@ -31,8 +31,14 @@ pub fn direct_name(url: &str) -> String {
 /// Write a hint if a line has no file_id, the code used the primary file, and the mod has other current files.
 fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picked: FileId) {
     let (game, mod_id) = (entry.game.as_deref().unwrap_or(""), entry.mod_id.unwrap_or_default());
-    let files: Vec<ModFile> = client
-        .mod_files(game, mod_id)
+    let files = match client.mod_files(game, mod_id) {
+        Ok(files) => files,
+        Err(err) => {
+            log::debug!("{mod_name} (mod {mod_id}): no file list for the hint: {err}");
+            return;
+        }
+    };
+    let files: Vec<ModFile> = files
         .into_iter()
         .filter(|f| matches!(f.category_name.as_deref(), Some("MAIN" | "OPTIONAL")) && f.file_id.is_some())
         .collect();
