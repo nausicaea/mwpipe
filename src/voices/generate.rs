@@ -131,23 +131,14 @@ fn write_cached(target: &Path, audio: &[u8]) -> Result<()> {
     fs::rename(&tmp, target).ctx(target)
 }
 
-/// Make the files that are not in the cache. Workers ask the TTS service; this thread writes the answers.
-/// A failed line does not stop the others. Return the targets that failed.
-pub fn run_jobs(jobs: &IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path, tts: &dyn Tts) -> Result<Vec<String>> {
-    fs::create_dir_all(cache).ctx(cache)?;
-    let mut todo: IndexMap<&str, &Job> = IndexMap::new();
-    for job in jobs.values().filter(|job| !cached(cache, job).is_file()) {
-        todo.entry(job.key.as_str()).or_insert(job);
-    }
-    if todo.is_empty() {
-        return Ok(Vec::new());
-    }
-    log::info!("voices: making {} files with {}", todo.len(), cfg.tts.endpoint);
-    let queue = Mutex::new(todo.values().copied());
+/// Ask the TTS service for each job, with `cfg.tts.concurrency` workers. This thread writes the answers to the
+/// cache. Return the jobs that failed, with the error text.
+fn speak_all<'a>(jobs: &[&'a Job], cfg: &VoiceConfig, cache: &Path, tts: &dyn Tts) -> Vec<(&'a Job, String)> {
+    let queue = Mutex::new(jobs.iter().copied());
     let (sender, answers) = mpsc::channel::<(&Job, Result<Vec<u8>>)>();
     let mut failed = Vec::new();
     std::thread::scope(|scope| {
-        for _ in 0..cfg.tts.concurrency.min(todo.len()) {
+        for _ in 0..cfg.tts.concurrency.min(jobs.len()) {
             let (sender, queue) = (sender.clone(), &queue);
             scope.spawn(move || {
                 loop {
@@ -161,17 +152,83 @@ pub fn run_jobs(jobs: &IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path, tts:
         }
         drop(sender);
         for (done, (job, audio)) in answers.into_iter().enumerate() {
-            let result = audio.and_then(|audio| write_cached(&cached(cache, job), &audio));
-            if let Err(err) = result {
-                log::warn!("voices: {} failed: {err}", job.path.join("/"));
-                failed.push(job.path.join("/"));
+            if let Err(err) = audio.and_then(|audio| write_cached(&cached(cache, job), &audio)) {
+                log::debug!("voices: {} failed: {err}", job.path.join("/"));
+                failed.push((job, err.to_string()));
             }
             if (done + 1) % 100 == 0 {
-                log::info!("voices: {}/{}", done + 1, todo.len());
+                log::info!("voices: {}/{}", done + 1, jobs.len());
             }
         }
     });
-    Ok(failed)
+    failed
+}
+
+/// The entry of voices.toml that selects the voice of a target: an actor ID, "creature" or "race/sex".
+fn config_entry(path: &[String]) -> String {
+    match path {
+        [first, actor, _] if first == "creature" => format!("creature or {actor}"),
+        [race, sex, actor, _] => format!("{actor} ({race}/{sex})"),
+        [race, sex, _] => format!("{race}/{sex}"),
+        _ => path.join("/"),
+    }
+}
+
+/// Make the files that are not in the cache. A failed line does not stop the others. Return the targets that
+/// failed.
+///
+/// First, make one file for each voice that has no file in the cache. If the service rejects such a voice, stop
+/// before the long run: all lines with that voice would fail. The files that the service made stay in the cache.
+pub fn run_jobs(jobs: &IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path, tts: &dyn Tts) -> Result<Vec<String>> {
+    fs::create_dir_all(cache).ctx(cache)?;
+    let mut todo: IndexMap<&str, &Job> = IndexMap::new();
+    for job in jobs.values().filter(|job| !cached(cache, job).is_file()) {
+        todo.entry(job.key.as_str()).or_insert(job);
+    }
+    if todo.is_empty() {
+        return Ok(Vec::new());
+    }
+    log::info!("voices: making {} files with {}", todo.len(), cfg.tts.endpoint);
+    // a voice with a file in the cache works: check only the other voices
+    let known: std::collections::HashSet<&str> =
+        jobs.values().filter(|job| !todo.contains_key(job.key.as_str())).map(|job| job.voice.as_str()).collect();
+    let mut first: IndexMap<&str, &Job> = IndexMap::new();
+    for job in todo.values().filter(|job| !known.contains(job.voice.as_str())) {
+        first.entry(job.voice.as_str()).or_insert(job);
+    }
+    let probes: Vec<&Job> = first.values().copied().collect();
+    let rejected = speak_all(&probes, cfg, cache, tts);
+    if !rejected.is_empty() {
+        let lines: Vec<String> = rejected
+            .iter()
+            .map(|(job, err)| {
+                let entries: std::collections::BTreeSet<String> =
+                    jobs.values().filter(|j| j.voice == job.voice).map(|j| config_entry(&j.path)).collect();
+                let mut entries: Vec<String> = entries.into_iter().collect();
+                if entries.len() > 5 {
+                    let more = entries.len() - 5;
+                    entries.truncate(5);
+                    entries.push(format!("{more} more"));
+                }
+                format!("  {:?} (for {}): {err}", job.voice, entries.join(", "))
+            })
+            .collect();
+        bail!(
+            "The TTS service rejects these voices. Set voices that the service knows in voices.toml ([voices], \
+             [actors], or 'default'), then run the step again:\n{}",
+            lines.join("\n")
+        );
+    }
+    let rest: Vec<&Job> = todo.values().copied().filter(|j| !probes.iter().any(|p| p.key == j.key)).collect();
+    let failed = speak_all(&rest, cfg, cache, tts);
+    let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
+    for (job, err) in &failed {
+        by_error.entry(err.as_str()).or_default().push(job);
+    }
+    for (err, list) in &by_error {
+        log::warn!("voices: {} files failed (for example {}): {err}", list.len(), list[0].path.join("/"));
+    }
+    Ok(failed.iter().map(|(job, _)| job.path.join("/")).collect())
 }
 
 /// Remove the empty directories below `dir` (not `dir`). Do not follow symlinks.
@@ -245,6 +302,9 @@ pub(crate) mod tests {
             self.calls.lock().unwrap().push((voice.to_string(), text.to_string()));
             if text.contains("fail") {
                 bail!("boom");
+            }
+            if voice == "bad" {
+                bail!("failed to read speaker reference audio: {voice}");
             }
             Ok(text.as_bytes().to_vec())
         }
@@ -340,6 +400,44 @@ pub(crate) mod tests {
         tts.calls.lock().unwrap().clear();
         run_jobs(&jobs, &cfg(), dir.path(), &tts).unwrap();
         assert_eq!(tts.calls.lock().unwrap().len(), 1); // the cache has the others
+    }
+
+    #[rstest]
+    fn a_rejected_voice_stops_before_the_other_lines(dir: TempDir) {
+        let mut bad: Vec<Job> = (3..6).map(|n| job(&n.to_string(), &format!("b{n}"))).collect();
+        for job in &mut bad {
+            job.voice = "bad".into();
+            job.path[0] = "argonian".into();
+        }
+        let jobs = jobs(&[vec![job("0", "t0"), job("1", "t1"), job("2", "t2")], bad].concat());
+        let tts = FakeTts::default();
+        let err = run_jobs(&jobs, &cfg(), dir.path(), &tts).unwrap_err().to_string();
+        assert!(err.contains("\"bad\" (for argonian/m): failed to read speaker reference audio: bad"), "{err}");
+        // one line for each voice, and nothing more
+        let calls = tts.calls.lock().unwrap().clone();
+        assert_eq!(calls, [("v".to_string(), "t0".to_string()), ("bad".to_string(), "b3".to_string())]);
+        assert!(dir.path().join("k0.mp3").is_file());
+    }
+
+    #[rstest]
+    fn the_same_error_gives_one_warning(dir: TempDir) {
+        let jobs = jobs(&[job("0", "t0"), job("1", "fail 1"), job("2", "fail 2"), job("3", "fail 3")]);
+        let (failed, logs) =
+            crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &FakeTts::default()).unwrap());
+        assert_eq!(failed.len(), 3);
+        let warnings: Vec<&String> =
+            logs.iter().filter(|(level, _)| *level == log::Level::Warn).map(|(_, l)| l).collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("3 files failed (for example nord/m/1): boom"), "{}", warnings[0]);
+    }
+
+    #[rstest]
+    #[case::race_sex(&["nord", "m", "1"], "nord/m")]
+    #[case::actor(&["nord", "m", "fargoth", "1"], "fargoth (nord/m)")]
+    #[case::creature(&["creature", "mudcrab", "1"], "creature or mudcrab")]
+    fn config_entry_names_the_setting(#[case] path: &[&str], #[case] expected: &str) {
+        let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
+        assert_eq!(config_entry(&path), expected);
     }
 
     #[rstest]

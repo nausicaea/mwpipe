@@ -259,7 +259,9 @@ Requirements:
   (`response_format: "mp3"`), for example LocalAI,
   TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. mwpipe sends only a voice name. Voice cloning
   and the reference audio are settings of the server.
-- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice).
+- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). Each voice
+  must be a voice that your server knows. The step makes one line for each voice first. If the server rejects
+  a voice, the step stops and shows the entries of `voices.toml` that use it.
 - If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
   [Input and secrets](#input-and-secrets)). Do not put the key in `voices.toml`. LocalAI reads its own keys
   only from `LOCALAI_API_KEY` (or `--api-keys`). The example `localai` service has no key and publishes no

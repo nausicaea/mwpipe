@@ -21,6 +21,9 @@ skip_macros = false        # skip all lines with text macros (%PCRace, %Name, ..
 # ("dark elf", "high elf", "wood elf", "khajiit", "argonian", "breton", "imperial", "nord", "orc", "redguard",
 # and the IDs of races from mods). The sex is m or f. `default` is for every combination that is not here.
 # `creature` is for creatures; without it, mwpipe skips creature lines.
+# Each value must be a voice of your server: "alloy" is an OpenAI preset name. A backend that clones voices
+# (for example, LocalAI with a reference clip for each voice) needs the name of one of its reference clips.
+# The step tries one line for each voice first, and stops if the server rejects a voice.
 [voices]
 default = "alloy"
 # "dark elf/m" = "dunmer-m"
