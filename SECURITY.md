@@ -23,7 +23,9 @@ controls (the details are in [README.md](README.md), "Input and secrets"):
 - Archives, `collection.json` and FOMOD files are not trusted. mwpipe removes symlinks. The install stops if
   an archive entry, a FOMOD path, a replicate-mode path, a bundled file name or a data folder of a mod tries
   to leave its folder.
-- The extracted size of one archive has a limit (10 GiB by default, `--extract-limit`).
+- The extracted size of one archive has a limit (10 GiB by default, `--extract-limit`). The same limit
+  applies to the size of one download. A download stops when it gets no data for 120 seconds.
+- Error messages do not show the query of a URL (it can contain a token).
 - mwpipe verifies each download by MD5 when the collection gives one.
 - mwpipe does not write a file name with a line break into `openmw.cfg`.
 - Outside Docker, mwpipe does not use p7zip, because p7zip can write through a symlink in an archive.

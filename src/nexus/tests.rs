@@ -1,4 +1,4 @@
-use super::http::{Response, encode_url, redirect};
+use super::http::{Response, download_with, encode_url, redirect};
 use super::*;
 use rstest::rstest;
 
@@ -225,12 +225,65 @@ fn download_urls() {
 fn download_errors() {
     let dir = crate::testutil::tmp();
     let http = FakeHttp::new(vec![Err(Error::new("boom"))]);
-    let err = download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), None).unwrap_err();
+    let err = download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), None, DEFAULT_LIMIT).unwrap_err();
     assert!(err.to_string().contains("Download of x.7z failed: boom"));
-    assert!(download(&http, "http://cdn.example/x.7z", &dir.path().join("x.7z"), None).is_err());
+    let err = download(&http, "http://cdn.example/x.7z?token=secret", &dir.path().join("x.7z"), None, DEFAULT_LIMIT)
+        .unwrap_err();
+    assert!(!err.to_string().contains("secret"), "{err}");
     let http = FakeHttp::new(vec![Ok((200, json!("data")))]);
-    let (result, _) =
-        crate::util::capture_logs(|| download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), Some("00")));
+    let (result, _) = crate::util::capture_logs(|| {
+        download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), Some("00"), DEFAULT_LIMIT)
+    });
     assert!(result.unwrap_err().to_string().contains("MD5 mismatch"));
     assert!(!dir.path().join("x.7z.part").exists());
+}
+
+/// An `Http` whose body gives `data` and then blocks (it does not end).
+struct StallingHttp(&'static [u8]);
+
+impl Http for StallingHttp {
+    fn send(&self, _: Request) -> Result<Response> {
+        let stall = std::iter::repeat_with(|| -> std::io::Result<u8> {
+            std::thread::sleep(Duration::from_secs(3600));
+            Ok(0)
+        });
+        let body = std::io::Read::chain(std::io::Cursor::new(self.0), ByteReader(Box::new(stall)));
+        Ok(Response { status: 200, body: Box::new(body) })
+    }
+}
+
+struct ByteReader(Box<dyn Iterator<Item = std::io::Result<u8>> + Send>);
+
+impl std::io::Read for ByteReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        buf[0] = self.0.next().unwrap_or(Ok(0))?;
+        Ok(1)
+    }
+}
+
+#[rstest]
+#[case::idle(StallingHttp(b"abc"), 1 << 20, "no data for")]
+#[case::too_large(StallingHttp(b"0123456789"), 5, "larger than the limit")]
+fn download_stops(#[case] http: StallingHttp, #[case] limit: u64, #[case] message: &str) {
+    let dir = crate::testutil::tmp();
+    let dest = dir.path().join("x.7z");
+    let err =
+        download_with(&http, "https://cdn.example/x.7z", &dest, None, limit, Duration::from_millis(50)).unwrap_err();
+    assert!(err.to_string().contains(message), "{err}");
+    assert!(!dest.exists() && !dir.path().join("x.7z.part").exists());
+}
+
+#[test]
+fn download_within_the_limit_passes() {
+    let dir = crate::testutil::tmp();
+    let http = FakeHttp::new(vec![Ok((200, json!("data")))]);
+    let dest = download(&http, "https://cdn.example/x.7z", &dir.path().join("x.7z"), None, 6).unwrap();
+    assert_eq!(fs::read_to_string(dest).unwrap(), "\"data\"");
+}
+
+#[test]
+fn api_errors_do_not_show_the_query() {
+    let (client, _) = client(vec![Ok((500, json!("down")))]);
+    let err = client.api("https://api.nexusmods.com/v1/x.json?key=secret", None, None).unwrap_err();
+    assert!(!err.to_string().contains("secret"), "{err}");
 }

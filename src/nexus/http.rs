@@ -1,20 +1,24 @@
 //! HTTP for the Nexus client: requests, redirects, uploads to presigned URLs and downloads.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
 use base64::Engine;
 use md5::{Digest, Md5};
 
+use crate::archives::gib;
 use crate::bail;
-use crate::util::{Context, Error, Result, UrlParts, file_name, hex, quote, unquote};
+use crate::util::{Context, Error, Result, UrlParts, file_name, hex, quote, redact, unquote};
 
 use super::{API_HOST, user_agent};
 
 const MAX_REDIRECTS: usize = 10;
+/// A download stops when it gets no data for this time.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The body of a request.
 pub enum Body {
@@ -35,7 +39,7 @@ pub struct Request {
 /// The response to a request. A status of 400 or more is a response, not an error.
 pub struct Response {
     pub status: u16,
-    pub body: Box<dyn Read>,
+    pub body: Box<dyn Read + Send>,
 }
 
 impl Response {
@@ -69,7 +73,7 @@ pub fn redirect(url: &str, location: &str, headers: &[(String, String)]) -> Resu
     };
     let parts = UrlParts::split(&target);
     if parts.scheme != "https" {
-        bail!("The code does not follow a redirect that is not HTTPS: {target}");
+        bail!("The code does not follow a redirect that is not HTTPS: {}", redact(&target));
     }
     let keep_key = parts.hostname() == API_HOST;
     let headers = headers.iter().filter(|(name, _)| keep_key || name != "apikey").cloned().collect();
@@ -103,7 +107,7 @@ impl UreqHttp {
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
-        let failed = |err: &dyn std::fmt::Display| Error::new(format!("{}: {err}", request.url));
+        let failed = |err: &dyn std::fmt::Display| Error::new(format!("{}: {err}", redact(&request.url)));
         let result = match &request.body {
             Body::Empty => self.run(builder.body(()).map_err(|e| failed(&e))?, request.timeout),
             Body::Bytes(bytes) => self.run(builder.body(bytes.clone()).map_err(|e| failed(&e))?, request.timeout),
@@ -156,7 +160,7 @@ impl Http for UreqHttp {
                 None => return Ok(Response { status, body: Box::new(response.into_body().into_reader()) }),
             }
         }
-        bail!("Too many redirects: {}", request.url)
+        bail!("Too many redirects: {}", redact(&request.url))
     }
 }
 
@@ -204,9 +208,21 @@ pub fn encode_url(url: &str) -> String {
 /// Stream `url` to `dest` atomically. Verify its MD5 if the MD5 is known.
 ///
 /// The code checks only the MD5, because the collection format does not give the unit of its file sizes.
-pub fn download(http: &dyn Http, url: &str, dest: &Path, md5: Option<&str>) -> Result<PathBuf> {
+/// The download stops if the file is larger than `limit` bytes, or if no data comes for 120 seconds.
+pub fn download(http: &dyn Http, url: &str, dest: &Path, md5: Option<&str>, limit: u64) -> Result<PathBuf> {
+    download_with(http, url, dest, md5, limit, IDLE_TIMEOUT)
+}
+
+pub(crate) fn download_with(
+    http: &dyn Http,
+    url: &str,
+    dest: &Path,
+    md5: Option<&str>,
+    limit: u64,
+    idle: Duration,
+) -> Result<PathBuf> {
     if UrlParts::split(url).scheme != "https" {
-        bail!("The code does not use a download that is not HTTPS: {url}");
+        bail!("The code does not use a download that is not HTTPS: {}", redact(url));
     }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).ctx(parent)?;
@@ -221,19 +237,24 @@ pub fn download(http: &dyn Http, url: &str, dest: &Path, md5: Option<&str>) -> R
             body: Body::Empty,
             timeout: Duration::from_secs(120),
         };
-        let mut response = http.send(request).map_err(|e| e.to_string())?;
+        let response = http.send(request).map_err(|e| e.to_string())?;
         if response.status >= 400 {
             return Err(format!("HTTP Error {}", response.status));
         }
         let mut out = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            let n = response.body.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
+        let mut total = 0u64;
+        for chunk in chunks(response.body, idle) {
+            let chunk = chunk?;
+            total += chunk.len() as u64;
+            if total > limit {
+                return Err(format!(
+                    "the file is larger than the limit of {} GiB. If the file is correct, increase the limit \
+                     with --extract-limit or MWPIPE_EXTRACT_LIMIT",
+                    gib(limit)
+                ));
             }
-            digest.update(&buf[..n]);
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            digest.update(&chunk);
+            out.write_all(&chunk).map_err(|e| e.to_string())?;
         }
         Ok(())
     };
@@ -250,6 +271,38 @@ pub fn download(http: &dyn Http, url: &str, dest: &Path, md5: Option<&str>) -> R
     fs::rename(&tmp, dest).ctx(dest)?;
     log::info!("downloaded {}", file_name(dest));
     Ok(dest.to_path_buf())
+}
+
+/// The data of `body` in chunks, or an error if no data comes for the time `idle`.
+///
+/// ureq has only a total timeout for a body, which would stop a large download on a slow connection. Thus a
+/// thread reads the body, and the caller waits for each chunk with a timeout. After a timeout, the thread
+/// stays blocked on the connection until the program stops.
+fn chunks(
+    mut body: Box<dyn Read + Send>,
+    idle: Duration,
+) -> impl Iterator<Item = std::result::Result<Vec<u8>, String>> {
+    let (tx, rx) = sync_channel::<io::Result<Vec<u8>>>(4);
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let chunk = match body.read(&mut buf) {
+                Ok(0) => return, // the end: the receiver sees that the channel is closed
+                Ok(n) => Ok(buf[..n].to_vec()),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => Err(err),
+            };
+            let failed = chunk.is_err();
+            if tx.send(chunk).is_err() || failed {
+                return;
+            }
+        }
+    });
+    std::iter::from_fn(move || match rx.recv_timeout(idle) {
+        Ok(chunk) => Some(chunk.map_err(|e| e.to_string())),
+        Err(RecvTimeoutError::Disconnected) => None,
+        Err(RecvTimeoutError::Timeout) => Some(Err(format!("no data for {} seconds", idle.as_secs()))),
+    })
 }
 
 pub fn filename_from_url(url: &str, fallback: &str) -> String {
