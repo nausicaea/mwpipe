@@ -81,10 +81,15 @@ impl Workspace {
             tts.check(&vcfg.tts)?;
         }
         let failed = run_jobs(&jobs, &vcfg, &cache, tts)?;
-        let removed = apply(&jobs, &cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
-        log::info!("voices: {} files in {}, {removed} old files removed", jobs.len() - failed.len(), out_dir.display());
+        let (placed, removed) = apply(&jobs, &cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
+        log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
         if !failed.is_empty() {
-            log::warn!("voices: {} files failed. Run the step again to try them again.", failed.len());
+            // one text can be the audio of many files: count the files, not the texts
+            log::warn!(
+                "voices: {} files have no audio, because {} texts failed. Run the step again to try them again.",
+                jobs.len() - placed,
+                failed.len()
+            );
         }
         if !cfg.data.contains(&out_dir) {
             cfg.data.push(out_dir); // the highest priority

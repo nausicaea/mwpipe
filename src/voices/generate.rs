@@ -188,7 +188,8 @@ pub fn run_jobs(jobs: &IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path, tts:
     if todo.is_empty() {
         return Ok(Vec::new());
     }
-    log::info!("voices: making {} files with {}", todo.len(), cfg.tts.endpoint);
+    let files = jobs.values().filter(|job| todo.contains_key(job.key.as_str())).count();
+    log::info!("voices: making {} texts ({files} files) with {}", todo.len(), cfg.tts.endpoint);
     // a voice with a file in the cache works: check only the other voices
     let known: std::collections::HashSet<&str> =
         jobs.values().filter(|job| !todo.contains_key(job.key.as_str())).map(|job| job.voice.as_str()).collect();
@@ -226,7 +227,7 @@ pub fn run_jobs(jobs: &IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path, tts:
         by_error.entry(err.as_str()).or_default().push(job);
     }
     for (err, list) in &by_error {
-        log::warn!("voices: {} files failed (for example {}): {err}", list.len(), list[0].path.join("/"));
+        log::warn!("voices: {} texts failed (for example {}): {err}", list.len(), list[0].path.join("/"));
     }
     Ok(failed.iter().map(|(job, _)| job.path.join("/")).collect())
 }
@@ -244,7 +245,9 @@ fn remove_empty_dirs(dir: &Path) {
 /// Copy the files from the cache to `out_dir`/Sound/Vo/AIV. Remove the files of the last run that the
 /// plan no longer has. The manifest (target -> cache key) records the files of the step. Return the number
 /// of removed files.
-pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, out_dir: &Path, manifest_file: &Path) -> Result<usize> {
+/// Put the cached files into `out_dir` and remove the files of the last run that are not used now. Return the
+/// number of files in `out_dir` and the number of removed files.
+pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, out_dir: &Path, manifest_file: &Path) -> Result<(usize, usize)> {
     let old: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
     let mut new = BTreeMap::new();
     let base = out_dir.join("Sound").join("Vo").join("AIV");
@@ -278,7 +281,7 @@ pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, out_dir: &Path, manifest_f
     }
     remove_empty_dirs(&base);
     save_json(manifest_file, &new)?;
-    Ok(removed)
+    Ok((new.len(), removed))
 }
 
 #[cfg(test)]
@@ -428,7 +431,7 @@ pub(crate) mod tests {
         let warnings: Vec<&String> =
             logs.iter().filter(|(level, _)| *level == log::Level::Warn).map(|(_, l)| l).collect();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("3 files failed (for example nord/m/1): boom"), "{}", warnings[0]);
+        assert!(warnings[0].contains("3 texts failed (for example nord/m/1): boom"), "{}", warnings[0]);
     }
 
     #[rstest]
@@ -446,16 +449,19 @@ pub(crate) mod tests {
         let (a, b) = (job("1", "a"), job("2", "b"));
         touch(&cache.join("k1.mp3"), b"a");
         touch(&cache.join("k2.mp3"), b"b");
-        assert_eq!(apply(&jobs(&[a.clone(), b]), &cache, &out, &manifest).unwrap(), 0);
+        let mut same = job("4", "a"); // the same text as `a`: one cache file for two files
+        same.key = a.key.clone();
+        let missing = job("5", "e"); // no file in the cache
+        assert_eq!(apply(&jobs(&[a.clone(), b, same, missing]), &cache, &out, &manifest).unwrap(), (3, 0));
         let base = out.join("Sound/Vo/AIV/nord/m");
         assert!(base.join("1.mp3").is_file() && base.join("2.mp3").is_file());
         let mut escape = job("3", "c");
         escape.path = vec!["..".into(), "..".into(), "..".into(), "x".into()];
         touch(&cache.join("k3.mp3"), b"c");
-        let (removed, _) = crate::util::capture_logs(|| apply(&jobs(&[a, escape]), &cache, &out, &manifest).unwrap());
-        assert_eq!(removed, 1);
-        assert!(!base.join("2.mp3").exists() && !dir.path().join("x.mp3").exists());
-        assert_eq!(apply(&jobs(&[]), &cache, &out, &manifest).unwrap(), 1);
+        let (counts, _) = crate::util::capture_logs(|| apply(&jobs(&[a, escape]), &cache, &out, &manifest).unwrap());
+        assert_eq!(counts, (1, 2));
+        assert!(!base.join("2.mp3").exists() && !base.join("4.mp3").exists() && !dir.path().join("x.mp3").exists());
+        assert_eq!(apply(&jobs(&[]), &cache, &out, &manifest).unwrap(), (0, 1));
         assert!(!out.join("Sound/Vo/AIV/nord").exists());
     }
 
