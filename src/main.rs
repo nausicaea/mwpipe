@@ -7,6 +7,7 @@
 
 mod archives;
 mod collection;
+mod downloads;
 mod fomod;
 mod install;
 mod json;
@@ -29,6 +30,7 @@ use std::rc::Rc;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::downloads::DownloadCache;
 use crate::nexus::{Nexus, NexusClient, parse_collection_ref};
 use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, default_steps};
 use crate::publish::{BuildOptions, build_collection};
@@ -318,7 +320,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::DedupeDownloads => {
             let dry_run = settings.dry_run;
-            let merged = Pipeline::new(settings, Options::default())?.dedupe_downloads(None)?;
+            let merged = DownloadCache::new(&settings).dedupe(None)?;
             log::info!("{} duplicate(s) {}", merged.len(), if dry_run { "found" } else { "removed" });
             Ok(())
         }

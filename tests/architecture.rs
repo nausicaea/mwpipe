@@ -12,7 +12,8 @@ use rstest::rstest;
 
 const SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 
-/// The source files of a module: `src/name.rs`, or all files in `src/name/`.
+/// The source files of a module: `src/name.rs`, or all files in `src/name/`. `name` can be a path, for
+/// example `pipeline/openmw`.
 fn sources(module: &str) -> Vec<PathBuf> {
     let file = Path::new(SRC).join(format!("{module}.rs"));
     if file.is_file() {
@@ -48,9 +49,12 @@ fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
     assert_eq!(used_modules(text), expected);
 }
 
-/// The Nexus client is a port to an external system. It does not know the flows that use it.
+/// The shared modules do not know the flows that use them. The openmw.cfg steps do not use the Nexus client or
+/// the downloads cache.
 #[rstest]
 #[case::nexus("nexus", &["pipeline", "publish", "modlist", "install", "tools"])]
+#[case::downloads("downloads", &["pipeline", "publish", "modlist", "install", "nexus"])]
+#[case::openmw_steps("pipeline/openmw", &["nexus", "downloads", "archives", "install"])]
 fn module_does_not_use(#[case] module: &str, #[case] forbidden: &[&str]) {
     let mut errors = Vec::new();
     for file in sources(module) {
