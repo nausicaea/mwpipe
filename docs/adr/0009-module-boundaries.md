@@ -45,7 +45,7 @@ mwpipe has two flows and a shared part:
 | --- | --- |
 | Install a collection | `pipeline/`, `install.rs`, `fomod.rs`, `openmw_cfg.rs`, `tools.rs`, `textures.rs` |
 | Make a collection | `modlist.rs`, `publish/` |
-| Shared | `collection.rs`, `json.rs`, `nexus/`, `downloads.rs`, `archives.rs`, `settings.rs`, `util.rs` |
+| Shared | `collection.rs`, `json.rs`, `nexus/`, `downloads.rs`, `archives.rs`, `settings.rs`, `util/` |
 
 These rules apply:
 
