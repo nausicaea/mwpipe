@@ -168,6 +168,13 @@ mwpipe runs plox only in these cases:
 `--sort plox` always sorts with the mlox rules. `--sort collection` never sorts.
 The generated plugins are always last.
 
+plox uses the mlox rules of a pinned commit of
+[DanaePlays/mlox-rules](https://github.com/DanaePlays/mlox-rules) (`data/mlox-rules.txt`), not the newest
+rules. mwpipe downloads `mlox_base.txt` and `mlox_user.txt` of this commit into the cache, verifies their
+SHA-256 and runs plox with `--no-download`. The log shows the rules that plox uses, for example
+`plox uses the mlox rules of 2026-07-19: https://github.com/DanaePlays/mlox-rules/tree/<commit>`. A new
+version of mwpipe can have newer rules, and then the result of `--sort plox` can change.
+
 To put a plugin in a specified position, add mlox rules as strings under `plox_rules` in
 `config/overrides.json`. The rules are `[Order]`, `[NearStart]` and `[NearEnd]`. The rules apply
 with `--sort plox`. They always apply in `build-collection`. `--sort auto` ignores the rules and
@@ -214,7 +221,9 @@ SHA-256 of each zip, and 7-Zip by the SHA-256 of each release file. Renovate upd
 commits. When Renovate changes the version of GOCoverify, Lumenaire or 7-Zip, the `renovate-hashes` workflow adds a commit with the new SHA-256
 values to the Renovate branch and starts the Docker build. The workflow changes only the values of a
 tool whose version changed. If the zip of an unchanged version changes, the build stops. To get the
-values of GOCoverify and Lumenaire by hand, run `docker/fetch-gitlab-tool.sh --print-sha256 NAME VERSION`.
+values of GOCoverify and Lumenaire by hand, run `docker/fetch-gitlab-tool.sh --print-sha256 NAME VERSION`. Renovate
+also updates the commit of the mlox rules in `data/mlox-rules.txt`. The same workflow then sets the date
+and the SHA-256 values of the rules files.
 
 mwpipe follows a redirect only to HTTPS. It does not send the key again after a redirect to a
 different host. Error messages and log messages do not show the query of a URL, because the query of a

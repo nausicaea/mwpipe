@@ -10,7 +10,7 @@
 //! Nexus gives download links to Premium accounts only. Because of this, mwpipe needs Premium.
 //! The code sends the API key only to api.nexusmods.com. It never sends the key to the CDN hosts that serve the files.
 
-mod http;
+pub(crate) mod http;
 mod ids;
 mod manifest;
 #[cfg(test)]

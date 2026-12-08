@@ -14,6 +14,7 @@ architecture decision record, ADR). Read the records before you propose a large 
 | [0007](0007-keep-clean-and-delta-skip.md) | Keep `--clean`, and do not merge cells and dialogue with delta_plugin | Accepted |
 | [0008](0008-keep-plox.md) | Keep plox, and do not replace it with libloot | Accepted |
 | [0009](0009-module-boundaries.md) | Make the module boundaries clear, and do not use the full DDD patterns | Accepted |
+| [0010](0010-pinned-mlox-rules.md) | Pin the mlox rules of plox to a commit | Accepted |
 
 ## Procedure: add a decision
 

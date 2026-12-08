@@ -272,9 +272,10 @@ fn sort_rules_apply_only_with_sort_plox(dir: TempDir) {
     assert!(runner.calls.borrow().is_empty());
     assert!(logs.iter().any(|(_, l)| l.contains("plox_rules ignored")));
     let opts = Options { sort_mode: SortMode::Plox, ..Options::default() };
-    crate::util::capture_logs(|| Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone()).ws.sort())
-        .0
-        .unwrap();
+    let pipe = Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone());
+    let (result, logs) = crate::util::capture_logs(|| pipe.ws.sort());
+    result.unwrap();
+    assert!(logs.iter().any(|(level, l)| *level == log::Level::Info && l.ends_with("plox uses the mlox rules (test)")));
     assert_eq!(runner.calls.borrow().len(), 1);
     let rules = fs::read_to_string(s.cache_dir.join("plox/mlox").join(tools::PLOX_USER_RULES)).unwrap();
     assert_eq!(rules, "[Order]\na.esm\nb.esm\n");

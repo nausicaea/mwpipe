@@ -1,0 +1,9 @@
+# The mlox rules that plox uses to sort the load order (ADR 0010). mwpipe downloads mlox_base.txt and
+# mlox_user.txt of this commit, verifies their SHA-256 and runs plox with --no-download.
+# Renovate updates the commit. The renovate-hashes workflow (docker/update-tool-hashes.sh) then sets the
+# date and the SHA-256 values. By hand: sh docker/update-tool-hashes.sh <base commit>
+# renovate: datasource=git-refs depName=mlox-rules packageName=https://github.com/DanaePlays/mlox-rules branch=main
+MLOX_RULES_COMMIT=ffa18d2267a94ee27c547fcce4dd1e46ec28f654
+MLOX_RULES_DATE=2026-07-19
+MLOX_BASE_SHA256=651c9ba2fa3a044679c3110f620ac5fb739e18438024fb2c8cef120de4836fc7
+MLOX_USER_SHA256=fab5a8558e16255246a66f9a981b762df8735f4a0614e6f3bc468d8835ba7d95

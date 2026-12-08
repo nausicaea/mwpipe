@@ -1,6 +1,7 @@
 #!/bin/sh
-# update-tool-hashes BASE_REF [DOCKERFILE]
-# Set the pinned SHA-256 values of GOCoverify, Lumenaire and 7-Zip in the Dockerfile again. The script changes only
+# update-tool-hashes BASE_REF [DOCKERFILE [MLOX_PIN_FILE]]
+# Set the pinned SHA-256 values of GOCoverify, Lumenaire and 7-Zip in the Dockerfile again, and the date and
+# the SHA-256 values of the mlox rules in data/mlox-rules.txt (ADR 0010) if its commit changed. The script changes only
 # the tools whose *_VERSION is different from the version in BASE_REF (a git commit, for example the base
 # of a pull request). For a version that did not change, the script keeps the pinned values: a CI artifact
 # that changes under the same tag must stop the build, not get a new pin without notice.
@@ -46,3 +47,31 @@ for tool in gocoverify lumenaire sevenzip; do
         echo "  $line"
     done < "$tmp"
 done
+
+# The mlox rules of plox: a new commit gets its date and the SHA-256 values of its files. The values come
+# from git, not from curl. MLOX_RULES_GIT can name another repository (for the tests).
+mlox="${3:-data/mlox-rules.txt}"
+if [ -f "$mlox" ]; then
+    new_commit="$(sed -n 's/^MLOX_RULES_COMMIT=//p' "$mlox")"
+    old_commit="$(git show "$base:./$mlox" 2>/dev/null | sed -n 's/^MLOX_RULES_COMMIT=//p')"
+    if [ "$new_commit" = "$old_commit" ]; then
+        echo "mlox-rules: commit $new_commit did not change, the date and the SHA-256 values stay"
+    else
+        echo "mlox-rules: ${old_commit:-none} -> $new_commit"
+        src="$(mktemp -d)"
+        git -C "$src" init -q
+        git -C "$src" fetch -q --depth 1 "${MLOX_RULES_GIT:-https://github.com/DanaePlays/mlox-rules.git}" "$new_commit"
+        set_value() {
+            grep -q "^$1=" "$mlox" || { echo "$mlox has no $1" >&2; exit 1; }
+            sed "s|^$1=.*|$1=$2|" "$mlox" > "$tmp.new"
+            cat "$tmp.new" > "$mlox"
+            echo "  $1=$2"
+        }
+        set_value MLOX_RULES_DATE "$(git -C "$src" log -1 --format=%cs FETCH_HEAD)"
+        for file in base user; do
+            git -C "$src" show "FETCH_HEAD:mlox_$file.txt" > "$tmp.dl"
+            set_value "MLOX_$(echo "$file" | tr '[:lower:]' '[:upper:]')_SHA256" "$(sha256sum "$tmp.dl" | cut -d' ' -f1)"
+        done
+        rm -rf "$src"
+    fi
+fi
