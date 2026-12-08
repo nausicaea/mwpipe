@@ -340,6 +340,8 @@ The design decisions and their reasons are in [docs/adr/](docs/adr/README.md), o
 
 mwpipe is a Rust program. `rust-toolchain.toml` pins the Rust version of CI and of the Docker build, and
 rustup installs it automatically. The Docker image contains a static musl binary.
+The Docker build keeps the compiled dependencies in a BuildKit cache, so a change in `src/` compiles
+only mwpipe. `docker builder prune` deletes this cache.
 
 ```sh
 cargo install --path .                      # installs mwpipe in ~/.cargo/bin

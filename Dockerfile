@@ -83,7 +83,14 @@ RUN rustup toolchain install
 COPY Cargo.toml Cargo.lock README.md LICENSE ./
 COPY data data
 COPY src src
-RUN cargo build --release --locked \
+# Cache mounts keep the crate registry and the compiled dependencies between local builds, so a change
+# in src/ compiles only mwpipe. They are not in the image, thus the binary is copied out of target/.
+# The type=gha cache in CI does not keep cache mounts. One target/ for each platform.
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,id=mwpipe-target-$TARGETPLATFORM,sharing=locked \
+    cargo build --release --locked \
  && install -D -m 0755 target/release/mwpipe /out/mwpipe
 
 # ---- Runtime -------------------------------------------------------------------------------------
