@@ -11,7 +11,7 @@ use super::{GENERIC_SEGMENTS, ListedMod, MAGIC_SUFFIX};
 use crate::bail;
 use crate::downloads::DownloadCache;
 use crate::modlist::{ModEntry, Pick, PickTarget};
-use crate::nexus::{ModFile, Nexus, filename_from_url};
+use crate::nexus::{FileId, ModFile, Nexus, filename_from_url};
 use crate::util::{Context, Error, Result, UrlParts, file_name, load_json_or_default, save_json, split_ext, unquote};
 
 /// A readable name for a URL that is not Nexus: the project in a GitLab or GitHub path, or else the file stem.
@@ -29,8 +29,8 @@ pub fn direct_name(url: &str) -> String {
 }
 
 /// Write a hint if a line has no file_id, the code used the primary file, and the mod has other current files.
-fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picked: u64) {
-    let (game, mod_id) = (entry.game.as_deref().unwrap_or(""), entry.mod_id.unwrap_or(0));
+fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picked: FileId) {
+    let (game, mod_id) = (entry.game.as_deref().unwrap_or(""), entry.mod_id.unwrap_or_default());
     let files: Vec<ModFile> = client
         .mod_files(game, mod_id)
         .into_iter()
@@ -65,7 +65,7 @@ fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picke
 
 fn resolve_one(client: &dyn Nexus, entry: &ModEntry) -> Result<ListedMod> {
     let game = entry.game.as_deref().unwrap_or("");
-    let page = client.mod_info(game, entry.mod_id.unwrap_or(0))?;
+    let page = client.mod_info(game, entry.mod_id.unwrap_or_default())?;
     let name = page.name.clone().unwrap_or_else(|| "None".to_string());
     let file_id = match entry.file_id {
         Some(file_id) => file_id,

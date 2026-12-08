@@ -29,7 +29,7 @@ use crate::collection::{Choice, ChoiceGroup, ChoiceStep, Choices, ModOverrides, 
 use crate::downloads::DownloadCache;
 use crate::json::Id;
 use crate::modlist::{FomodOption, ModEntry, parse_mod_list};
-use crate::nexus::{CollectionData, Nexus, parse_collection_ref};
+use crate::nexus::{CollectionData, FileId, Nexus, parse_collection_ref};
 use crate::pipeline::{
     BASE_MASTERS, Current, Options, SortMode, Step, Workspace, collection_dir_name, plugins_by_name, run_collection,
 };
@@ -55,7 +55,7 @@ pub struct ListedMod {
     pub version: String,
     pub author: Option<String>,
     pub adult: bool,
-    pub file_id: Option<u64>,
+    pub file_id: Option<FileId>,
     pub size: Option<u64>,
     pub archive: Option<PathBuf>,
     pub md5: Option<String>,

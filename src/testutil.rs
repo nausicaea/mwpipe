@@ -13,8 +13,8 @@ use tempfile::TempDir;
 use crate::archives::DEFAULT_LIMIT;
 use crate::bail;
 use crate::nexus::{
-    CollectionArchive, CollectionData, CollectionInfo, CollectionRef, CreatedCollection, FileVersion, MainFile,
-    ModFile, ModPage, Nexus, User,
+    CollectionArchive, CollectionData, CollectionInfo, CollectionRef, CreatedCollection, FileId, FileVersion, MainFile,
+    ModFile, ModId, ModPage, Nexus, User,
 };
 use crate::pipeline::{Options, Pipeline};
 use crate::settings::Settings;
@@ -145,26 +145,26 @@ impl Nexus for FakeClient {
         None // like a v3 API without a read endpoint
     }
 
-    fn file_url(&self, _game: &str, mod_id: u64, file_id: u64) -> Result<String> {
+    fn file_url(&self, _game: &str, mod_id: ModId, file_id: FileId) -> Result<String> {
         Ok(format!("https://cdn.example/{mod_id}-{file_id}.zip"))
     }
 
-    fn mod_info(&self, _game: &str, mod_id: u64) -> Result<ModPage> {
+    fn mod_info(&self, _game: &str, mod_id: ModId) -> Result<ModPage> {
         Ok(ModPage {
             name: Some(format!("Mod {mod_id}")),
             version: Some("1.0".into()),
             author: Some("Someone".into()),
-            adult_content: mod_id == 2,
-            main_file_version: (mod_id != 4).then(|| MainFile { game_scoped_id: Some(mod_id * 10) }),
+            adult_content: mod_id == ModId(2),
+            main_file_version: (mod_id != ModId(4)).then(|| MainFile { game_scoped_id: Some(FileId(mod_id.0 * 10)) }),
         })
     }
 
-    fn file_version(&self, _game: &str, file_id: u64) -> Result<FileVersion> {
-        let size = plugin_zip(&format!("{}-{file_id}", file_id / 10)).len();
+    fn file_version(&self, _game: &str, file_id: FileId) -> Result<FileVersion> {
+        let size = plugin_zip(&format!("{}-{file_id}", file_id.0 / 10)).len();
         Ok(FileVersion { version: Some(format!("v{file_id}")), size_in_bytes: Some(size as u64) })
     }
 
-    fn mod_files(&self, _game: &str, _mod_id: u64) -> Vec<ModFile> {
+    fn mod_files(&self, _game: &str, _mod_id: ModId) -> Vec<ModFile> {
         self.files.borrow().clone()
     }
 

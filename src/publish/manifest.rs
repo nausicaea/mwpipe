@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::ListedMod;
 use crate::bail;
 use crate::collection::{Choices, LoadOrderEntry, ModOverrides, SourceKind};
-use crate::nexus::{V3Location, V3Manifest, V3Mod, V3Source};
+use crate::nexus::{FileId, ModId, V3Location, V3Manifest, V3Mod, V3Source};
 use crate::util::{Context, Error, Result, file_name, which};
 
 /// The collection information, in order: (snake_case key, value).
@@ -38,9 +38,9 @@ fn source_type(m: &ListedMod) -> SourceKind {
 pub enum Location {
     Nexus {
         #[serde(rename = "modId")]
-        mod_id: u64,
+        mod_id: ModId,
         #[serde(rename = "fileId")]
-        file_id: Option<u64>,
+        file_id: Option<FileId>,
     },
     Url {
         url: String,

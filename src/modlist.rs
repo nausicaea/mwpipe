@@ -27,6 +27,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::bail;
+use crate::nexus::{FileId, ModId};
 use crate::util::{Error, Result, UrlParts, split_lines};
 
 static NEXUS_MOD: LazyLock<Regex> =
@@ -39,14 +40,14 @@ static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|\s)#.*$").unw
 pub struct ModEntry {
     pub url: String,
     pub game: Option<String>, // Nexus game domain, None for direct downloads
-    pub mod_id: Option<u64>,
-    pub file_id: Option<u64>, // None: pick the primary file of the mod
+    pub mod_id: Option<ModId>,
+    pub file_id: Option<FileId>, // None: pick the primary file of the mod
 }
 
 /// The values that show that two list lines are the same mod.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ident {
-    Nexus { game: Option<String>, mod_id: u64, file_id: Option<u64> },
+    Nexus { game: Option<String>, mod_id: ModId, file_id: Option<FileId> },
     Url(String),
 }
 
@@ -94,7 +95,7 @@ pub struct Pick {
 
 impl Pick {
     /// Return true if this pick names the mod (and the file, if the line has a file ID) with these IDs.
-    pub fn applies_to(&self, game: Option<&str>, mod_id: Option<u64>, file_id: Option<u64>, url: &str) -> bool {
+    pub fn applies_to(&self, game: Option<&str>, mod_id: Option<ModId>, file_id: Option<FileId>, url: &str) -> bool {
         let r = &self.reference;
         if !r.is_nexus() {
             return url == r.url;
@@ -120,7 +121,7 @@ pub fn parse_entry(line: &str) -> Result<ModEntry> {
         .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
         .and_then(|v| v.parse().ok());
     let host = parts.hostname();
-    let entry = |game: &str, mod_id: &str, file_id: Option<u64>| ModEntry {
+    let entry = |game: &str, mod_id: &str, file_id: Option<FileId>| ModEntry {
         url: url.to_string(),
         game: Some(game.to_lowercase()),
         mod_id: mod_id.parse().ok(),
@@ -271,9 +272,9 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
         assert_eq!(
             ids,
             [
-                (Some("morrowind"), Some(1), None),
-                (Some("morrowind"), Some(2), Some(22)),
-                (Some("morrowind"), Some(3), Some(33)),
+                (Some("morrowind"), Some(ModId(1)), None),
+                (Some("morrowind"), Some(ModId(2)), Some(FileId(22))),
+                (Some("morrowind"), Some(ModId(3)), Some(FileId(33))),
                 (None, None, None)
             ]
         );
@@ -308,7 +309,11 @@ https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
         let option = FomodOption { step: "Main".into(), group: "Textures".into(), option: "2K".into() };
         assert_eq!(
             picks,
-            [(Some(1), folder("00 Core")), (Some(1), folder("02 Vanilla style")), (Some(2), PickTarget::Fomod(option))]
+            [
+                (Some(ModId(1)), folder("00 Core")),
+                (Some(ModId(1)), folder("02 Vanilla style")),
+                (Some(ModId(2)), PickTarget::Fomod(option))
+            ]
         );
     }
 

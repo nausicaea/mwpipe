@@ -12,7 +12,7 @@ use crate::archives::extract;
 use crate::bail;
 use crate::collection::{Mod, SourceKind, mod_count};
 use crate::install::{install_mod, lowercase_textures, prune_to_plugins};
-use crate::nexus::{CollectionArchive, CollectionRef, filename_from_url};
+use crate::nexus::{CollectionArchive, CollectionRef, FileId, ModId, filename_from_url};
 use crate::util::{
     Context, Error, Result, file_name, hex, is_inside, load_json_or_default, md5sum, py_json, save_json, sorted_dir,
     split_ext, walk_files,
@@ -89,8 +89,10 @@ impl Pipeline {
             SourceKind::Nexus => {
                 let client = self.client()?;
                 client.require_premium()?;
-                let ids =
-                    (source.mod_id.as_ref().and_then(|i| i.as_u64()), source.file_id.as_ref().and_then(|i| i.as_u64()));
+                let ids = (
+                    source.mod_id.as_ref().and_then(|i| i.as_u64()).map(ModId),
+                    source.file_id.as_ref().and_then(|i| i.as_u64()).map(FileId),
+                );
                 let (Some(mod_id), Some(file_id)) = ids else {
                     bail!("the collection has no numeric mod and file ID");
                 };
