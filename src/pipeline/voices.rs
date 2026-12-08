@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::bail;
+use crate::settings::read_tts_key;
 use crate::util::{Result, ext_lower, file_name, sorted_dir};
 use crate::voices::config::VoiceConfig;
 use crate::voices::generate::{HttpTts, Tts, apply, needs_generation, run_jobs};
@@ -15,7 +16,7 @@ use super::plugins::plugins_by_name;
 
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
-        self.voices_with(&HttpTts::new())
+        self.voices_with(&HttpTts::new(read_tts_key()?))
     }
 
     pub(super) fn voices_with(&self, tts: &dyn Tts) -> Result<()> {

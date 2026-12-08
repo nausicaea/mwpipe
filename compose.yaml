@@ -37,7 +37,7 @@ services:
       - { source: overrides, target: /config/overrides.json }
       - { source: lumenaire, target: /config/lumenaire.toml }
       - { source: voices, target: /config/voices.toml }
-    secrets: [nexus_api_key]
+    secrets: [nexus_api_key, tts_api_key]
     # Hardening: nothing but the mounts is writable, no capabilities, no privilege escalation.
     read_only: true
     tmpfs: [/tmp]
@@ -49,6 +49,8 @@ services:
   # mwpipe reaches it at http://localai:8080/v1 (config/voices.toml). Any other server with the
   # OpenAI-compatible /v1/audio/speech endpoint also works; then you do not need this service.
   # For a GPU, use a GPU image of LocalAI and give the service the GPU (see the LocalAI documentation).
+  # The service publishes no port and has no key. For a LocalAI with a key, put the key in
+  # secrets/tts_api_key for mwpipe, and set LOCALAI_API_KEY for LocalAI.
   localai:
     profiles: [tts]
     image: localai/localai:latest-aio-cpu
@@ -73,3 +75,5 @@ configs:
 secrets:
   nexus_api_key:
     file: ${NEXUS_API_KEY_SECRET:-./secrets/nexus_api_key}  # leave empty to be prompted instead
+  tts_api_key:
+    file: ${TTS_API_KEY_SECRET:-./secrets/tts_api_key}  # voices step: leave empty if the TTS server needs no key

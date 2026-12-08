@@ -51,16 +51,6 @@ pub fn is_mp3(data: &[u8]) -> bool {
     data.starts_with(b"ID3") || matches!(data, [0xff, second, ..] if second & 0xe0 == 0xe0)
 }
 
-/// The optional key of the TTS service: the file in TTS_API_KEY_FILE, or TTS_API_KEY.
-pub fn api_key() -> Option<String> {
-    api_key_from(std::env::var("TTS_API_KEY_FILE").ok(), std::env::var("TTS_API_KEY").ok())
-}
-
-fn api_key_from(file: Option<String>, value: Option<String>) -> Option<String> {
-    let from_file = file.filter(|f| !f.is_empty()).and_then(|f| fs::read_to_string(f).ok());
-    from_file.or(value).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
-}
-
 /// A server with the OpenAI-compatible speech endpoint (LocalAI, Kokoro-FastAPI, openedai-speech, ...).
 pub struct HttpTts<H: Http + Sync = UreqHttp> {
     http: H,
@@ -68,8 +58,9 @@ pub struct HttpTts<H: Http + Sync = UreqHttp> {
 }
 
 impl HttpTts {
-    pub fn new() -> Self {
-        HttpTts { http: UreqHttp::new(), key: api_key() }
+    /// `key` is the optional API key (`settings::read_tts_key`).
+    pub fn new(key: Option<String>) -> Self {
+        HttpTts { http: UreqHttp::new(), key }
     }
 }
 
@@ -322,21 +313,6 @@ pub(crate) mod tests {
         let without_key = http_tts(Some((200, b"ID3")), None);
         without_key.speak(&cfg().tts, "v", "t").unwrap();
         assert!(without_key.http.sent.lock().unwrap()[0].2.iter().all(|(name, _)| name != "authorization"));
-    }
-
-    #[rstest]
-    #[case::file(Some("from-file\n"), Some("env"), Some("from-file"))]
-    #[case::env(None, Some(" env "), Some("env"))]
-    #[case::empty(Some(""), Some(""), None)]
-    #[case::none(None, None, None)]
-    fn api_key_from_file_or_environment(
-        dir: TempDir,
-        #[case] file: Option<&str>,
-        #[case] value: Option<&str>,
-        #[case] expected: Option<&str>,
-    ) {
-        let file = file.map(|text| touch(&dir.path().join("key"), text.as_bytes()).display().to_string());
-        assert_eq!(api_key_from(file, value.map(String::from)).as_deref(), expected);
     }
 
     fn job(id: &str, text: &str) -> Job {

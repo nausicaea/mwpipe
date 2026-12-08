@@ -187,11 +187,14 @@ differently.
 | What | How (the first match is used) |
 | --- | --- |
 | Nexus API key | `--api-key-file`, `NEXUS_API_KEY_FILE`, Docker secret `/run/secrets/nexus_api_key`, `NEXUS_API_KEY`, `--api-key-stdin`, prompt |
+| TTS API key (voices step, optional) | `TTS_API_KEY_FILE`, Docker secret `/run/secrets/tts_api_key`, `TTS_API_KEY`. No key is not an error. |
 | Collection | positional argument, `MWPIPE_COLLECTION`, last fetched collection |
 | Paths | flags (`--data-dir`, `--openmw-cfg`, ...) have priority over environment variables (`OPENMW_DATA_DIR`, `OPENMW_CONFIG_DIR`, `OPENMW_CONFIG`, `MORROWIND_DATA_FILES`, `MODS_DIR`, `GENERATED_DIR`, `DOWNLOADS_DIR`, `MWPIPE_CACHE_DIR`, `MWPIPE_STATE_DIR`, `MWPIPE_CONFIG_DIR`) |
 
-No flag accepts the key itself. This keeps the key out of the shell history. mwpipe sends the key
-only to `api.nexusmods.com`.
+No flag accepts a key itself. This keeps the keys out of the shell history. mwpipe sends the Nexus key
+only to `api.nexusmods.com`, and the TTS key only to the endpoint in `voices.toml`. `mwpipe.sh` makes
+empty secret files (`secrets/nexus_api_key`, `secrets/tts_api_key`) if they do not exist. To use other files,
+set `NEXUS_API_KEY_SECRET` or `TTS_API_KEY_SECRET` in `.env`.
 
 The container has these security limits:
 
@@ -257,8 +260,10 @@ Requirements:
   TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. mwpipe sends only a voice name. Voice cloning
   and the reference audio are settings of the server.
 - `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice).
-- If the server needs a key, set `TTS_API_KEY_FILE` (a file with the key) or `TTS_API_KEY`. Do not put the key in
-  `voices.toml`.
+- If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
+  [Input and secrets](#input-and-secrets)). Do not put the key in `voices.toml`. LocalAI reads its own keys
+  only from `LOCALAI_API_KEY` (or `--api-keys`). The example `localai` service has no key and publishes no
+  port: only the containers of the compose project can reach it.
 
 ```sh
 docker compose --profile tts up -d localai       # optional: the example LocalAI service

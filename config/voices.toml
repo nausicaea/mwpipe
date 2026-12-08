@@ -9,7 +9,8 @@ endpoint = "http://localai:8080/v1"
 model = "tts-1"
 concurrency = 2          # requests at the same time
 timeout = 300            # seconds for one line
-# An API key, if the server needs one: set TTS_API_KEY_FILE (or TTS_API_KEY). Never put it in this file.
+# An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
+# Never put it in this file.
 
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed

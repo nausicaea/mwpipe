@@ -25,6 +25,8 @@ use crate::bail;
 use crate::util::{Context, Error, Result};
 
 pub const SECRET_FILE: &str = "/run/secrets/nexus_api_key";
+/// The Docker secret with the optional key of the TTS service (voices step).
+pub const TTS_SECRET_FILE: &str = "/run/secrets/tts_api_key";
 const APP: &str = "mwpipe";
 
 fn env(name: &str) -> Option<String> {
@@ -200,17 +202,9 @@ fn read_api_key_from(
     stdin: &mut dyn BufRead,
     tty: bool,
 ) -> Result<String> {
-    let env_file = env("NEXUS_API_KEY_FILE").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(PathBuf::from);
-    for path in [key_file.map(Path::to_path_buf), env_file, Some(secret_file.to_path_buf())].into_iter().flatten() {
-        if path.is_file() {
-            let key = fs::read_to_string(&path).ctx(&path)?.trim().to_string();
-            if !key.is_empty() {
-                return check_key(&key);
-            }
-        }
-    }
-    if let Some(key) = env("NEXUS_API_KEY").filter(|k| !k.is_empty()) {
-        return check_key(key.trim());
+    let files = [key_file.map(Path::to_path_buf), env_file(env, "NEXUS_API_KEY_FILE"), Some(secret_file.to_path_buf())];
+    if let Some(key) = key_from(&files, env, "NEXUS_API_KEY")? {
+        return check_key(&key);
     }
     if from_stdin {
         let mut line = String::new();
@@ -225,6 +219,39 @@ fn read_api_key_from(
         "No Nexus API key. Supply a key with a Docker secret, NEXUS_API_KEY_FILE, NEXUS_API_KEY \
          or --api-key-stdin. Alternatively, run interactively (docker compose run -it)."
     )
+}
+
+/// The path in an environment variable such as NEXUS_API_KEY_FILE. None if it is not set or empty.
+fn env_file(env: &dyn Fn(&str) -> Option<String>, var: &str) -> Option<PathBuf> {
+    env(var).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// The first key in the files that exist (in this order), else the key in the environment variable `var`.
+/// An empty file or value gives no key.
+fn key_from(files: &[Option<PathBuf>], env: &dyn Fn(&str) -> Option<String>, var: &str) -> Result<Option<String>> {
+    for path in files.iter().flatten().filter(|p| p.is_file()) {
+        let key = fs::read_to_string(path).ctx(path)?.trim().to_string();
+        if !key.is_empty() {
+            return Ok(Some(key));
+        }
+    }
+    Ok(env(var).map(|k| k.trim().to_string()).filter(|k| !k.is_empty()))
+}
+
+/// Read the optional key of the TTS service (voices step). The key does not appear on a command line.
+///
+/// Order: TTS_API_KEY_FILE, Docker secret, TTS_API_KEY. No key is not an error: many servers need none.
+pub fn read_tts_key() -> Result<Option<String>> {
+    read_tts_key_from(&env, Path::new(TTS_SECRET_FILE))
+}
+
+fn read_tts_key_from(env: &dyn Fn(&str) -> Option<String>, secret_file: &Path) -> Result<Option<String>> {
+    let files = [env_file(env, "TTS_API_KEY_FILE"), Some(secret_file.to_path_buf())];
+    let key = key_from(&files, env, "TTS_API_KEY")?;
+    if key.as_ref().is_some_and(|k| k.chars().any(char::is_whitespace)) {
+        bail!("The TTS API key has whitespace.");
+    }
+    Ok(key)
 }
 
 fn check_key(key: &str) -> Result<String> {
@@ -328,5 +355,37 @@ mod tests {
         assert!(key(Some(&bad), &[], &none, "", false, false).is_err());
         let err = key(None, &[], &none, "", false, false).unwrap_err();
         assert!(err.to_string().contains("No Nexus API key"));
+    }
+
+    #[rstest]
+    #[case::none(&[], false, None)]
+    #[case::env(&[("TTS_API_KEY", " from-env ")], false, Some("from-env"))]
+    #[case::secret(&[("TTS_API_KEY", "from-env")], true, Some("from-secret"))]
+    #[case::env_file(&[("TTS_API_KEY_FILE", "envfile")], true, Some("from-env-file"))]
+    #[case::empty_env_file(&[("TTS_API_KEY_FILE", "empty"), ("TTS_API_KEY", "from-env")], false, Some("from-env"))]
+    fn tts_key_sources_in_order(
+        dir: TempDir,
+        #[case] vars: &[(&str, &str)],
+        #[case] secret: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        let t = dir.path();
+        touch(&t.join("envfile"), b"from-env-file\n");
+        touch(&t.join("empty"), b"\n");
+        let secret = if secret { touch(&t.join("secret"), b"from-secret") } else { t.join("no-secret") };
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| {
+                (k.to_string(), if k.ends_with("_FILE") { t.join(v).display().to_string() } else { v.to_string() })
+            })
+            .collect();
+        let env = move |name: &str| vars.get(name).cloned();
+        assert_eq!(read_tts_key_from(&env, &secret).unwrap().as_deref(), expected);
+    }
+
+    #[rstest]
+    fn tts_key_with_whitespace_is_an_error(dir: TempDir) {
+        let secret = touch(&dir.path().join("secret"), b"two words");
+        assert!(read_tts_key_from(&|_: &str| None, &secret).is_err());
     }
 }

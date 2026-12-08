@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use regex::Regex;
+use rstest::rstest;
 use sha2::{Digest, Sha256};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -117,23 +118,34 @@ fn missing_env_file_is_an_error() {
     assert!(!w.log().exists());
 }
 
-#[test]
-fn secret_file_is_created_private_and_empty() {
+#[rstest]
+#[case::nexus("secrets/nexus_api_key")]
+#[case::tts("secrets/tts_api_key")]
+fn secret_file_is_created_private_and_empty(#[case] name: &str) {
     let w = Wrapper::new().with_env_file();
     assert!(w.run(&["run"], &[]).status.success());
-    let secret = w.project().join("secrets/nexus_api_key");
+    let secret = w.project().join(name);
     assert_eq!(fs::read_to_string(&secret).unwrap(), "");
     assert_eq!(fs::metadata(&secret).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 #[test]
-fn existing_secret_is_not_changed_and_path_can_be_set() {
+fn existing_secrets_are_not_changed_and_paths_can_be_set() {
     let w = Wrapper::new().with_env_file();
-    let secret = w.project().join("mykey");
-    fs::write(&secret, "KEY").unwrap();
-    assert!(w.run(&["run"], &[("NEXUS_API_KEY_SECRET", secret.to_str().unwrap())]).status.success());
-    assert_eq!(fs::read_to_string(&secret).unwrap(), "KEY");
+    let (nexus, tts) = (w.project().join("mykey"), w.project().join("ttskey"));
+    fs::write(&nexus, "KEY").unwrap();
+    fs::write(&tts, "TTS").unwrap();
+    let vars = [("NEXUS_API_KEY_SECRET", nexus.to_str().unwrap()), ("TTS_API_KEY_SECRET", tts.to_str().unwrap())];
+    assert!(w.run(&["run"], &vars).status.success());
+    assert_eq!((fs::read_to_string(&nexus).unwrap(), fs::read_to_string(&tts).unwrap()), ("KEY".into(), "TTS".into()));
     assert!(!w.project().join("secrets").exists());
+}
+
+#[test]
+fn compose_mounts_both_secrets() {
+    let compose = read("compose.yaml");
+    assert!(compose.contains("secrets: [nexus_api_key, tts_api_key]"));
+    assert!(compose.contains("${TTS_API_KEY_SECRET:-./secrets/tts_api_key}"));
 }
 
 #[test]

@@ -18,8 +18,8 @@ controls (the details are in [README.md](README.md), "Input and secrets"):
 - The API key comes from a file, a Docker secret, an environment variable, stdin or a prompt. No flag
   accepts the key. mwpipe sends the key only to `api.nexusmods.com`. It does not send the key again after a
   redirect to a different host, and it follows redirects only to HTTPS.
-- The optional key of a TTS service (voices step) comes from `TTS_API_KEY_FILE` or `TTS_API_KEY`, never from
-  `voices.toml` or a flag. mwpipe sends it only to the configured endpoint, and not again after a redirect to
+- The optional key of a TTS service (voices step) comes from `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
+  or `TTS_API_KEY`, never from `voices.toml` or a flag. mwpipe sends it only to the configured endpoint, and not again after a redirect to
   a different host. The step keeps each output file inside `GeneratedVoices/`, also for IDs from plugins.
 - TLS uses rustls with aws-lc-rs and the certificate verifier of the platform. The key exchange prefers the
   post-quantum hybrid X25519MLKEM768.

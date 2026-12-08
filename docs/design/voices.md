@@ -216,8 +216,8 @@ default = "narrator"
 "caius cosades" = "caius"
 ```
 
-An optional API key comes from the file in `TTS_API_KEY_FILE` (for example a Docker secret) or from
-`TTS_API_KEY`. It is never in `voices.toml`. mwpipe sends it as `Authorization: Bearer`, and sends it again
+An optional API key comes from the file in `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
+(`/run/secrets/tts_api_key`, `secrets/tts_api_key` on the host), or `TTS_API_KEY`, in this order, as the Nexus key. It is never in `voices.toml`. mwpipe sends it as `Authorization: Bearer`, and sends it again
 after a redirect only to the same host.
 
 ## Docker
