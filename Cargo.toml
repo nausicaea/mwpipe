@@ -41,4 +41,4 @@ lto = true
 codegen-units = 1
 
 [dev-dependencies]
-rstest = { version = "0.29.1", default-features = false }
+rstest = { version = "=0.29.1", default-features = false }
