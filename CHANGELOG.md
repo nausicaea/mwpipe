@@ -1,3 +1,23 @@
+## v1.5.1 (2026-12-08)
+
+### Fix
+
+- **docker**: use the official 7-Zip, which can extract RAR archives (#49)
+- **install**: keep a picked data folder inside the archive (#45)
+- **modlist**: replace the solstheim patch in distant seafloor with the correct version
+
+### Refactor
+
+- **nexus**: add the newtypes ModId and FileId (#56)
+- **util**: split util.rs into one file for each concern (#55)
+- **publish**: install a built collection without a Pipeline (#54)
+- **pipeline**: split Pipeline into Workspace and DownloadCache (#53)
+- **nexus**: remove the circular dependency on publish, and add ADR 0009 (#52)
+- move the CLI into the binary and remove the library crate (#51)
+- idiomatic Rust (lib crate, env_logger, thiserror, typed enums and paths, module folders) (#42)
+- use typed serde structs in place of serde_json::Value (#41)
+- rewrite mwpipe in Rust (#40)
+
 ## v1.5.0 (2026-12-06)
 
 ### Feat
