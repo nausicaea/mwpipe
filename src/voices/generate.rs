@@ -234,7 +234,19 @@ pub fn run_jobs(
         first.entry(job.voice.as_str()).or_insert(job);
     }
     let probes: Vec<&Job> = first.values().copied().collect();
-    let rejected = speak_all(&probes, cfg, cache, tts, speakers);
+    if let Some(job) = probes.first() {
+        // one line alone first: an error of the service (not of a voice) then stops the step at once
+        log::info!("voices: trying one line for each of {} voices that have no file in the cache", probes.len());
+        if let Some((_, err)) = speak_all(&[job], cfg, cache, tts, speakers).pop() {
+            bail!(
+                "The TTS service did not make the first line ({}, voice {:?}): {err}\nLook at the log of the TTS \
+                 service, then run the step again.",
+                job.path.join("/"),
+                job.voice
+            );
+        }
+    }
+    let rejected = speak_all(probes.get(1..).unwrap_or_default(), cfg, cache, tts, speakers);
     if !rejected.is_empty() {
         let lines: Vec<String> = rejected
             .iter()
@@ -256,7 +268,8 @@ pub fn run_jobs(
             lines.join("\n")
         );
     }
-    let rest: Vec<&Job> = todo.values().copied().filter(|j| !probes.iter().any(|p| p.key == j.key)).collect();
+    let probed: std::collections::HashSet<&str> = probes.iter().map(|p| p.key.as_str()).collect();
+    let rest: Vec<&Job> = todo.values().copied().filter(|j| !probed.contains(j.key.as_str())).collect();
     let failed = speak_all(&rest, cfg, cache, tts, speakers);
     let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
     for (job, err) in &failed {
@@ -484,6 +497,16 @@ pub(crate) mod tests {
         calls.sort(); // the workers run at the same time
         assert_eq!(calls, [("bad".to_string(), "b3".to_string()), ("v".to_string(), "t0".to_string())]);
         assert!(dir.path().join("k0.mp3").is_file());
+    }
+
+    #[rstest]
+    fn an_error_on_the_first_line_stops_after_one_request(dir: TempDir) {
+        let mut list: Vec<Job> = (0..4).map(|n| job(&n.to_string(), &format!("fail {n}"))).collect();
+        list[1].voice = "w".into();
+        let tts = FakeTts::default();
+        let err = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &Speakers::new()).unwrap_err().to_string();
+        assert!(err.contains("did not make the first line (nord/m/0, voice \"v\"): boom"), "{err}");
+        assert_eq!(tts.calls.lock().unwrap().len(), 1);
     }
 
     #[rstest]

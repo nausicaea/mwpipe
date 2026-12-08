@@ -261,7 +261,7 @@ Requirements:
   TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server.
 - `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). A voice is
   `original` (see [Original voices](#original-voices)) or a voice that your server knows. The step makes one
-  line for each voice first. If the server rejects a voice, the step stops and shows the entries of
+  line alone first (an error of the server then stops the step at once), then one line for each voice. If the server rejects a voice, the step stops and shows the entries of
   `voices.toml` that use it.
 - If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
   [Input and secrets](#input-and-secrets)). Do not put the key in `voices.toml`. LocalAI reads its own keys
