@@ -36,7 +36,7 @@ pub fn bin(tool: &str) -> String {
 
 /// Runs an external tool. Tests replace it.
 pub trait Runner {
-    /// Run `cmd` in `cwd` with OPENMW_CONFIG=`cfg`. In a dry run, only log the command.
+    /// Run `cmd` in `cwd` with OPENMW_CONFIG=`cfg` and RUST_LOG_STYLE=never. In a dry run, only log the command.
     fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, dry_run: bool) -> Result<()>;
 }
 
@@ -59,6 +59,8 @@ impl Runner for SystemRunner {
             .current_dir(&pwd)
             .env("PWD", &pwd)
             .env("OPENMW_CONFIG", cfg)
+            // The tools that use env_logger (plox) do not write ANSI colour codes to the log.
+            .env("RUST_LOG_STYLE", "never")
             .status()
             .map_err(|err| crate::util::Error::new(format!("{}: {err}", cmd[0])))?;
         if !status.success() {
@@ -104,10 +106,11 @@ pub fn plox_sort(
             fs::write(&rules_file, rules.join("\n\n") + "\n").ctx(&rules_file)?;
         }
     }
+    // --log-level warn: plox logs only warnings and errors.
     // --no-download: plox uses the pinned rules, not the newest rules of the internet
     let cmd = [bin("plox")]
         .into_iter()
-        .chain(strings(&["--non-interactive", "--game", "openmw", "sort", "--no-download"]))
+        .chain(strings(&["--non-interactive", "--log-level", "warn", "--game", "openmw", "sort", "--no-download"]))
         .collect::<Vec<_>>();
     runner.run(&cmd, cfg, work_dir, dry_run)
 }
@@ -293,6 +296,13 @@ pub(crate) mod tests {
     }
 
     #[rstest]
+    fn system_runner_disables_log_colours(dir: TempDir) {
+        let cmd: Vec<String> = ["sh", "-c", r#"printf %s "$RUST_LOG_STYLE" > style.txt"#].map(String::from).to_vec();
+        SystemRunner.run(&cmd, Path::new("openmw.cfg"), dir.path(), false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("style.txt")).unwrap(), "never");
+    }
+
+    #[rstest]
     fn dry_run_changes_nothing(dir: TempDir) {
         let t = dir.path();
         let plugin = touch(&t.join("mods/A.esp"), b"old");
@@ -322,6 +332,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&rules).unwrap(), "[Order]\na.esm\nb.esm\n");
         plox_sort(&runner, &cfg, &work, false, &[], &source).unwrap();
         assert!(!rules.exists());
-        assert!(runner.calls.borrow()[0].ends_with(&["sort".to_string(), "--no-download".to_string()]));
+        let expected = ["--non-interactive", "--log-level", "warn", "--game", "openmw", "sort", "--no-download"];
+        assert_eq!(runner.calls.borrow()[0][1..], expected.map(String::from));
     }
 }
