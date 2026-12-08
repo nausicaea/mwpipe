@@ -428,6 +428,7 @@ mod tests {
         let mut info = Info {
             id: id.into(),
             kind: Kind::Topic,
+            topic: String::new(),
             text: "Hello.".into(),
             actor: String::new(),
             race: String::new(),

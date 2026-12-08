@@ -51,7 +51,7 @@ The design is in [docs/design/voices.md](../design/voices.md).
 - The TTS server must support `response_format: "mp3"`. The server selects the sample rate and the bit rate,
   thus the files of different servers can have different formats.
 - A change in the lookup order of VoV needs a change in `src/voices/mod.rs`.
-- A clone of a voice is only as good as the model and the clip. The default of 10 s is a compromise; the user
+- A clone of a voice is only as good as the model and the clip. The default of 20 s is a compromise; the user
   can change it. A character whose lines are only in scripts with more than one owner gets no reference.
 - The collection author decides if the collection has the VoV module for Patch for Purists. mwpipe does not
   check it.

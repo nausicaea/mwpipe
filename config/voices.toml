@@ -55,7 +55,7 @@ default = "original"
 # The voice "original": mwpipe joins voiced lines of the game into one WAV clip (24 kHz, mono) for each voice,
 # with the words of the lines, and gives it to the TTS service.
 [cloning]
-reference_seconds = 10   # 3 to 60. Longer clips usually give a closer voice; Qwen3-TTS needs at least 3.
+reference_seconds = 20   # 3 to 60. Longer clips usually give a closer voice; Qwen3-TTS needs at least 3.
 unique_actors = true     # clone the voice of each character that has voice files of its own
 # How mwpipe gives the clip to the TTS service:
 # - "localai": a LocalAI voice profile (POST /api/voice-profiles). mwpipe makes it once and uses it again.

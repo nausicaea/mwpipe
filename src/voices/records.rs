@@ -54,6 +54,8 @@ impl Sex {
 pub struct Info {
     pub id: String,
     pub kind: Kind,
+    /// The topic (DIAL NAME) in lower case, for example "hello" for the voiced greetings.
+    pub topic: String,
     pub text: String,
     pub actor: String,
     pub race: String,
@@ -210,6 +212,7 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
     let wanted: [&[u8; 4]; 8] = [b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT", b"CELL", b"REGN", b"LEVC"];
     for path in plugins {
         let mut kind = Kind::Topic;
+        let mut topic = String::new();
         for_each_record(path, &wanted, |tag, flags, data| {
             if tag == b"CELL" {
                 read_cell(data, &mut exteriors, &mut places);
@@ -228,7 +231,10 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                         }
                     }
                 }
-                b"DIAL" => kind = Kind::from_byte(map.get(&b"DATA"[..]).and_then(|d| d.first().copied()).unwrap_or(0)),
+                b"DIAL" => {
+                    kind = Kind::from_byte(map.get(&b"DATA"[..]).and_then(|d| d.first().copied()).unwrap_or(0));
+                    topic = field(&map, b"NAME").to_lowercase();
+                }
                 b"INFO" => {
                     let id = field(&map, b"INAM").to_lowercase();
                     if id.is_empty() {
@@ -247,6 +253,7 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                     let info = Info {
                         id: id.clone(),
                         kind,
+                        topic: topic.clone(),
                         text: text.trim_end_matches('\0').to_string(),
                         actor: field(&map, b"ONAM").to_lowercase(),
                         race: field(&map, b"RNAM").to_lowercase(),

@@ -50,9 +50,11 @@ static SAY: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// One voiced line of the game.
+/// One voiced line of the game. The order puts the best clips first (`rank`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Clip {
+    /// Lower is better: how well the line shows the normal speaking voice (`topic_rank`).
+    pub rank: u8,
     /// The sound file, relative to `Sound`, in lower case with `/`.
     pub sound: String,
     pub text: String,
@@ -68,11 +70,33 @@ pub fn file_name(name: &str) -> String {
     name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' }).collect()
 }
 
-fn usable(sound: &str, text: &str) -> Option<Clip> {
+/// The rank of a voiced topic, or None if its lines do not show the normal speaking voice. The greetings are the
+/// best. Intruder, thief and alarm lines are louder, attack and flee lines are shouts. Hit lines are cries of
+/// pain and idle lines are quiet mumbling: a clone of them sounds wrong. A topic of a mod gets the middle rank.
+fn topic_rank(topic: &str) -> Option<u8> {
+    match topic {
+        "hello" => Some(0),
+        "hit" | "idle" => None,
+        "attack" | "flee" => Some(3),
+        _ => Some(2),
+    }
+}
+
+/// The rank of a `Say` in a script: usually a normal line of a quest.
+const SAY_RANK: u8 = 1;
+
+fn usable(sound: &str, text: &str, rank: u8) -> Option<Clip> {
     let sound = sound.trim().replace('\\', "/").to_lowercase();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let ok = sound.ends_with(".mp3") && !text.contains('%') && text.split(' ').count() >= MIN_WORDS;
-    ok.then_some(Clip { sound, text })
+    ok.then_some(Clip { rank, sound, text })
+}
+
+/// Sort the clips (the best first) and remove the second clip of a sound file.
+fn sort_clips(list: &mut Vec<Clip>) {
+    list.sort();
+    let mut seen = HashSet::new();
+    list.retain(|clip| seen.insert(clip.sound.clone()));
 }
 
 /// The voiced lines of the load order for each reference name (an actor ID, or "race/sex").
@@ -86,7 +110,8 @@ pub fn find_clips(order: &LoadOrder) -> BTreeMap<String, Vec<Clip>> {
         } else {
             continue;
         };
-        clips.entry(name).or_default().extend(usable(&info.sound, &info.text));
+        let Some(rank) = topic_rank(&info.topic) else { continue };
+        clips.entry(name).or_default().extend(usable(&info.sound, &info.text, rank));
     }
     let mut owners: HashMap<&str, Vec<&str>> = HashMap::new();
     for (actor, script) in &order.actor_scripts {
@@ -101,14 +126,11 @@ pub fn find_clips(order: &LoadOrder) -> BTreeMap<String, Vec<Clip>> {
                 _ => continue, // the player, or a script of more than one actor
             };
             if order.npcs.contains_key(&actor) || order.creatures.contains(&actor) {
-                clips.entry(actor).or_default().extend(usable(&say[3], &say[4]));
+                clips.entry(actor).or_default().extend(usable(&say[3], &say[4], SAY_RANK));
             }
         }
     }
-    for list in clips.values_mut() {
-        list.sort();
-        list.dedup_by(|a, b| a.sound == b.sound);
-    }
+    clips.values_mut().for_each(sort_clips);
     clips.retain(|_, list| !list.is_empty());
     clips
 }
@@ -132,8 +154,7 @@ pub fn merge_copies(order: &LoadOrder, clips: &mut BTreeMap<String, Vec<Clip>>) 
         let moved = clips.remove(copy).unwrap_or_default();
         let list = clips.entry(first.clone()).or_default();
         list.extend(moved);
-        list.sort();
-        list.dedup_by(|a, b| a.sound == b.sound);
+        sort_clips(list);
     }
     aliases
 }
@@ -451,10 +472,37 @@ pub(crate) mod tests {
         assert_eq!(names, ["dark elf/f", "dark elf/m", "twin_a", "vivec_god", "yagrum"]);
         assert_eq!(
             clips["dark elf/m"],
-            [Clip { sound: "vo/d/m/hlo_dm001.mp3".into(), text: "Hello there, outlander.".into() }]
+            [Clip { rank: 0, sound: "vo/d/m/hlo_dm001.mp3".into(), text: "Hello there, outlander.".into() }]
         );
         assert_eq!(clips["yagrum"][0].sound, "vo/misc/yagrum_1.mp3");
         assert_eq!(clips["twin_a"][0].text, "We are two of us.");
+    }
+
+    #[rstest]
+    fn the_greetings_come_first_and_cries_and_mumbling_are_not_used(dir: TempDir) {
+        let line = |id: &str| {
+            info(id, "Some words for the clip.", 0, &[(b"RNAM", "Nord"), (b"SNAM", &format!("Vo\\n\\m\\{id}.mp3"))])
+        };
+        let order = load(
+            dir.path(),
+            &[
+                dial("Attack", 1),
+                line("atk"),
+                dial("Hello", 1),
+                line("hlo"),
+                dial("Hit", 1),
+                line("hit"),
+                dial("Idle", 1),
+                line("idl"),
+                dial("Thief", 1),
+                line("thf"),
+                dial("A topic of a mod", 1),
+                line("mod"),
+            ],
+        );
+        let clips = find_clips(&order);
+        let sounds: Vec<&str> = clips["nord/m"].iter().map(|c| c.sound.as_str()).collect();
+        assert_eq!(sounds, ["vo/n/m/hlo.mp3", "vo/n/m/mod.mp3", "vo/n/m/thf.mp3", "vo/n/m/atk.mp3"]);
     }
 
     #[rstest]
@@ -527,7 +575,7 @@ pub(crate) mod tests {
     }
 
     fn clip(file: &str, text: &str) -> Clip {
-        Clip { sound: format!("vo/d/m/{file}.mp3"), text: text.into() }
+        Clip { rank: 0, sound: format!("vo/d/m/{file}.mp3"), text: text.into() }
     }
 
     #[rstest]

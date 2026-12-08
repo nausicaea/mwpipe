@@ -127,7 +127,7 @@ fn yes() -> bool {
     true
 }
 fn default_reference_seconds() -> f32 {
-    10.0
+    20.0
 }
 fn default_voice_template() -> String {
     "{name}".into()
@@ -281,7 +281,7 @@ mod tests {
     fn cloning_defaults() {
         let cfg = config();
         assert_eq!(cfg.cloning, CloningConfig::default());
-        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 10.0));
+        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 20.0));
         assert!(cfg.uses_cloning());
     }
 

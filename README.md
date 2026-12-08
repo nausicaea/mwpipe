@@ -305,8 +305,10 @@ actors of the game. The TTS model must clone a voice from a reference clip, for 
 1. It finds the voiced lines of the game: their sound files (`Sound/Vo/...`, loose or in a BSA) and their words.
    A line for a race and sex gives a clip of that voice. A line for one character, or a `Say` in the script of
    one character, gives a clip of that character.
-2. It joins some of these clips into one WAV clip (24 kHz, mono) of about `reference_seconds` seconds, with
-   their words as the transcript.
+2. It joins some of these clips into one WAV clip (24 kHz, mono) of about `reference_seconds` seconds
+   (default 20), with their words as the transcript. The greetings come first, because they have the normal
+   speaking voice. Then come the lines of scripts and the other topics, and the attack and flee shouts last.
+   mwpipe does not use the cries of pain (Hit) and the quiet mumbling (Idle).
 3. It gives the clip to the TTS service, with the `method` of `[cloning]`:
    - `localai`: a LocalAI voice profile (`POST /api/voice-profiles`). mwpipe keeps the profiles in
      `state/voice-profiles.json` and makes a new one only if the clip changes or the server lost it.

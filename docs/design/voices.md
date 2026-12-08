@@ -183,10 +183,12 @@ OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selec
    relative to `Sound/`) and their words (`NAME`). An actor condition gives a clip of that character, and a race
    and sex condition gives a clip of that race and sex. `Say "<file>" "<words>"` in a script gives a clip of the
    target of `->`, or of the only NPC or creature with that script. mwpipe uses only clips with three words or
-   more and no text macros.
+   more and no text macros. The order of the clips is: the topic Hello (the normal speaking voice), a `Say` in a
+   script, the other topics (Intruder, Thief, Alarm and the topics of mods), then Attack and Flee (shouts). The
+   topics Hit (cries of pain) and Idle (quiet mumbling) give no clips, because a clone of them sounds wrong.
 2. **Make one reference.** mwpipe reads the clips from the loose files or the BSAs (loose files have priority),
    decodes them (the crate `symphonia`, MP3 only), makes them mono at 24 kHz, and joins them with 0.25 s of
-   silence until the clip has `reference_seconds` (default 10, from 3 to 60). The words of the clips are the
+   silence until the clip has `reference_seconds` (default 20, from 3 to 60). The words of the clips are the
    transcript. A voice with less than 3 s of usable clips has no reference.
 3. **Give the reference to the service.** The trait `Cloner` returns the voice of the speech requests. The
    settings of `[cloning]` select the method:
@@ -262,7 +264,7 @@ default = "original"
 "caius cosades" = "caius"
 
 [cloning]
-reference_seconds = 10
+reference_seconds = 20
 unique_actors = true
 method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
 ```
