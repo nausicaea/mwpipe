@@ -1,6 +1,7 @@
 # Design note: the `voices` step
 
-Status: implemented in `src/mwpipe/voices.py` and `src/mwpipe/tes3.py`, except the sections marked "Later".
+Status: implemented in `src/voices/` and `src/pipeline/voices.rs` (the reader is `src/tes3.rs`), except the
+sections marked "Later". The decision is [ADR 0010](../adr/0010-voices-step.md).
 
 ## Purpose
 
@@ -73,8 +74,8 @@ Thus it can run after the post-processing steps, and `./mwpipe.sh run --steps vo
 ## Procedure
 
 1. **Find VoV.** Look for `scripts/AIVoices/player.lua` in the `data=` directories. If it is not there, stop.
-2. **Extract.** Read each plugin in `content=`, in load order, with a small TES3 reader in Python
-   (`mwpipe.tes3`; mwpipe has no runtime dependencies, so it does not use `tes3conv`). Keep the last version of each
+2. **Extract.** Read each plugin in `content=`, in load order, with the TES3 reader of mwpipe
+   (`src/tes3.rs` and `src/voices/records.rs`; it reads only four record types, so mwpipe does not need `tes3conv`). Keep the last version of each
    dialogue line (INFO record), and of each NPC, creature and race record. Keep the topic type, the speaker
    conditions (actor, race, sex, faction, class) and the text.
 3. **Find the speakers.** For each line, find the NPCs and creatures in the load order that can say it.
@@ -83,7 +84,7 @@ Thus it can run after the post-processing steps, and `./mwpipe.sh run --steps vo
    Ignore the other conditions (they can only remove speakers).
 4. **Select the target files.** For each line and each speaker, find the path that VoV plays (the lookup
    order above), with the files that exist now in the VFS (the `data=` directories and the BSAs in
-   `fallback-archive=`; reuse `textures.bsa_names`). If VoV finds a file, skip the line for that speaker.
+   `fallback-archive=`; reuse `textures::bsa_names`). If VoV finds a file, skip the line for that speaker.
    Otherwise, select the target path:
 
    | Speaker | Target path | Voice |
@@ -214,7 +215,9 @@ default = "narrator"
 "caius cosades" = "caius"
 ```
 
-An optional API key comes from a Docker secret file, as the Nexus key. It is never in `voices.toml`.
+An optional API key comes from the file in `TTS_API_KEY_FILE` (for example a Docker secret) or from
+`TTS_API_KEY`. It is never in `voices.toml`. mwpipe sends it as `Authorization: Bearer`, and sends it again
+after a redirect only to the same host.
 
 ## Docker
 
@@ -225,7 +228,7 @@ An optional API key comes from a Docker secret file, as the Nexus key. It is nev
 
 ## Cache
 
-- Key: SHA-256 of the TTS model, voice, conversion voice, output format and prepared text.
+- Key: SHA-256 of the TTS model, voice, bit rate and prepared text. A later conversion stage adds its voice.
 - Location: `<cache>/voices/<key>.mp3`. The cache is safe to delete.
 - A manifest in `<state>/voices.json` connects each output path to its key.
   When the step runs again, it removes the output files that are no longer in the manifest.
