@@ -27,6 +27,7 @@ mod testutil;
 mod textures;
 mod tools;
 mod util;
+mod voices;
 
 use std::fmt;
 use std::io::Read;
@@ -125,6 +126,10 @@ struct InstallArgs {
     /// also report textures that meshes use and nothing provides (the textures step)
     #[arg(long)]
     check_textures: bool,
+    /// also make Voices of Vvardenfell files for the lines that have none, with the TTS service in voices.toml (the
+    /// voices step; it needs VoV in the collection)
+    #[arg(long)]
+    voices: bool,
     /// change *.DDS texture names to lower case
     #[arg(long)]
     lowercase_dds: bool,
@@ -146,6 +151,9 @@ impl InstallArgs {
         let mut steps = default_steps();
         if self.clean {
             steps.push(Step::Clean);
+        }
+        if self.voices {
+            steps.push(Step::Voices);
         }
         if self.check_textures {
             steps.push(Step::Textures);
@@ -172,7 +180,7 @@ enum Command {
         /// collection URL, nxm://.../collections/... link, or slug[@revision] (default: $MWPIPE_COLLECTION, or the
         /// last fetched collection)
         collection: Option<String>,
-        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,textures
+        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,voices,textures
         #[arg(long, value_parser = parse_steps)]
         steps: Option<Steps>,
         /// steps to omit

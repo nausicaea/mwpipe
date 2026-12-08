@@ -458,6 +458,24 @@ fn compose_config_files_are_mounted_read_only_by_the_compose_configs_feature() {
 }
 
 #[test]
+fn compose_config_files_are_in_the_repository() {
+    let file = Regex::new(r"file: \./(config/[^\s]+)").unwrap();
+    let compose = read("compose.yaml");
+    let files: Vec<&str> = file.captures_iter(&compose).map(|c| c.get(1).unwrap().as_str()).collect();
+    assert!(files.contains(&"config/voices.toml"), "{files:?}");
+    for name in files {
+        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(name).is_file(), "{name}");
+    }
+}
+
+#[test]
+fn tts_service_is_optional_and_the_image_has_ffmpeg() {
+    let compose = read("compose.yaml");
+    assert!(compose.contains("profiles: [tts]"));
+    assert!(read("Dockerfile").lines().any(|l| l.starts_with("RUN apk add") && l.contains(" ffmpeg")));
+}
+
+#[test]
 fn image_runs_as_a_normal_user() {
     let dockerfile = read("Dockerfile");
     let users: Vec<&str> = dockerfile.lines().filter(|l| l.starts_with("USER ")).collect();

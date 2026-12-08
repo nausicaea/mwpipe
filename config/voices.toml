@@ -1,0 +1,41 @@
+# Settings of the voices step (./mwpipe.sh run --voices). See docs/design/voices.md.
+# mwpipe reads this file only when the voices step runs.
+
+[tts]
+# Any server with the OpenAI-compatible POST <endpoint>/audio/speech: LocalAI, TTS-WebUI (OpenAI TTS API
+# extension), Kokoro-FastAPI, OpenVINO Model Server, ... The example is the LocalAI service of the
+# `tts` profile in compose.yaml. For a server on the host, use http://host.docker.internal:<port>/v1.
+endpoint = "http://localai:8080/v1"
+model = "tts-1"
+concurrency = 2          # requests at the same time
+timeout = 300            # seconds for one line
+# An API key, if the server needs one: set TTS_API_KEY_FILE (or TTS_API_KEY). Never put it in this file.
+
+[output]
+bitrate = "64k"          # MP3, mono, CBR, 44 100 Hz
+
+[lines]
+regenerate_changed = true  # generate again the lines whose text a mod changed
+greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more)
+skip_macros = false        # skip all lines with text macros (%PCRace, %Name, ...)
+
+# The voice for each race and sex, as the TTS server knows it. The race is the race ID in lower case
+# ("dark elf", "high elf", "wood elf", "khajiit", "argonian", "breton", "imperial", "nord", "orc", "redguard",
+# and the IDs of races from mods). The sex is m or f. `default` is for every combination that is not here.
+# `creature` is for creatures; without it, mwpipe skips creature lines.
+[voices]
+default = "alloy"
+# "dark elf/m" = "dunmer-m"
+# "dark elf/f" = "dunmer-f"
+# creature = "creature"
+
+# A voice for a specific NPC or creature (record ID). mwpipe puts its files in an actor directory.
+[actors]
+# "caius cosades" = "caius"
+
+# Replacements for text macros. %PCName is always removed. "" removes the macro.
+[macros]
+# "%PCRace" = "outlander"
+# "%PCClass" = "traveler"
+# "%PCRank" = "friend"
+# "%Cell" = "here"

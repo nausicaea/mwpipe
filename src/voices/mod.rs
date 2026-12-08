@@ -1,0 +1,546 @@
+//! The voices step: generate Voices of Vvardenfell (VoV) files for the dialogue lines that have none.
+//!
+//! See docs/design/voices.md. In short:
+//!
+//! 1. Read the dialogue lines, NPCs and creatures of the load order (`records`).
+//! 2. For each line, find the speakers, and find the file that VoV plays for each speaker (its lookup order).
+//! 3. Make a file for each speaker group that has no file, and again for each line whose text a mod changed.
+//! 4. Put the files in their own data directory, which has the highest priority. Each run calculates the
+//!    complete set of files again, so it removes the files that a voice pack now supplies.
+//!
+//! The TTS service is a server with the OpenAI-compatible endpoint `POST /v1/audio/speech` (`generate`).
+
+pub mod config;
+pub mod generate;
+pub mod records;
+pub mod text;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+
+use crate::textures::bsa_names;
+use crate::util::{Result, file_name, resolve_ci, sorted_dir, walk_files};
+
+use config::VoiceConfig;
+use generate::{Job, cache_key};
+use records::{Info, Kind, LoadOrder, Npc, Sex, read_load_order};
+
+/// A directory below Sound/Vo/AIV, as lower-case parts. A target adds the info ID as the last part.
+pub type Dir = Vec<String>;
+/// Info ID -> the directories that have a file for the line.
+pub type VoiceIndex = HashMap<String, HashSet<Dir>>;
+
+const AIV: [&str; 3] = ["sound", "vo", "aiv"];
+/// The Lua script of VoV for OpenMW. The step stops if no data directory has it.
+pub const VOV_SCRIPT: &str = "scripts/AIVoices/player.lua";
+/// The content file of VoV.
+pub const VOV_CONTENT: &str = "Voices of Vvardenfell.omwscripts";
+const PFP_PLUGIN: &str = "patch for purists.esm";
+const BASE_MASTERS: [&str; 3] = ["morrowind.esm", "tribunal.esm", "bloodmoon.esm"];
+
+fn dir(parts: &[&str]) -> Dir {
+    parts.iter().map(|p| p.to_string()).collect()
+}
+
+// -- the files that exist ----------------------------------------------------------------------------------
+
+/// Add a path (relative to a data directory or in a BSA) to the index if it is a VoV file.
+fn add_to_index(index: &mut VoiceIndex, rel: &str) {
+    let rel = rel.to_lowercase().replace('\\', "/");
+    let parts: Vec<&str> = rel.split('/').collect();
+    let Some(file) = parts.last().and_then(|f| f.strip_suffix(".mp3")) else { return };
+    if parts.len() > 4 && parts[..3] == AIV {
+        index.entry(file.to_string()).or_default().insert(dir(&parts[3..parts.len() - 1]));
+    }
+}
+
+/// All directories below `root` whose path is `parts` if you ignore the case. OpenMW merges them.
+fn dirs_ci(root: &Path, parts: &[&str]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = if root.is_dir() { vec![root.to_path_buf()] } else { Vec::new() };
+    for part in parts {
+        found = found
+            .iter()
+            .flat_map(|d| sorted_dir(d))
+            .filter(|c| c.is_dir() && file_name(c).to_lowercase() == *part)
+            .collect();
+    }
+    found
+}
+
+/// The VoV files in the loose files of the data directories and in the BSAs.
+pub fn voice_index(data_dirs: &[PathBuf], archives: &[PathBuf]) -> VoiceIndex {
+    let mut index = VoiceIndex::new();
+    for root in data_dirs {
+        for base in dirs_ci(root, &AIV) {
+            for file in walk_files(&base) {
+                if let Ok(rel) = file.strip_prefix(root) {
+                    add_to_index(&mut index, &rel.to_string_lossy());
+                }
+            }
+        }
+    }
+    for archive in archives {
+        for name in bsa_names(archive) {
+            add_to_index(&mut index, &name);
+        }
+    }
+    index
+}
+
+/// Return true if VoV finds a file for this speaker (its lookup order, without the paths with the player rank).
+pub fn covered(paths: &HashSet<Dir>, race: &str, sex: &str, actor: &str, faction: &str) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    for prefix in [vec![race, sex], vec!["creature"]] {
+        let with = |rest: &[&str]| dir(&[prefix.as_slice(), rest].concat());
+        let mut candidates = vec![with(&[actor]), with(&[])];
+        if !faction.is_empty() {
+            candidates.extend([with(&[actor, faction]), with(&[faction])]);
+        }
+        if candidates.iter().any(|c| paths.contains(c)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The data directory of VoV: the first one that has its Lua script.
+pub fn find_vov(data_dirs: &[PathBuf]) -> Option<PathBuf> {
+    data_dirs.iter().find(|root| resolve_ci(root, VOV_SCRIPT).is_some_and(|p| p.is_file())).cloned()
+}
+
+/// The text of each line in the base game, and in Patch for Purists if it is in `content`.
+/// `plugins` maps the lower-case plugin names to their files.
+pub fn base_texts(plugins: &IndexMap<String, PathBuf>, content: &[String]) -> Result<HashMap<String, String>> {
+    let mut names: Vec<&str> = BASE_MASTERS.to_vec();
+    if content.iter().any(|c| c.to_lowercase() == PFP_PLUGIN) {
+        names.push(PFP_PLUGIN);
+    }
+    let paths: Vec<PathBuf> = names.iter().filter_map(|n| plugins.get(*n).cloned()).collect();
+    Ok(read_load_order(&paths)?.infos.into_iter().map(|(id, info)| (id, info.text)).collect())
+}
+
+// -- the plan ----------------------------------------------------------------------------------------------
+
+/// The files to make, and the counts for the report.
+#[derive(Debug, Default)]
+pub struct Plan {
+    /// Target (directory and info ID) -> line.
+    pub targets: IndexMap<Dir, Info>,
+    /// The lines that VoV can play.
+    pub lines: usize,
+    /// The lines for which the step found no speaker.
+    pub no_speaker: usize,
+    /// The lines whose text is different from the base game.
+    pub changed: usize,
+    pub macros_skipped: usize,
+}
+
+impl Plan {
+    fn add(&mut self, mut target: Dir, info: &Info) {
+        target.push(info.id.clone());
+        self.targets.insert(target, info.clone());
+    }
+}
+
+/// The NPCs of one race and sex, with their factions and classes for fast checks of the conditions.
+#[derive(Default)]
+struct Group<'a> {
+    npcs: Vec<&'a Npc>,
+    factions: HashSet<&'a str>,
+    classes: HashSet<&'a str>,
+    pairs: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Group<'a> {
+    fn add(&mut self, npc: &'a Npc) {
+        self.npcs.push(npc);
+        self.factions.insert(&npc.faction);
+        self.classes.insert(&npc.class);
+        self.pairs.insert((&npc.faction, &npc.class));
+    }
+
+    /// Return true if at least one NPC of the group can say the line.
+    fn any_match(&self, info: &Info) -> bool {
+        let faction = if info.faction == "ffff" { "" } else { info.faction.as_str() };
+        match (info.faction.is_empty(), info.class.is_empty()) {
+            (false, false) => self.pairs.contains(&(faction, info.class.as_str())),
+            (false, true) => self.factions.contains(faction),
+            (true, _) => info.class.is_empty() || self.classes.contains(info.class.as_str()),
+        }
+    }
+}
+
+/// Return true if the NPC can say the line (faction and class; the caller checks race and sex).
+fn matches(npc: &Npc, info: &Info) -> bool {
+    if info.faction == "ffff" {
+        if !npc.faction.is_empty() {
+            return false;
+        }
+    } else if !info.faction.is_empty() && npc.faction != info.faction {
+        return false;
+    }
+    info.class.is_empty() || npc.class == info.class
+}
+
+type GroupKey<'a> = (&'a str, Sex);
+
+/// The speakers of a line: a group of NPCs, or one NPC for a line with an actor condition.
+enum Speakers<'a, 'b> {
+    Group(&'b Group<'a>),
+    One(&'a Npc),
+}
+
+fn norm(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Calculate the files to make. `base_text` has the text of each line in the base game.
+pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text: &HashMap<String, String>) -> Plan {
+    let mut result = Plan::default();
+    let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
+    for npc in order.npcs.values().filter(|n| !n.race.is_empty()) {
+        groups.entry((npc.race.as_str(), npc.sex)).or_default().add(npc);
+    }
+    let with_voice: HashMap<GroupKey, Vec<&Npc>> = groups
+        .iter()
+        .map(|(key, group)| (*key, group.npcs.iter().copied().filter(|n| cfg.actors.contains_key(&n.actor)).collect()))
+        .collect();
+    let no_paths = HashSet::new();
+    let fallback = dir(&["creature"]);
+    for info in order.infos.values() {
+        if matches!(info.kind, Kind::Voice | Kind::Journal)
+            || (cfg.lines.greetings_only && info.kind != Kind::Greeting)
+            || info.text.trim().is_empty()
+        {
+            continue;
+        }
+        if cfg.lines.skip_macros && text::MACRO.is_match(&info.text) {
+            result.macros_skipped += 1;
+            continue;
+        }
+        result.lines += 1;
+        let paths = index.get(&info.id).unwrap_or(&no_paths);
+        if cfg.lines.regenerate_changed && base_text.get(&info.id).is_some_and(|b| norm(b) != norm(&info.text)) {
+            result.changed += 1;
+            let mut existing: Vec<&Dir> = paths.iter().collect();
+            existing.sort();
+            for path in existing {
+                result.add(path.clone(), info); // replace the old file at the same place in the lookup order
+            }
+        }
+        let speakers: Vec<(GroupKey, Speakers)> = if !info.actor.is_empty() {
+            if order.creatures.contains(&info.actor) {
+                if !covered(paths, "", "", &info.actor, "") {
+                    result.add(dir(&["creature", &info.actor]), info);
+                }
+                continue;
+            }
+            match order.npcs.get(&info.actor).filter(|n| !n.race.is_empty()) {
+                Some(npc) => vec![((npc.race.as_str(), npc.sex), Speakers::One(npc))],
+                None => {
+                    result.no_speaker += 1;
+                    continue;
+                }
+            }
+        } else {
+            let sex = info.sex;
+            groups
+                .iter()
+                .filter(|((race, s), group)| {
+                    (info.race.is_empty() || *race == info.race) && sex.is_none_or(|x| x == *s) && group.any_match(info)
+                })
+                .map(|(key, group)| (*key, Speakers::Group(group)))
+                .collect()
+        };
+        if speakers.is_empty() {
+            result.no_speaker += 1;
+            continue;
+        }
+        for ((race, sex), found) in speakers {
+            let race_sex = dir(&[race, sex.dir()]);
+            if paths.contains(&race_sex) || paths.contains(&fallback) {
+                continue;
+            }
+            let special = with_voice.get(&(race, sex)).map(Vec::as_slice).unwrap_or_default();
+            let npcs: Vec<&Npc> = match found {
+                Speakers::Group(group) if paths.is_empty() => {
+                    // the usual case: no file for this line at all
+                    if special.len() < group.npcs.len() {
+                        result.add(race_sex, info);
+                    }
+                    for npc in special.iter().filter(|n| matches(n, info)) {
+                        result.add(dir(&[race, sex.dir(), &npc.actor]), info);
+                    }
+                    continue;
+                }
+                Speakers::Group(group) => group.npcs.iter().copied().filter(|n| matches(n, info)).collect(),
+                Speakers::One(npc) => vec![npc],
+            };
+            let missing: Vec<&Npc> =
+                npcs.into_iter().filter(|n| !covered(paths, race, sex.dir(), &n.actor, &n.faction)).collect();
+            if missing.iter().any(|n| !cfg.actors.contains_key(&n.actor)) {
+                result.add(race_sex, info);
+            }
+            for npc in missing.iter().filter(|n| cfg.actors.contains_key(&n.actor)) {
+                result.add(dir(&[race, sex.dir(), &npc.actor]), info);
+            }
+        }
+    }
+    result
+}
+
+/// The jobs of a plan: a job for each target. Also return the voice names that voices.toml does not have,
+/// with the targets that need them.
+pub fn make_jobs(
+    plan: &Plan,
+    order: &LoadOrder,
+    cfg: &VoiceConfig,
+) -> (IndexMap<Dir, Job>, BTreeMap<String, Vec<String>>) {
+    let mut jobs = IndexMap::new();
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut texts: HashMap<(String, String), String> = HashMap::new();
+    for (target, info) in &plan.targets {
+        let directory = &target[..target.len() - 1];
+        let Some(voice) = cfg.voice_for(directory) else {
+            let name = if directory[0] == "creature" { "creature".to_string() } else { directory[..2].join("/") };
+            missing.entry(name).or_default().push(target.join("/"));
+            continue;
+        };
+        let speaker = order.npcs.get(&info.actor).or_else(|| match directory {
+            [first, _, actor, ..] if first != "creature" => order.npcs.get(actor),
+            _ => None,
+        });
+        let memo = (info.id.clone(), speaker.map(|s| s.actor.clone()).unwrap_or_default());
+        let text = texts
+            .entry(memo)
+            .or_insert_with(|| text::prepare_text(&info.text, speaker.map(|s| s.name.as_str()), &cfg.macros));
+        if text.is_empty() {
+            continue;
+        }
+        let key = cache_key(cfg, voice, text);
+        jobs.insert(target.clone(), Job { path: target.clone(), voice: voice.clone(), text: text.clone(), key });
+    }
+    (jobs, missing)
+}
+
+/// Log the counts of the plan, and the files and characters for each voice.
+pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
+    let mut by_voice: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for job in jobs.values() {
+        let entry = by_voice.entry(&job.voice).or_default();
+        entry.0 += 1;
+        entry.1 += job.text.chars().count();
+    }
+    let macros = if plan.macros_skipped > 0 {
+        format!(", {} skipped for text macros", plan.macros_skipped)
+    } else {
+        String::new()
+    };
+    log::info!(
+        "voices: {} lines that VoV can play, {} changed by mods, {} with no speaker that mwpipe can find{macros}",
+        plan.lines,
+        plan.changed,
+        plan.no_speaker
+    );
+    for (voice, (files, chars)) in &by_voice {
+        log::info!("voices:   {voice:<24} {files:>6} files {chars:>9} characters");
+    }
+    let total: usize = by_voice.values().map(|(_, c)| c).sum();
+    log::info!("voices: {} files, {total} characters in total", jobs.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{dir as tmp, touch};
+    use crate::textures::tests::bsa;
+    use rstest::rstest;
+    use tempfile::TempDir;
+
+    fn cfg(extra: &str) -> VoiceConfig {
+        VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://tts\"\nmodel = \"m\"\n{extra}")).unwrap()
+    }
+
+    fn line(id: &str, conditions: &[(&str, &str)]) -> Info {
+        let mut info = Info {
+            id: id.into(),
+            kind: Kind::Topic,
+            text: "Hello.".into(),
+            actor: String::new(),
+            race: String::new(),
+            class: String::new(),
+            faction: String::new(),
+            sex: None,
+        };
+        for (name, value) in conditions {
+            let value = value.to_string();
+            match *name {
+                "actor" => info.actor = value,
+                "race" => info.race = value,
+                "class" => info.class = value,
+                "faction" => info.faction = value,
+                "text" => info.text = value,
+                "sex" => info.sex = Some(if value == "f" { Sex::Female } else { Sex::Male }),
+                "kind" => {
+                    info.kind = match value.as_str() {
+                        "voice" => Kind::Voice,
+                        "journal" => Kind::Journal,
+                        "greeting" => Kind::Greeting,
+                        _ => Kind::Topic,
+                    }
+                }
+                _ => panic!("unknown condition {name}"),
+            }
+        }
+        info
+    }
+
+    fn person(actor: &str, race: &str, sex: Sex, faction: &str, class: &str) -> Npc {
+        let s = |t: &str| t.to_string();
+        Npc { actor: s(actor), name: s(actor), race: s(race), sex, faction: s(faction), class: s(class) }
+    }
+
+    fn order(infos: Vec<Info>, creatures: &[&str]) -> LoadOrder {
+        let npcs = [
+            person("a", "nord", Sex::Male, "", "commoner"),
+            person("b", "nord", Sex::Female, "guild", "commoner"),
+            person("c", "dark elf", Sex::Male, "", "trader"),
+            person("d", "dark elf", Sex::Female, "", "commoner"),
+        ];
+        LoadOrder {
+            infos: infos.into_iter().map(|i| (i.id.clone(), i)).collect(),
+            npcs: npcs.into_iter().map(|n| (n.actor.clone(), n)).collect(),
+            creatures: creatures.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    fn index(entries: &[(&str, &[&[&str]])]) -> VoiceIndex {
+        entries.iter().map(|(id, dirs)| (id.to_string(), dirs.iter().map(|d| dir(d)).collect())).collect()
+    }
+
+    fn targets(plan: &Plan) -> Vec<String> {
+        let mut found: Vec<String> = plan.targets.keys().map(|t| t.join("/")).collect();
+        found.sort();
+        found
+    }
+
+    #[rstest]
+    #[case::generic(&[], &["dark elf/f/1", "dark elf/m/1", "nord/f/1", "nord/m/1"])]
+    #[case::race(&[("race", "dark elf")], &["dark elf/f/1", "dark elf/m/1"])]
+    #[case::sex(&[("sex", "f")], &["dark elf/f/1", "nord/f/1"])]
+    #[case::faction(&[("faction", "guild")], &["nord/f/1"])]
+    #[case::no_faction(&[("faction", "ffff"), ("race", "nord")], &["nord/m/1"])]
+    #[case::class(&[("class", "trader")], &["dark elf/m/1"])]
+    #[case::no_speaker(&[("race", "argonian")], &[])]
+    #[case::actor(&[("actor", "c")], &["dark elf/m/1"])]
+    #[case::creature(&[("actor", "mudcrab")], &["creature/mudcrab/1"])]
+    #[case::unknown_actor(&[("actor", "nobody")], &[])]
+    fn speakers_of_a_line(#[case] conditions: &[(&str, &str)], #[case] expected: &[&str]) {
+        let plan =
+            plan(&order(vec![line("1", conditions)], &["mudcrab"]), &VoiceIndex::new(), &cfg(""), &HashMap::new());
+        assert_eq!(targets(&plan), expected);
+        assert_eq!(plan.no_speaker, expected.is_empty() as usize);
+    }
+
+    #[test]
+    fn existing_files_are_not_made_again() {
+        let infos = vec![line("1", &[("race", "nord")]), line("2", &[])];
+        let index = index(&[("1", &[&["nord", "m"], &["nord", "f", "b"]]), ("2", &[&["creature"]])]);
+        assert!(plan(&order(infos, &[]), &index, &cfg(""), &HashMap::new()).targets.is_empty());
+    }
+
+    #[test]
+    fn an_actor_voice_gets_an_actor_directory() {
+        let infos =
+            vec![line("1", &[("race", "nord"), ("sex", "m")]), line("2", &[("race", "dark elf"), ("sex", "m")])];
+        let plan = plan(&order(infos, &[]), &VoiceIndex::new(), &cfg("[actors]\na = \"hero\"\n"), &HashMap::new());
+        assert_eq!(targets(&plan), ["dark elf/m/2", "nord/m/a/1"]);
+    }
+
+    #[test]
+    fn voice_journal_and_empty_lines_are_skipped() {
+        let infos = vec![
+            line("1", &[("kind", "voice")]),
+            line("2", &[("kind", "journal")]),
+            line("3", &[("kind", "greeting"), ("race", "nord"), ("sex", "m")]),
+            line("4", &[("text", "  ")]),
+            line("5", &[("race", "nord")]),
+        ];
+        let plan =
+            plan(&order(infos, &[]), &VoiceIndex::new(), &cfg("[lines]\ngreetings_only = true\n"), &HashMap::new());
+        assert_eq!((targets(&plan), plan.lines), (vec!["nord/m/3".to_string()], 1));
+    }
+
+    #[rstest]
+    #[case::changed("New text.", "", &["nord/m/1", "nord/m/a/1"], 1)]
+    #[case::only_spaces("Old  text.", "", &[], 0)]
+    #[case::disabled("New text.", "[lines]\nregenerate_changed = false\n", &[], 0)]
+    fn changed_lines_replace_the_existing_files(
+        #[case] text: &str,
+        #[case] extra: &str,
+        #[case] expected: &[&str],
+        #[case] changed: usize,
+    ) {
+        let index = index(&[("1", &[&["nord", "m"], &["nord", "m", "a"]])]);
+        let base = HashMap::from([("1".to_string(), "Old text.".to_string())]);
+        let infos = vec![line("1", &[("text", text), ("race", "nord"), ("sex", "m")])];
+        let plan = plan(&order(infos, &[]), &index, &cfg(extra), &base);
+        assert_eq!((targets(&plan), plan.changed), (expected.iter().map(|s| s.to_string()).collect(), changed));
+    }
+
+    #[test]
+    fn skip_macros() {
+        let infos = vec![line("1", &[("text", "Hello, %PCName.")])];
+        let plan = plan(&order(infos, &[]), &VoiceIndex::new(), &cfg("[lines]\nskip_macros = true\n"), &HashMap::new());
+        assert_eq!((plan.targets.len(), plan.macros_skipped), (0, 1));
+    }
+
+    #[rstest]
+    #[case::race_sex(&["nord/m"], true)]
+    #[case::actor(&["nord/m/x"], true)]
+    #[case::faction(&["nord/m/guild"], true)]
+    #[case::fallback(&["creature"], true)]
+    #[case::creature_actor(&["creature/x"], true)]
+    #[case::other_sex(&["nord/f"], false)]
+    #[case::other_actor(&["nord/m/y"], false)]
+    #[case::nothing(&[], false)]
+    fn coverage_follows_the_vov_lookup_order(#[case] paths: &[&str], #[case] expected: bool) {
+        let paths: HashSet<Dir> = paths.iter().map(|p| dir(&p.split('/').collect::<Vec<_>>())).collect();
+        assert_eq!(covered(&paths, "nord", "m", "x", "guild"), expected);
+    }
+
+    #[rstest]
+    fn the_index_reads_loose_files_and_bsas(tmp: TempDir) {
+        let t = tmp.path();
+        touch(&t.join("vov/Sound/Vo/AIV/dark elf/f/100.mp3"), b"");
+        touch(&t.join("vov/sound/vo/aiv/creature/fargoth/101.MP3"), b"");
+        touch(&t.join("vov/Sound/Vo/AIV/readme.txt"), b"");
+        let archive = touch(&t.join("tr/TR_Voices.bsa"), &bsa(&["sound\\vo\\aiv\\nord\\m\\200.mp3", "meshes\\x.nif"]));
+        let found = voice_index(&[t.join("vov"), t.join("missing")], &[archive]);
+        let expected =
+            index(&[("100", &[&["dark elf", "f"]]), ("101", &[&["creature", "fargoth"]]), ("200", &[&["nord", "m"]])]);
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn jobs_use_the_voices_and_report_missing_ones() {
+        let infos = vec![
+            line("1", &[("race", "nord"), ("sex", "m"), ("text", "I am %Name.")]),
+            line("2", &[("actor", "mudcrab")]),
+            line("3", &[("race", "dark elf"), ("sex", "f")]),
+        ];
+        let order = order(infos, &["mudcrab"]);
+        let cfg = cfg("[voices]\n\"nord/m\" = \"nm\"\n[actors]\na = \"hero\"\n");
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        let (jobs, missing) = make_jobs(&plan, &order, &cfg);
+        let found: Vec<(String, &str, &str)> =
+            jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.text.as_str())).collect();
+        assert_eq!(found, [("nord/m/a/1".to_string(), "hero", "I am a.")]);
+        let missing: Vec<(&str, usize)> = missing.iter().map(|(k, v)| (k.as_str(), v.len())).collect();
+        assert_eq!(missing, [("creature", 1), ("dark elf/f", 1)]);
+    }
+}

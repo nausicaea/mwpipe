@@ -22,6 +22,7 @@ collection URL / nxm link
   -> delta        run delta_plugin merge  -> Generated/delta-merged.omwaddon
   -> groundcover  run GOCoverify          -> Generated/
   -> lightfix     run Lumenaire           -> Generated/Lumenaire.omwaddon
+  -> voices       make Voices of Vvardenfell files -> GeneratedVoices/ (optional: --voices)
   -> textures     report textures that meshes use and nothing provides (optional: --check-textures)
 ```
 
@@ -241,20 +242,63 @@ It uses bsdtar instead. bsdtar cannot extract solid RAR archives. For these, ins
 mwpipe mounts the paths at the same location inside the container as on the host. Because of this,
 the paths in `openmw.cfg` are correct for OpenMW and for the tools.
 
+## Voices (optional)
+
+The `voices` step makes voice files for the dialogue lines that have none. Kezyma's
+[Voices of Vvardenfell](https://www.nexusmods.com/morrowind/mods/52279) (VoV) plays them.
+mwpipe distributes no audio and no voices: your own TTS service makes the files on your computer.
+
+Requirements:
+
+- OpenMW 0.51 or later, and VoV in the collection (with `Voices of Vvardenfell.omwscripts` in the load order).
+  Without VoV, the step stops with an error.
+- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech`, for example LocalAI,
+  TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. mwpipe sends only a voice name. Voice cloning
+  and the reference audio are settings of the server.
+- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice).
+- If the server needs a key, set `TTS_API_KEY_FILE` (a file with the key) or `TTS_API_KEY`. Do not put the key in
+  `voices.toml`.
+
+```sh
+docker compose --profile tts up -d localai       # optional: the example LocalAI service
+./mwpipe.sh --dry-run run --steps voices         # count the lines and characters, make nothing
+./mwpipe.sh run --steps voices                   # make the files
+./mwpipe.sh run <collection> --voices            # or as part of a complete run
+```
+
+The step does these things:
+
+1. It reads the dialogue lines, NPCs and creatures of the load order.
+2. It finds the speakers of each line. For each speaker, it finds the file that VoV plays (the same lookup order as VoV).
+   Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
+3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
+   An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
+4. It writes MP3, mono, CBR, 44 100 Hz files to `GeneratedVoices/`, the last `data=` entry.
+
+The step keeps the audio in the cache, thus a second run sends only new or changed lines.
+Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
+removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
+whose speaker it cannot find. It removes `%PCName` from the text and replaces the other text macros
+(see `[macros]` in `config/voices.toml`).
+
+VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
+The design is in [docs/design/voices.md](docs/design/voices.md).
+
 ## Layout
 
 ```
 $OPENMW_DATA_DIR/
   Morrowind/Data Files/        base game (you supply this)
   ModData/<collection-name-slug>/NNN Name/     one folder for each mod
-  Generated/                   delta merge, groundcover, light fixes (last data= entry)
+  Generated/                   delta merge, groundcover, light fixes
+  GeneratedVoices/             voice files of the voices step (last data= entry, if it exists)
 ```
 
 | | Where | Contents |
 | --- | --- | --- |
-| cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`. You can safely delete it. |
-| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`. If you delete it, you must install the mods again. |
-| config | `./config/overrides.json`, `./config/lumenaire.toml`, mounted read-only on `/config` | You edit these files. mwpipe never writes them. Without `lumenaire.toml`, the packaged defaults apply. |
+| cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`, `voices/`. You can safely delete it. |
+| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`. If you delete it, you must install the mods again. |
+| config | `./config/overrides.json`, `./config/lumenaire.toml`, `./config/voices.toml`, mounted read-only on `/config` | You edit these files. mwpipe never writes them. Without `lumenaire.toml`, the packaged defaults apply. |
 
 The volumes stay after `run --rm`. `docker compose down -v` deletes them.
 
@@ -376,8 +420,10 @@ Code map (`src/`):
 | `collection.rs` | collection.json and mod order |
 | `openmw_cfg.rs` | config file |
 | `textures.rs` | missing texture report |
+| `tes3.rs` | reader for TES3 plugins (records and sub-records) |
+| `voices/` | voices step: dialogue records (`records.rs`), plan (`mod.rs`), text (`text.rs`), TTS and output (`generate.rs`), `voices.toml` (`config.rs`) |
 | `tools.rs` | external tools |
-| `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`) |
+| `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`) |
 | `downloads.rs` | the downloads cache: MD5 values and duplicates |
 | `json.rs` | serde helpers for JSON with mixed types |
 | `util/` | shared helpers: one file for each concern (errors, logging, paths, files, JSON files, URLs) |

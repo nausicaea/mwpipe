@@ -205,6 +205,36 @@ pub fn tes3cmd_clean(
     Ok(changed)
 }
 
+/// Encode audio (any format that ffmpeg reads) as a voice file of Morrowind: MP3, mono, CBR, 44 100 Hz.
+///
+/// Write a temporary file next to `target`, then rename it. Thus a stopped run leaves no damaged file.
+pub fn encode_mp3(audio: &[u8], target: &Path, bitrate: &str) -> Result<()> {
+    let program = bin("ffmpeg");
+    if which(&program).is_none() {
+        bail!("{program} is not installed (do you run mwpipe inside the container?)");
+    }
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let input = tempfile::NamedTempFile::new_in(dir).ctx(dir)?;
+    fs::write(input.path(), audio).ctx(input.path())?;
+    let tmp = target.with_extension("tmp.mp3");
+    let output = Command::new(&program)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(input.path())
+        .args(["-ac", "1", "-ar", "44100", "-codec:a", "libmp3lame", "-b:a", bitrate])
+        .arg(&tmp)
+        .output()
+        .map_err(|err| crate::util::Error::new(format!("{program}: {err}")))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&tmp);
+        let text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        match text.is_empty() {
+            true => bail!("ffmpeg failed with exit code {:?}", output.status.code()),
+            false => bail!("ffmpeg: {text}"),
+        }
+    }
+    fs::rename(&tmp, target).ctx(target)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -334,5 +364,35 @@ pub(crate) mod tests {
         assert!(!rules.exists());
         let expected = ["--non-interactive", "--log-level", "warn", "--game", "openmw", "sort", "--no-download"];
         assert_eq!(runner.calls.borrow()[0][1..], expected.map(String::from));
+    }
+
+    /// A WAV file: 0.1 s of stereo silence at 24 000 Hz, as a TTS service can send it.
+    fn wav() -> Vec<u8> {
+        let data = vec![0u8; 2400 * 4];
+        let mut out = b"RIFF".to_vec();
+        out.extend((36 + data.len() as u32).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        for value in [16u32, 0x0002_0001, 24000, 96000, 0x0010_0004] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(b"data");
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    #[rstest]
+    fn encode_mp3_writes_the_file_or_nothing(dir: TempDir) {
+        if which(&bin("ffmpeg")).is_none() {
+            return; // the container has ffmpeg; a development computer possibly not
+        }
+        let target = dir.path().join("x.mp3");
+        encode_mp3(&wav(), &target, "64k").unwrap();
+        let data = fs::read(&target).unwrap();
+        assert!(data.starts_with(b"ID3") || data.starts_with(&[0xff, 0xfb]) || data.starts_with(&[0xff, 0xf3]));
+        assert!(encode_mp3(b"not audio", &dir.path().join("y.mp3"), "64k").is_err());
+        let mut names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|e| file_name(&e.unwrap().path())).collect();
+        names.sort();
+        assert_eq!(names, ["x.mp3"]);
     }
 }

@@ -36,6 +36,7 @@ services:
     configs:
       - { source: overrides, target: /config/overrides.json }
       - { source: lumenaire, target: /config/lumenaire.toml }
+      - { source: voices, target: /config/voices.toml }
     secrets: [nexus_api_key]
     # Hardening: nothing but the mounts is writable, no capabilities, no privilege escalation.
     read_only: true
@@ -43,15 +44,31 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Optional TTS service for the voices step (./mwpipe.sh run --voices). Start it before mwpipe:
+  #   docker compose --profile tts up -d localai
+  # mwpipe reaches it at http://localai:8080/v1 (config/voices.toml). Any other server with the
+  # OpenAI-compatible /v1/audio/speech endpoint also works; then you do not need this service.
+  # For a GPU, use a GPU image of LocalAI and give the service the GPU (see the LocalAI documentation).
+  localai:
+    profiles: [tts]
+    image: localai/localai:latest-aio-cpu
+    environment:
+      MODELS_PATH: /models
+    volumes:
+      - { type: volume, source: localai-models, target: /models }
+
 volumes:
   cache:
   state:
+  localai-models:
 
 configs:
   overrides:
     file: ./config/overrides.json   # `content:` is rejected for a read_only service, so these are files
   lumenaire:
     file: ./config/lumenaire.toml
+  voices:
+    file: ./config/voices.toml
 
 secrets:
   nexus_api_key:

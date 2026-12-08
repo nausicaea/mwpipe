@@ -148,6 +148,11 @@ impl Settings {
         })
     }
 
+    /// The output of the voices step: the last data= directory, with the highest priority.
+    pub fn voices_dir(&self) -> PathBuf {
+        self.data_dir.join("GeneratedVoices")
+    }
+
     pub fn ensure_dirs(&self) -> Result<()> {
         for path in [&self.mods_dir, &self.generated_dir, &self.cache_dir, &self.state_dir, &self.downloads_dir] {
             fs::create_dir_all(path).ctx(path)?;
