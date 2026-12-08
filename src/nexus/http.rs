@@ -58,7 +58,8 @@ pub trait Http {
 
 /// Where to go after a redirect, and with which headers.
 ///
-/// Follow a redirect only to HTTPS. Send the API key again only to api.nexusmods.com.
+/// Follow a redirect only to HTTPS. Send the API key again only to api.nexusmods.com. Send an `authorization`
+/// header (the key of a TTS service) again only to the same host.
 pub fn redirect(url: &str, location: &str, headers: &[(String, String)]) -> Result<(String, Vec<(String, String)>)> {
     let base = UrlParts::split(url);
     let target = if location.contains("://") {
@@ -76,7 +77,12 @@ pub fn redirect(url: &str, location: &str, headers: &[(String, String)]) -> Resu
         bail!("The code does not follow a redirect that is not HTTPS: {}", redact(&target));
     }
     let keep_key = parts.hostname() == API_HOST;
-    let headers = headers.iter().filter(|(name, _)| keep_key || name != "apikey").cloned().collect();
+    let same_host = parts.hostname() == base.hostname();
+    let headers = headers
+        .iter()
+        .filter(|(name, _)| (keep_key || name != "apikey") && (same_host || name != "authorization"))
+        .cloned()
+        .collect();
     Ok((target, headers))
 }
 

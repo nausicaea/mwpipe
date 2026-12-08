@@ -203,6 +203,11 @@ fn redirects() {
     assert_eq!((url.as_str(), headers.len()), ("https://cdn.example/x", 0));
     let (url, headers) = redirect("https://api.nexusmods.com/v1/x", "/v1/y", &key).unwrap();
     assert_eq!((url.as_str(), headers), ("https://api.nexusmods.com/v1/y", key));
+    let bearer = vec![("authorization".to_string(), "Bearer KEY".to_string())];
+    let (_, headers) = redirect("https://tts.example/v1/x", "https://other.example/x", &bearer).unwrap();
+    assert!(headers.is_empty());
+    let (_, headers) = redirect("https://tts.example/v1/x", "/v1/y", &bearer).unwrap();
+    assert_eq!(headers, bearer);
 }
 
 #[test]
