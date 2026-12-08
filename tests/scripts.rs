@@ -475,6 +475,7 @@ fn tts_service_is_optional_and_the_image_stays_small() {
     let dockerfile = read("Dockerfile");
     // the TTS service sends MP3: ffmpeg (approximately 110 MiB) is not necessary
     assert!(!dockerfile.lines().any(|l| l.starts_with("RUN apk add") && l.contains("ffmpeg")));
+    assert!(dockerfile.contains("ENV CARGO_PROFILE_RELEASE_STRIP=true"));
 }
 
 #[test]

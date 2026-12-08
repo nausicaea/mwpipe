@@ -8,6 +8,8 @@
 FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS rust-tools
 # g++ is needed by delta_plugin's directxtex crate (C++ build script); the others are for plox and git deps.
 RUN apk add --no-cache g++ musl-dev openssl-dev openssl-libs-static git
+# Remove the debug symbols from the tools (approximately 5 MiB less in the image).
+ENV CARGO_PROFILE_RELEASE_STRIP=true
 # A git tag can move, so the build uses the commit of the tag. Renovate updates the tag and the commit together.
 # renovate: datasource=gitlab-tags depName=portmod/delta-plugin digest=commit
 ARG DELTA_PLUGIN_VERSION=0.25.3
