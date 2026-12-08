@@ -12,7 +12,6 @@ include = ["src/**", "data/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENS
 [[bin]]
 name = "mwpipe"
 path = "src/main.rs"
-doc = false # the library has the same name: document it only once
 
 [dependencies]
 base64 = "0.23.1"
