@@ -7,22 +7,21 @@
 //!   install     extract archives into ModData/<collection-name-slug>/, one data folder per mod
 //!   configure   rewrite data=, fallback-archive=, content=, groundcover= (+ fallback= if missing)
 //!   clean       (optional) tes3cmd clean on the collection plugins
-//!   sort        keep the load order of the collection, or sort with plox (see Pipeline::sort)
+//!   sort        keep the load order of the collection, or sort with plox (see Workspace::sort)
 //!   delta       delta_plugin merge  -> Generated/delta-merged.omwaddon
 //!   groundcover GOCoverify          -> Generated/deleted_groundcover.omwaddon, groundcover.omwaddon, meshes/
 //!   lightfix    Lumenaire           -> Generated/Lumenaire.omwaddon
 //!   textures    report textures that meshes use and no data folder or BSA provides (read-only, optional: --check-textures)
 //! ```
 
+mod openmw;
 mod plugins;
 mod steps;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use clap::ValueEnum;
@@ -31,13 +30,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::bail;
 use crate::collection::{Collection, Mod, Overrides};
+use crate::downloads::DownloadCache;
 use crate::nexus::{CollectionRef, Nexus};
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::Settings;
 use crate::tools::{Runner, SystemRunner};
-use crate::util::{
-    Context, Result, ext_lower, file_name, load_json, load_json_or_default, md5sum, save_json, sorted_dir,
-};
+use crate::util::{Result, load_json, load_json_or_default};
 
 pub use plugins::plugins_by_name;
 
@@ -101,7 +99,7 @@ impl std::str::FromStr for Step {
     }
 }
 
-/// How the `sort` step sets the plugin order (see `Pipeline::sort`).
+/// How the `sort` step sets the plugin order (see `Workspace::sort`).
 // The variants have no doc comments: clap would show them in --help.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum SortMode {
@@ -160,37 +158,6 @@ pub struct Manifest {
     pub mods: BTreeMap<String, Installed>,
 }
 
-/// The MD5 cache: archive name -> (size, mtime, MD5).
-/// A file that `dedupe_downloads` removed (or would remove), and the identical file that it kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Duplicate {
-    pub removed: PathBuf,
-    pub kept: PathBuf,
-}
-
-type Md5Cache = BTreeMap<String, CachedMd5>;
-
-/// An entry of the MD5 cache. The file stores it as the array `[size, mtime, md5]`.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(from = "(u64, f64, String)", into = "(u64, f64, String)")]
-struct CachedMd5 {
-    size: u64,
-    mtime: f64,
-    md5: String,
-}
-
-impl From<(u64, f64, String)> for CachedMd5 {
-    fn from((size, mtime, md5): (u64, f64, String)) -> Self {
-        CachedMd5 { size, mtime, md5 }
-    }
-}
-
-impl From<CachedMd5> for (u64, f64, String) {
-    fn from(entry: CachedMd5) -> Self {
-        (entry.size, entry.mtime, entry.md5)
-    }
-}
-
 /// Directory name for a collection in ModData: its name in lower case. Each run of other characters changes to '-'.
 pub fn collection_dir_name(name: &str) -> String {
     let mut out = String::new();
@@ -238,35 +205,39 @@ pub type ClientFactory = Box<dyn Fn() -> Result<Rc<dyn Nexus>>>;
 /// Lower-case plugin name -> file, in data order (OpenMW rule: later data directories have priority).
 pub type Plugins = IndexMap<String, PathBuf>;
 
-/// Runs the pipeline steps. `run` calls the steps in the order of `Step::ALL`.
-pub struct Pipeline {
+/// The parts of a pipeline that the openmw.cfg steps use (see `openmw.rs`). It has no Nexus client and no
+/// downloads cache.
+pub struct Workspace {
     pub settings: Settings,
     pub options: Options,
-    client_factory: Option<ClientFactory>,
-    client: Option<Rc<dyn Nexus>>, // made by client_factory on first use
-    runner: Rc<dyn Runner>,
     pub overrides: Overrides,
+    runner: Rc<dyn Runner>,
     pub current_file: PathBuf,
     pub manifest_file: PathBuf,
-    md5_cache_file: PathBuf,
-    md5_cache: Option<Md5Cache>,                  // loaded on first use
-    md5_index: Option<BTreeMap<String, PathBuf>>, // md5 -> archive in downloads_dir, rebuilt lazily
+}
+
+/// Runs the pipeline steps. `run` calls the steps in the order of `Step::ALL`.
+pub struct Pipeline {
+    pub ws: Workspace,
+    pub downloads: DownloadCache,
+    client_factory: Option<ClientFactory>,
+    client: Option<Rc<dyn Nexus>>, // made by client_factory on first use
 }
 
 impl Pipeline {
     pub fn new(settings: Settings, options: Options) -> Result<Self> {
         Ok(Pipeline {
-            overrides: load_json_or_default(&settings.overrides_file)?,
-            current_file: settings.state_dir.join("current.json"),
-            manifest_file: settings.state_dir.join("manifest.json"),
-            md5_cache_file: settings.cache_dir.join("md5-cache.json"),
-            settings,
-            options,
+            downloads: DownloadCache::new(&settings),
+            ws: Workspace {
+                overrides: load_json_or_default(&settings.overrides_file)?,
+                current_file: settings.state_dir.join("current.json"),
+                manifest_file: settings.state_dir.join("manifest.json"),
+                settings,
+                options,
+                runner: Rc::new(SystemRunner),
+            },
             client_factory: None,
             client: None,
-            runner: Rc::new(SystemRunner),
-            md5_cache: None,
-            md5_index: None,
         })
     }
 
@@ -276,11 +247,9 @@ impl Pipeline {
     }
 
     pub fn with_runner(mut self, runner: Rc<dyn Runner>) -> Self {
-        self.runner = runner;
+        self.ws.runner = runner;
         self
     }
-
-    // -- helpers -----------------------------------------------------------------------------------
 
     fn client(&mut self) -> Result<Rc<dyn Nexus>> {
         if let Some(client) = &self.client {
@@ -292,6 +261,45 @@ impl Pipeline {
         Ok(self.client.insert(factory()?).clone())
     }
 
+    /// The archive of a mod in the downloads cache. Find it by MD5, or by file name if the collection has no MD5.
+    fn find_archive(&mut self, module: &Mod) -> Result<Option<PathBuf>> {
+        let md5 = module.source.md5.as_deref().unwrap_or_default();
+        self.downloads.find(md5, &module.source.logical_filename)
+    }
+
+    // -- driver ------------------------------------------------------------------------------------
+
+    pub fn run(&mut self, steps: &[Step], reference: Option<&CollectionRef>) -> Result<()> {
+        self.ws.settings.ensure_dirs()?;
+        self.ws.check_installation(steps)?;
+        let mut stripped = false;
+        for step in Step::ALL.into_iter().filter(|s| steps.contains(s)) {
+            log::info!("== {step} ==");
+            if Step::POSTPROCESS.contains(&step) && !stripped {
+                self.ws.strip_generated()?;
+                stripped = true;
+            }
+            match step {
+                Step::Fetch => match reference {
+                    Some(reference) => self.fetch(reference)?,
+                    None => bail!("The fetch step needs a collection URL, an nxm link or a slug."),
+                },
+                Step::Download => self.download()?,
+                Step::Install => self.install()?,
+                Step::Configure => self.ws.configure()?,
+                Step::Clean => self.ws.clean()?,
+                Step::Sort => self.ws.sort()?,
+                Step::Delta => self.ws.delta()?,
+                Step::Groundcover => self.ws.groundcover()?,
+                Step::Lightfix => self.ws.lightfix()?,
+                Step::Textures => self.ws.textures()?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Workspace {
     pub fn current(&self) -> Result<Current> {
         match load_json(&self.current_file)? {
             Some(current) => Ok(current),
@@ -310,107 +318,6 @@ impl Pipeline {
             &self.overrides,
             self.options.include_optional,
         )
-    }
-
-    /// The archives in the downloads directory, sorted, without unfinished downloads.
-    fn download_files(&self) -> Vec<PathBuf> {
-        sorted_dir(&self.settings.downloads_dir)
-            .into_iter()
-            .filter(|f| f.is_file() && ext_lower(f) != ".part")
-            .collect()
-    }
-
-    /// Remove identical archives from the downloads directory.
-    ///
-    /// Return the duplicates. The code keeps the shortest name. If you give `only`, the code compares
-    /// only that file, and removes it if a twin exists. This method obeys --dry-run.
-    pub fn dedupe_downloads(&mut self, only: Option<&Path>) -> Result<Vec<Duplicate>> {
-        let mut by_size: IndexMap<u64, Vec<PathBuf>> = IndexMap::new();
-        for f in self.download_files() {
-            by_size.entry(fs::metadata(&f).ctx(&f)?.len()).or_default().push(f);
-        }
-        let shortest = |files: &mut dyn Iterator<Item = &PathBuf>| {
-            files.min_by_key(|f| (file_name(f).len(), file_name(f))).cloned().expect("a group has files")
-        };
-        let mut merged = Vec::new();
-        for files in by_size.values() {
-            if files.len() < 2 || only.is_some_and(|o| !files.iter().any(|f| f == o)) {
-                continue;
-            }
-            let mut by_md5: IndexMap<String, Vec<PathBuf>> = IndexMap::new();
-            for f in files {
-                by_md5.entry(self.md5(f)?).or_default().push(f.clone());
-            }
-            for group in by_md5.values() {
-                if group.len() < 2 || only.is_some_and(|o| !group.iter().any(|f| f == o)) {
-                    continue;
-                }
-                let (keep, drop) = match only {
-                    Some(only) => (shortest(&mut group.iter().filter(|f| *f != only)), vec![only.to_path_buf()]),
-                    None => {
-                        let keep = shortest(&mut group.iter());
-                        let drop = group.iter().filter(|f| **f != keep).cloned().collect();
-                        (keep, drop)
-                    }
-                };
-                for f in drop {
-                    let verb = if self.settings.dry_run { "would remove " } else { "removing " };
-                    log::info!("{verb}duplicate {} == {}", file_name(&f), file_name(&keep));
-                    if !self.settings.dry_run {
-                        fs::remove_file(&f).ctx(&f)?;
-                        self.md5_index = None; // the index can point at the removed file
-                    }
-                    merged.push(Duplicate { removed: f, kept: keep.clone() });
-                }
-            }
-        }
-        Ok(merged)
-    }
-
-    /// MD5 with a (size, mtime) cache. A new run does not hash the same archives again.
-    pub fn md5(&mut self, path: &Path) -> Result<String> {
-        let cache = match &mut self.md5_cache {
-            Some(cache) => cache,
-            None => self.md5_cache.insert(load_json_or_default(&self.md5_cache_file)?),
-        };
-        let meta = fs::metadata(path).ctx(path)?;
-        let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
-        let name = file_name(path);
-        if let Some(entry) = cache.get(&name)
-            && entry.size == meta.len()
-            && entry.mtime == mtime
-        {
-            return Ok(entry.md5.clone());
-        }
-        let digest = md5sum(path)?;
-        cache.insert(name, CachedMd5 { size: meta.len(), mtime, md5: digest.clone() });
-        save_json(&self.md5_cache_file, cache)?;
-        Ok(digest)
-    }
-
-    /// All files in the downloads cache, with the MD5 as key.
-    fn archives(&mut self) -> Result<&BTreeMap<String, PathBuf>> {
-        if self.md5_index.is_none() {
-            let mut index = BTreeMap::new();
-            for p in self.download_files() {
-                index.insert(self.md5(&p)?, p);
-            }
-            self.md5_index = Some(index);
-        }
-        Ok(self.md5_index.get_or_insert_default())
-    }
-
-    /// The archive of a mod in the downloads cache. Find it by MD5, or by file name if the collection has no MD5.
-    fn find_archive(&mut self, module: &Mod) -> Result<Option<PathBuf>> {
-        let md5 = module.source.md5.as_deref().unwrap_or_default().to_lowercase();
-        if !md5.is_empty() {
-            return Ok(self.archives()?.get(&md5).cloned());
-        }
-        let name = module.source.logical_filename.to_lowercase();
-        if name.is_empty() {
-            return Ok(None);
-        }
-        Ok(self.archives()?.values().find(|p| file_name(p).to_lowercase() == name).cloned())
     }
 
     pub fn load_cfg(&self) -> Result<OpenMWConfig> {
@@ -436,36 +343,5 @@ impl Pipeline {
             return Ok(());
         }
         cfg.save(&self.settings.openmw_cfg, Some(&self.settings.state_dir.join("backups")))
-    }
-
-    // -- driver ------------------------------------------------------------------------------------
-
-    pub fn run(&mut self, steps: &[Step], reference: Option<&CollectionRef>) -> Result<()> {
-        self.settings.ensure_dirs()?;
-        self.check_installation(steps)?;
-        let mut stripped = false;
-        for step in Step::ALL.into_iter().filter(|s| steps.contains(s)) {
-            log::info!("== {step} ==");
-            if Step::POSTPROCESS.contains(&step) && !stripped {
-                self.strip_generated()?;
-                stripped = true;
-            }
-            match step {
-                Step::Fetch => match reference {
-                    Some(reference) => self.fetch(reference)?,
-                    None => bail!("The fetch step needs a collection URL, an nxm link or a slug."),
-                },
-                Step::Download => self.download()?,
-                Step::Install => self.install()?,
-                Step::Configure => self.configure()?,
-                Step::Clean => self.clean()?,
-                Step::Sort => self.sort()?,
-                Step::Delta => self.delta()?,
-                Step::Groundcover => self.groundcover()?,
-                Step::Lightfix => self.lightfix()?,
-                Step::Textures => self.textures()?,
-            }
-        }
-        Ok(())
     }
 }

@@ -1,17 +1,20 @@
+use super::openmw::groundcover_enabled;
 use super::plugins::tests::{cat, stat, tes3};
-use super::steps::{groundcover_enabled, spec_hash};
+use super::steps::spec_hash;
 use super::*;
 use crate::openmw_cfg::quote;
 use crate::testutil::dir;
 use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, touch, write_json};
 use crate::tools;
 use crate::tools::tests::FnRunner;
-use crate::util::{hex, path_str, py_json};
+use crate::util::{file_name, hex, md5sum, path_str, py_json};
 use rstest::rstest;
 use serde_json::Value;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use std::fs;
+use std::path::Path;
 use tempfile::TempDir;
 
 #[test]
@@ -56,19 +59,19 @@ fn strip_generated_removes_only_generated_plugins(dir: TempDir) {
         groundcover: strings(&[tools::GROUNDCOVER_PLUGIN, "Mine.esp"]),
         ..Default::default()
     };
-    pipe.save_cfg(&cfg).unwrap();
-    pipe.strip_generated().unwrap();
-    let result = pipe.load_cfg().unwrap();
+    pipe.ws.save_cfg(&cfg).unwrap();
+    pipe.ws.strip_generated().unwrap();
+    let result = pipe.ws.load_cfg().unwrap();
     assert_eq!(result.content, ["Morrowind.esm", "Mod.esp"]);
     assert_eq!(result.groundcover, ["Mine.esp"]);
-    assert!(result.data.contains(&pipe.settings.generated_dir));
+    assert!(result.data.contains(&pipe.ws.settings.generated_dir));
 }
 
 #[rstest]
 fn clean_skips_lua_plugins_and_files_outside_moddata(dir: TempDir) {
     let runner = Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())));
     let pipe = pipeline(dir.path(), Options::default()).with_runner(runner.clone());
-    let module = pipe.settings.mods_dir.join("coll/mod");
+    let module = pipe.ws.settings.mods_dir.join("coll/mod");
     touch(&module.join("Plain.esp"), &tes3(&[]));
     touch(&module.join("Lua.esp"), &cat(&[tes3(&[]), b"LUAL".to_vec()]));
     touch(&module.join("Big.esm"), &tes3(&[]));
@@ -78,8 +81,8 @@ fn clean_skips_lua_plugins_and_files_outside_moddata(dir: TempDir) {
         content: strings(&["Plain.esp", "Lua.esp", "Big.esm", "Base.esp", "Unknown.esp"]),
         ..Default::default()
     };
-    pipe.save_cfg(&cfg).unwrap();
-    let (result, logs) = crate::util::capture_logs(|| pipe.clean());
+    pipe.ws.save_cfg(&cfg).unwrap();
+    let (result, logs) = crate::util::capture_logs(|| pipe.ws.clean());
     result.unwrap();
     let cleaned: Vec<String> = runner.calls.borrow().iter().map(|c| c.last().unwrap().clone()).collect();
     assert_eq!(cleaned, ["Plain.esp"]);
@@ -90,10 +93,10 @@ fn clean_skips_lua_plugins_and_files_outside_moddata(dir: TempDir) {
 #[rstest]
 fn register_requires_existing_generated_files(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
-    assert!(pipe.register(&["Missing.omwaddon"], &[]).is_err());
-    touch(&pipe.settings.generated_dir.join("Made.omwaddon"), b"x");
-    pipe.register(&["Made.omwaddon"], &[]).unwrap();
-    assert_eq!(pipe.load_cfg().unwrap().content, ["Made.omwaddon"]);
+    assert!(pipe.ws.register(&["Missing.omwaddon"], &[]).is_err());
+    touch(&pipe.ws.settings.generated_dir.join("Made.omwaddon"), b"x");
+    pipe.ws.register(&["Made.omwaddon"], &[]).unwrap();
+    assert_eq!(pipe.ws.load_cfg().unwrap().content, ["Made.omwaddon"]);
 }
 
 #[rstest]
@@ -101,21 +104,21 @@ fn register_in_dry_run_skips_the_file_check(dir: TempDir) {
     let mut s = settings(dir.path());
     s.dry_run = true;
     let pipe = Pipeline::new(s, Options::default()).unwrap();
-    let (result, logs) = crate::util::capture_logs(|| pipe.register(&["Missing.omwaddon"], &[]));
+    let (result, logs) = crate::util::capture_logs(|| pipe.ws.register(&["Missing.omwaddon"], &[]));
     result.unwrap();
     assert!(!logs.is_empty());
-    assert!(!pipe.settings.openmw_cfg.exists());
+    assert!(!pipe.ws.settings.openmw_cfg.exists());
 }
 
 /// In Docker, a game folder that is not mounted looks empty. Do not write an openmw.cfg without the masters.
 #[rstest]
 fn configure_stops_without_morrowind_esm(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
-    let err = pipe.configure().unwrap_err();
+    let err = pipe.ws.configure().unwrap_err();
     assert!(err.to_string().contains("Morrowind.esm is not in"), "{err}");
-    assert!(!pipe.settings.openmw_cfg.exists());
-    touch(&pipe.settings.morrowind_data.join("MORROWIND.ESM"), b"x"); // the check ignores the case of the name
-    pipe.check_morrowind_data().unwrap();
+    assert!(!pipe.ws.settings.openmw_cfg.exists());
+    touch(&pipe.ws.settings.morrowind_data.join("MORROWIND.ESM"), b"x"); // the check ignores the case of the name
+    pipe.ws.check_morrowind_data().unwrap();
 }
 
 #[rstest]
@@ -129,9 +132,9 @@ fn run_checks_the_installation_first(dir: TempDir) {
     assert!(result.unwrap_err().to_string().contains("No collection is fetched yet"));
     assert!(logs[0].1.contains("Morrowind.esm is not in"));
 
-    touch(&pipe.settings.morrowind_data.join("Morrowind.esm"), b"x");
-    touch(&pipe.settings.morrowind_data.join("Morrowind.bsa"), b"x");
-    let (result, logs) = crate::util::capture_logs(|| pipe.check_installation(&[Step::Configure]));
+    touch(&pipe.ws.settings.morrowind_data.join("Morrowind.esm"), b"x");
+    touch(&pipe.ws.settings.morrowind_data.join("Morrowind.bsa"), b"x");
+    let (result, logs) = crate::util::capture_logs(|| pipe.ws.check_installation(&[Step::Configure]));
     result.unwrap();
     let text: Vec<&str> = logs.iter().map(|(_, l)| l.as_str()).collect();
     let text = text.join("\n");
@@ -263,13 +266,15 @@ fn sort_rules_apply_only_with_sort_plox(dir: TempDir) {
     collection_with_order(&s, &["a.esm"]);
     let runner = Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())));
     let pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner.clone());
-    pipe.save_cfg(&pipe.load_cfg().unwrap()).unwrap();
-    let (result, logs) = crate::util::capture_logs(|| pipe.sort()); // auto: the collection's order is trusted
+    pipe.ws.save_cfg(&pipe.ws.load_cfg().unwrap()).unwrap();
+    let (result, logs) = crate::util::capture_logs(|| pipe.ws.sort()); // auto: the collection's order is trusted
     result.unwrap();
     assert!(runner.calls.borrow().is_empty());
     assert!(logs.iter().any(|(_, l)| l.contains("plox_rules ignored")));
     let opts = Options { sort_mode: SortMode::Plox, ..Options::default() };
-    crate::util::capture_logs(|| Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone()).sort()).0.unwrap();
+    crate::util::capture_logs(|| Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone()).ws.sort())
+        .0
+        .unwrap();
     assert_eq!(runner.calls.borrow().len(), 1);
     let rules = fs::read_to_string(s.cache_dir.join("plox/mlox").join(tools::PLOX_USER_RULES)).unwrap();
     assert_eq!(rules, "[Order]\na.esm\nb.esm\n");
@@ -309,7 +314,7 @@ fn collection_order_before_base_master_is_kept(dir: TempDir) {
     s.ensure_dirs().unwrap();
     write_json(&s.state_dir.join("manifest.json"), &json!({"_order": [path_str(&module)]}));
     let pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
-    crate::util::capture_logs(|| pipe.configure()).0.unwrap();
+    crate::util::capture_logs(|| pipe.ws.configure()).0.unwrap();
     assert_eq!(OpenMWConfig::load(&s.openmw_cfg).unwrap().content, order);
 }
 
@@ -326,7 +331,7 @@ fn groundcover_plugins_are_detected_and_moved_to_groundcover(dir: TempDir) {
     write_json(&s.config_dir.join("overrides.json"), &json!({"disable": ["Rem_Off.esp"]}));
     s.ensure_dirs().unwrap();
     write_json(&s.state_dir.join("manifest.json"), &json!({"_order": [path_str(&module)]}));
-    crate::util::capture_logs(|| Pipeline::new(s.clone(), Options::default()).unwrap().configure()).0.unwrap();
+    crate::util::capture_logs(|| Pipeline::new(s.clone(), Options::default()).unwrap().ws.configure()).0.unwrap();
     let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
     assert_eq!(cfg.groundcover, ["Rem_AC.esp"]);
     assert!(!cfg.content.contains(&"Rem_AC.esp".to_string()));
@@ -343,7 +348,8 @@ fn textures_step_reports_and_writes_list(dir: TempDir) {
     let mut cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
     cfg.data = vec![s.morrowind_data.clone(), module, s.generated_dir.clone()];
     cfg.save(&s.openmw_cfg, Some(&s.state_dir.join("backups"))).unwrap();
-    let (result, logs) = crate::util::capture_logs(|| Pipeline::new(s.clone(), Options::default()).unwrap().textures());
+    let (result, logs) =
+        crate::util::capture_logs(|| Pipeline::new(s.clone(), Options::default()).unwrap().ws.textures());
     result.unwrap();
     assert!(logs.iter().any(|(_, l)| l.contains("000 Facelift: 1 missing")));
     let listing = fs::read_to_string(s.state_dir.join("missing-textures.txt")).unwrap();
@@ -369,11 +375,11 @@ fn edited_revision_is_picked_up(dir: TempDir) {
         .unwrap()
         .with_client(Box::new(move || Ok(factory_client.clone() as Rc<dyn Nexus>)));
     crate::util::capture_logs(|| pipe.fetch(&reference)).0.unwrap();
-    assert_eq!(pipe.collection().unwrap().mods.len(), 1);
+    assert_eq!(pipe.ws.collection().unwrap().mods.len(), 1);
     mods.borrow_mut().push("Facelift");
     let (result, logs) = crate::util::capture_logs(|| pipe.fetch(&reference));
     result.unwrap();
-    let names: Vec<String> = pipe.collection().unwrap().mods.into_iter().map(|m| m.name).collect();
+    let names: Vec<String> = pipe.ws.collection().unwrap().mods.into_iter().map(|m| m.name).collect();
     assert_eq!(names, ["A", "Facelift"]);
     assert!(logs.iter().any(|(_, l)| l.contains("changed upstream")));
 }
@@ -401,15 +407,15 @@ fn bundled_file_expression_cannot_leave_the_bundle(dir: TempDir) {
 #[rstest]
 fn lumenaire_settings_prefer_the_user_file(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
-    let defaults = pipe.lumenaire_settings().unwrap();
+    let defaults = pipe.ws.lumenaire_settings().unwrap();
     assert_eq!(fs::read_to_string(&defaults).unwrap(), LUMENAIRE_DEFAULTS);
-    assert!(!defaults.starts_with(&pipe.settings.config_dir), "config is never written");
-    let mine = touch(&pipe.settings.config_dir.join("lumenaire.toml"), b"# mine");
-    assert_eq!(pipe.lumenaire_settings().unwrap(), mine);
+    assert!(!defaults.starts_with(&pipe.ws.settings.config_dir), "config is never written");
+    let mine = touch(&pipe.ws.settings.config_dir.join("lumenaire.toml"), b"# mine");
+    assert_eq!(pipe.ws.lumenaire_settings().unwrap(), mine);
     let runner = noop();
     let pipe = pipe.with_runner(runner);
-    touch(&pipe.settings.generated_dir.join(tools::LIGHTS_OUTPUT), b"x");
-    crate::util::capture_logs(|| pipe.lightfix()).0.unwrap();
+    touch(&pipe.ws.settings.generated_dir.join(tools::LIGHTS_OUTPUT), b"x");
+    crate::util::capture_logs(|| pipe.ws.lightfix()).0.unwrap();
 }
 
 #[test]
@@ -421,64 +427,4 @@ fn shipped_config_matches_bundled_defaults() {
     assert!(
         serde_json::from_str::<Value>(&fs::read_to_string(root.join("overrides.json")).unwrap()).unwrap().is_object()
     );
-}
-
-#[rstest]
-fn dedupe_downloads(dir: TempDir) {
-    let mut pipe = pipeline(dir.path(), Options::default());
-    let d = &pipe.settings.downloads_dir.clone();
-    touch(&d.join("Mod-1-0.7z"), b"same");
-    touch(&d.join("5-50-Mod-1-0.7z"), b"same");
-    touch(&d.join("other.7z"), b"different");
-    let merged = crate::util::capture_logs(|| pipe.dedupe_downloads(None)).0.unwrap();
-    let names: Vec<(String, String)> = merged.iter().map(|d| (file_name(&d.removed), file_name(&d.kept))).collect();
-    assert_eq!(names, [("5-50-Mod-1-0.7z".to_string(), "Mod-1-0.7z".to_string())]);
-    assert_eq!(crate::testutil::names_in(d), ["Mod-1-0.7z", "other.7z"]);
-}
-
-#[rstest]
-fn dedupe_dry_run_keeps_everything(dir: TempDir) {
-    let mut s = settings(dir.path());
-    s.dry_run = true;
-    s.ensure_dirs().unwrap();
-    touch(&s.downloads_dir.join("a.7z"), b"same");
-    touch(&s.downloads_dir.join("bb.7z"), b"same");
-    crate::util::capture_logs(|| Pipeline::new(s.clone(), Options::default()).unwrap().dedupe_downloads(None))
-        .0
-        .unwrap();
-    assert_eq!(fs::read_dir(&s.downloads_dir).unwrap().count(), 2);
-}
-
-#[rstest]
-fn fresh_download_identical_to_existing_is_merged(dir: TempDir) {
-    let mut pipe = pipeline(dir.path(), Options::default());
-    let d = pipe.settings.downloads_dir.clone();
-    touch(&d.join("Mod-1.7z"), b"same");
-    touch(&d.join("Mod-1-copy.7z"), b"same");
-    let kept = crate::util::capture_logs(|| pipe.dedupe_downloads(Some(&d.join("Mod-1-copy.7z")))).0.unwrap();
-    assert_eq!(kept.iter().map(|d| file_name(&d.kept)).collect::<Vec<_>>(), ["Mod-1.7z"]);
-    assert!(!d.join("Mod-1-copy.7z").exists());
-}
-
-#[rstest]
-fn md5_cache_keeps_its_format(dir: TempDir) {
-    let mut pipe = pipeline(dir.path(), Options::default());
-    let archive = touch(&pipe.settings.downloads_dir.join("a.7z"), b"abc");
-    let md5 = pipe.md5(&archive).unwrap();
-    let cache: Value = serde_json::from_str(&fs::read_to_string(&pipe.md5_cache_file).unwrap()).unwrap();
-    let entry = cache["a.7z"].as_array().unwrap();
-    assert_eq!((entry.len(), &entry[0], &entry[2]), (3, &serde_json::json!(3), &serde_json::json!(md5)));
-    assert!(entry[1].is_f64());
-}
-
-#[rstest]
-fn dedupe_downloads_updates_the_md5_index(dir: TempDir) {
-    let mut pipe = pipeline(dir.path(), Options::default());
-    let d = pipe.settings.downloads_dir.clone();
-    touch(&d.join("a.7z"), b"same");
-    touch(&d.join("b-copy.7z"), b"same"); // the index keeps the last file of a hash: this one
-    let md5 = pipe.md5(&d.join("a.7z")).unwrap();
-    assert_eq!(pipe.archives().unwrap()[&md5], d.join("b-copy.7z"));
-    crate::util::capture_logs(|| pipe.dedupe_downloads(None)).0.unwrap();
-    assert_eq!(pipe.archives().unwrap()[&md5], d.join("a.7z"));
 }

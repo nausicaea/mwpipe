@@ -171,13 +171,13 @@ pub fn fetch_archives(
         None => BTreeMap::new(),
     };
     index.extend(load_json_or_default::<BTreeMap<String, ArchiveRecord>>(index_file)?);
-    let downloads = pipe.settings.downloads_dir.clone();
+    let downloads = pipe.ws.settings.downloads_dir.clone();
     for module in mods.iter_mut() {
         let key = module.cache_key();
         if let Some(record) = index.get(&key) {
             let path = downloads.join(&record.file);
             if !record.file.is_empty() && path.is_file() {
-                let digest = pipe.md5(&path)?;
+                let digest = pipe.downloads.md5(&path)?;
                 if digest == record.md5 {
                     module.archive = Some(path);
                     module.md5 = Some(digest);
@@ -219,13 +219,13 @@ pub fn fetch_archives(
                 }
                 let _ = &name;
                 // same bytes under another name: keep one copy
-                match pipe.dedupe_downloads(Some(&dest))?.into_iter().next() {
+                match pipe.downloads.dedupe(Some(&dest))?.into_iter().next() {
                     Some(duplicate) => duplicate.kept,
                     None => dest,
                 }
             }
         };
-        let md5 = pipe.md5(&dest)?;
+        let md5 = pipe.downloads.md5(&dest)?;
         index.insert(key, ArchiveRecord { file: file_name(&dest), md5: md5.clone() });
         module.archive = Some(dest);
         module.md5 = Some(md5);

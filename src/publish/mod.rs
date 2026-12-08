@@ -226,7 +226,7 @@ fn install_build(
         .with_client(client_factory(client))
         .with_runner(runner.clone());
     current.dir = target.strip_prefix(&settings.state_dir).unwrap_or(&target).to_path_buf();
-    save_json(&pipe.current_file, &current)?;
+    save_json(&pipe.ws.current_file, &current)?;
     pipe.run(steps, None)
 }
 
@@ -330,7 +330,7 @@ pub fn build_collection(
         .with_client(client_factory(&client))
         .with_runner(runner.clone());
     scratch.ensure_dirs()?;
-    pipe.check_morrowind_data()?; // before the downloads: the load order needs Morrowind.esm
+    pipe.ws.check_morrowind_data()?; // before the downloads: the load order needs Morrowind.esm
     fs::create_dir_all(&out_dir).ctx(&out_dir)?;
 
     log::info!("== download ==");
@@ -347,17 +347,17 @@ pub fn build_collection(
     let draft = vortex_manifest(&vec![("name", name.clone())], &mods, &game, &[], &[]); // has the '+' picks that the install reads
     save_json(&draft_dir.join("collection.json"), &draft)?;
     let current = Current { slug: slug.clone(), game: game.clone(), name: name.clone(), ..Current::default() };
-    save_json(&pipe.current_file, &Current { dir: PathBuf::from("draft"), ..current.clone() })?;
+    save_json(&pipe.ws.current_file, &Current { dir: PathBuf::from("draft"), ..current.clone() })?;
     log::info!("== install, configure, sort (plox) ==");
     pipe.run(&[Step::Install, Step::Configure, Step::Sort], None)?;
-    let present = plugins_by_name(&pipe.load_cfg()?.data);
+    let present = plugins_by_name(&pipe.ws.load_cfg()?.data);
     for plugin in &parsed.disabled {
         if !present.contains_key(&plugin.to_lowercase()) {
             log::warn!("'- {plugin}' does not match a plugin of the listed mods (check the spelling)");
         }
     }
     // The base masters stay in the exported order, because a rule can put a plugin before Bloodmoon.esm.
-    let load_order = pipe.load_cfg()?.content;
+    let load_order = pipe.ws.load_cfg()?.content;
     let base: HashSet<String> = BASE_MASTERS.iter().map(|m| m.to_lowercase()).collect();
     let plugin_count = load_order.iter().filter(|c| !base.contains(&c.to_lowercase())).count();
     log::info!("plox load order: {plugin_count} plugins");

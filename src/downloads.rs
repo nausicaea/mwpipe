@@ -1,0 +1,253 @@
+//! The downloads cache: the mod archives in Settings.downloads_dir, with their MD5 values.
+//!
+//! The MD5 values are in Settings.cache_dir/md5-cache.json. A new run does not hash the same archives again.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+use crate::settings::Settings;
+use crate::util::{Context, Result, ext_lower, file_name, load_json_or_default, md5sum, save_json, sorted_dir};
+
+/// A file that `DownloadCache::dedupe` removed (or would remove), and the identical file that it kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Duplicate {
+    pub removed: PathBuf,
+    pub kept: PathBuf,
+}
+
+/// The MD5 cache: archive name -> (size, mtime, MD5).
+type Md5Cache = BTreeMap<String, CachedMd5>;
+
+/// An entry of the MD5 cache. The file stores it as the array `[size, mtime, md5]`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(from = "(u64, f64, String)", into = "(u64, f64, String)")]
+struct CachedMd5 {
+    size: u64,
+    mtime: f64,
+    md5: String,
+}
+
+impl From<(u64, f64, String)> for CachedMd5 {
+    fn from((size, mtime, md5): (u64, f64, String)) -> Self {
+        CachedMd5 { size, mtime, md5 }
+    }
+}
+
+impl From<CachedMd5> for (u64, f64, String) {
+    fn from(entry: CachedMd5) -> Self {
+        (entry.size, entry.mtime, entry.md5)
+    }
+}
+
+/// The archives in the downloads directory, found by MD5 or by file name.
+pub struct DownloadCache {
+    dir: PathBuf,
+    md5_cache_file: PathBuf,
+    dry_run: bool,
+    md5_cache: Option<Md5Cache>,                  // loaded on first use
+    md5_index: Option<BTreeMap<String, PathBuf>>, // md5 -> archive in dir, rebuilt lazily
+}
+
+impl DownloadCache {
+    pub fn new(settings: &Settings) -> Self {
+        DownloadCache {
+            dir: settings.downloads_dir.clone(),
+            md5_cache_file: settings.cache_dir.join("md5-cache.json"),
+            dry_run: settings.dry_run,
+            md5_cache: None,
+            md5_index: None,
+        }
+    }
+
+    /// The archives in the downloads directory, sorted, without unfinished downloads.
+    pub fn files(&self) -> Vec<PathBuf> {
+        sorted_dir(&self.dir).into_iter().filter(|f| f.is_file() && ext_lower(f) != ".part").collect()
+    }
+
+    /// Tell the cache that a file was added to the downloads directory.
+    pub fn added(&mut self) {
+        self.md5_index = None; // pick up the new file on the next lookup
+    }
+
+    /// MD5 with a (size, mtime) cache.
+    pub fn md5(&mut self, path: &Path) -> Result<String> {
+        let cache = match &mut self.md5_cache {
+            Some(cache) => cache,
+            None => self.md5_cache.insert(load_json_or_default(&self.md5_cache_file)?),
+        };
+        let meta = fs::metadata(path).ctx(path)?;
+        let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
+        let name = file_name(path);
+        if let Some(entry) = cache.get(&name)
+            && entry.size == meta.len()
+            && entry.mtime == mtime
+        {
+            return Ok(entry.md5.clone());
+        }
+        let digest = md5sum(path)?;
+        cache.insert(name, CachedMd5 { size: meta.len(), mtime, md5: digest.clone() });
+        save_json(&self.md5_cache_file, cache)?;
+        Ok(digest)
+    }
+
+    /// All files in the downloads directory, with the MD5 as key.
+    pub fn by_md5(&mut self) -> Result<&BTreeMap<String, PathBuf>> {
+        if self.md5_index.is_none() {
+            let mut index = BTreeMap::new();
+            for p in self.files() {
+                index.insert(self.md5(&p)?, p);
+            }
+            self.md5_index = Some(index);
+        }
+        Ok(self.md5_index.get_or_insert_default())
+    }
+
+    /// Find an archive by MD5. If the MD5 is empty, find it by file name (case is ignored).
+    pub fn find(&mut self, md5: &str, file_name_hint: &str) -> Result<Option<PathBuf>> {
+        let md5 = md5.to_lowercase();
+        if !md5.is_empty() {
+            return Ok(self.by_md5()?.get(&md5).cloned());
+        }
+        let name = file_name_hint.to_lowercase();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.by_md5()?.values().find(|p| file_name(p).to_lowercase() == name).cloned())
+    }
+
+    /// Remove identical archives from the downloads directory.
+    ///
+    /// Return the duplicates. The code keeps the shortest name. If you give `only`, the code compares
+    /// only that file, and removes it if a twin exists. This method obeys --dry-run.
+    pub fn dedupe(&mut self, only: Option<&Path>) -> Result<Vec<Duplicate>> {
+        let mut by_size: IndexMap<u64, Vec<PathBuf>> = IndexMap::new();
+        for f in self.files() {
+            by_size.entry(fs::metadata(&f).ctx(&f)?.len()).or_default().push(f);
+        }
+        let shortest = |files: &mut dyn Iterator<Item = &PathBuf>| {
+            files.min_by_key(|f| (file_name(f).len(), file_name(f))).cloned().expect("a group has files")
+        };
+        let mut merged = Vec::new();
+        for files in by_size.values() {
+            if files.len() < 2 || only.is_some_and(|o| !files.iter().any(|f| f == o)) {
+                continue;
+            }
+            let mut by_md5: IndexMap<String, Vec<PathBuf>> = IndexMap::new();
+            for f in files {
+                by_md5.entry(self.md5(f)?).or_default().push(f.clone());
+            }
+            for group in by_md5.values() {
+                if group.len() < 2 || only.is_some_and(|o| !group.iter().any(|f| f == o)) {
+                    continue;
+                }
+                let (keep, drop) = match only {
+                    Some(only) => (shortest(&mut group.iter().filter(|f| *f != only)), vec![only.to_path_buf()]),
+                    None => {
+                        let keep = shortest(&mut group.iter());
+                        let drop = group.iter().filter(|f| **f != keep).cloned().collect();
+                        (keep, drop)
+                    }
+                };
+                for f in drop {
+                    let verb = if self.dry_run { "would remove " } else { "removing " };
+                    log::info!("{verb}duplicate {} == {}", file_name(&f), file_name(&keep));
+                    if !self.dry_run {
+                        fs::remove_file(&f).ctx(&f)?;
+                        self.md5_index = None; // the index can point at the removed file
+                    }
+                    merged.push(Duplicate { removed: f, kept: keep.clone() });
+                }
+            }
+        }
+        Ok(merged)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use serde_json::Value;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::testutil::{dir, settings, touch};
+    use crate::util::capture_logs;
+
+    fn cache(dir: &Path) -> (DownloadCache, PathBuf) {
+        let s = settings(dir);
+        s.ensure_dirs().unwrap();
+        (DownloadCache::new(&s), s.downloads_dir)
+    }
+
+    #[rstest]
+    fn dedupe_downloads(dir: TempDir) {
+        let (mut cache, d) = cache(dir.path());
+        touch(&d.join("Mod-1-0.7z"), b"same");
+        touch(&d.join("5-50-Mod-1-0.7z"), b"same");
+        touch(&d.join("other.7z"), b"different");
+        let merged = capture_logs(|| cache.dedupe(None)).0.unwrap();
+        let names: Vec<(String, String)> = merged.iter().map(|d| (file_name(&d.removed), file_name(&d.kept))).collect();
+        assert_eq!(names, [("5-50-Mod-1-0.7z".to_string(), "Mod-1-0.7z".to_string())]);
+        assert_eq!(crate::testutil::names_in(&d), ["Mod-1-0.7z", "other.7z"]);
+    }
+
+    #[rstest]
+    fn dedupe_dry_run_keeps_everything(dir: TempDir) {
+        let mut s = settings(dir.path());
+        s.dry_run = true;
+        s.ensure_dirs().unwrap();
+        touch(&s.downloads_dir.join("a.7z"), b"same");
+        touch(&s.downloads_dir.join("bb.7z"), b"same");
+        capture_logs(|| DownloadCache::new(&s).dedupe(None)).0.unwrap();
+        assert_eq!(fs::read_dir(&s.downloads_dir).unwrap().count(), 2);
+    }
+
+    #[rstest]
+    fn fresh_download_identical_to_existing_is_merged(dir: TempDir) {
+        let (mut cache, d) = cache(dir.path());
+        touch(&d.join("Mod-1.7z"), b"same");
+        touch(&d.join("Mod-1-copy.7z"), b"same");
+        let kept = capture_logs(|| cache.dedupe(Some(&d.join("Mod-1-copy.7z")))).0.unwrap();
+        assert_eq!(kept.iter().map(|d| file_name(&d.kept)).collect::<Vec<_>>(), ["Mod-1.7z"]);
+        assert!(!d.join("Mod-1-copy.7z").exists());
+    }
+
+    #[rstest]
+    fn md5_cache_keeps_its_format(dir: TempDir) {
+        let (mut cache, d) = cache(dir.path());
+        let archive = touch(&d.join("a.7z"), b"abc");
+        let md5 = cache.md5(&archive).unwrap();
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&cache.md5_cache_file).unwrap()).unwrap();
+        let entry = stored["a.7z"].as_array().unwrap();
+        assert_eq!((entry.len(), &entry[0], &entry[2]), (3, &serde_json::json!(3), &serde_json::json!(md5)));
+        assert!(entry[1].is_f64());
+    }
+
+    #[rstest]
+    fn dedupe_downloads_updates_the_md5_index(dir: TempDir) {
+        let (mut cache, d) = cache(dir.path());
+        touch(&d.join("a.7z"), b"same");
+        touch(&d.join("b-copy.7z"), b"same"); // the index keeps the last file of a hash: this one
+        let md5 = cache.md5(&d.join("a.7z")).unwrap();
+        assert_eq!(cache.by_md5().unwrap()[&md5], d.join("b-copy.7z"));
+        capture_logs(|| cache.dedupe(None)).0.unwrap();
+        assert_eq!(cache.by_md5().unwrap()[&md5], d.join("a.7z"));
+    }
+
+    #[rstest]
+    #[case::by_md5("900150983CD24FB0D6963F7D28E17F72", "", Some("x.7z"))]
+    #[case::by_name("", "X.7Z", Some("x.7z"))]
+    #[case::md5_wins_over_name("00000000000000000000000000000000", "x.7z", None)]
+    #[case::nothing("", "", None)]
+    fn find_by_md5_or_name(dir: TempDir, #[case] md5: &str, #[case] name: &str, #[case] expected: Option<&str>) {
+        let (mut cache, d) = cache(dir.path());
+        touch(&d.join("x.7z"), b"abc");
+        touch(&d.join("y.7z.part"), b"abc"); // an unfinished download is never found
+        assert_eq!(cache.find(md5, name).unwrap(), expected.map(|n| d.join(n)));
+    }
+}
