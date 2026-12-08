@@ -39,14 +39,14 @@
       ],
     },
     {
-      // Git commit pins, which follow the head of a branch:
+      // Git commit pins, which follow the head of a branch (in the Dockerfile, and the mlox rules of plox):
       //   # renovate: datasource=git-refs depName=x packageName=<git url> branch=<branch>
-      //   ARG SOMETHING_COMMIT=<40 hex chars>
+      //   ARG SOMETHING_COMMIT=<40 hex chars>     (data/mlox-rules.txt: no "ARG ")
       customType: "regex",
-      managerFilePatterns: ["/(^|/)Dockerfile$/"],
+      managerFilePatterns: ["/(^|/)Dockerfile$/", "/(^|/)data/mlox-rules\\.txt$/"],
       datasourceTemplate: "git-refs",
       matchStrings: [
-        "# renovate: datasource=git-refs depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+ARG \\w+=(?<currentDigest>[a-f0-9]{40})",
+        "# renovate: datasource=git-refs depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+(?:ARG )?\\w+=(?<currentDigest>[a-f0-9]{40})",
       ],
     },
   ],
@@ -58,6 +58,14 @@
       matchPackageNames: ["modding-openmw/gocoverify", "modding-openmw/lumenaire"],
       prBodyNotes: [
         "GOCoverify and Lumenaire are downloaded from the GitLab CI artifacts of this tag. The renovate-hashes workflow adds a commit with their new SHA-256 values and starts the Docker build. Merge only if that commit is present and the Docker build job is green.",
+      ],
+    },
+    {
+      // The mlox rules of plox (ADR 0010): the pinned date and SHA-256 values change with each commit.
+      matchDatasources: ["git-refs"],
+      matchDepNames: ["mlox-rules"],
+      prBodyNotes: [
+        "The renovate-hashes workflow adds a commit with the new date and SHA-256 values in data/mlox-rules.txt. Merge only if that commit is present. Read the changes of the rules: they change the load order of `--sort plox`.",
       ],
     },
     {

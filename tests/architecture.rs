@@ -59,6 +59,7 @@ fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
       "publish", "settings", "textures", "tools"]
 )]
 #[case::downloads("downloads", &["pipeline", "publish", "modlist", "install", "nexus"])]
+#[case::mlox("mlox", &["pipeline", "publish", "modlist", "install", "tools", "downloads"])]
 #[case::openmw_steps("pipeline/openmw", &["nexus", "downloads", "archives", "install"])]
 fn module_does_not_use(#[case] module: &str, #[case] forbidden: &[&str]) {
     let mut errors = Vec::new();

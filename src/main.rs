@@ -11,6 +11,7 @@ mod downloads;
 mod fomod;
 mod install;
 mod json;
+mod mlox;
 mod modlist;
 mod nexus;
 mod openmw_cfg;

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::bail;
+use crate::mlox;
 use crate::util::{Context, Result, file_name, remove_tree, which};
 
 pub const DELTA_OUTPUT: &str = "delta-merged.omwaddon";
@@ -78,21 +79,32 @@ fn extra(var: &str) -> Vec<String> {
     std::env::var(var).ok().and_then(|v| shlex::split(&v)).unwrap_or_default()
 }
 
-pub fn plox_sort(runner: &dyn Runner, cfg: &Path, work_dir: &Path, dry_run: bool, rules: &[String]) -> Result<()> {
-    // plox downloads the mlox rules into ./mlox. Run it from a persistent (cache) directory.
+/// Sort the load order with plox and the pinned mlox rules of `source` (ADR 0010).
+pub fn plox_sort(
+    runner: &dyn Runner,
+    cfg: &Path,
+    work_dir: &Path,
+    dry_run: bool,
+    rules: &[String],
+    source: &dyn mlox::Source,
+) -> Result<()> {
+    log::info!("plox uses the mlox rules {}", source.describe());
+    // plox reads the rules from ./mlox. Run it from a persistent (cache) directory.
     if !dry_run {
-        fs::create_dir_all(work_dir).ctx(work_dir)?;
-        let rules_file = work_dir.join("mlox").join(PLOX_USER_RULES);
+        let rules_dir = work_dir.join("mlox");
+        fs::create_dir_all(&rules_dir).ctx(&rules_dir)?;
+        source.provide(&rules_dir)?;
+        let rules_file = rules_dir.join(PLOX_USER_RULES);
         if rules.is_empty() {
             let _ = fs::remove_file(&rules_file);
         } else {
-            fs::create_dir_all(work_dir.join("mlox")).ctx(work_dir)?;
             fs::write(&rules_file, rules.join("\n\n") + "\n").ctx(&rules_file)?;
         }
     }
+    // --no-download: plox uses the pinned rules, not the newest rules of the internet
     let cmd = [bin("plox")]
         .into_iter()
-        .chain(strings(&["--non-interactive", "--game", "openmw", "sort"]))
+        .chain(strings(&["--non-interactive", "--game", "openmw", "sort", "--no-download"]))
         .collect::<Vec<_>>();
     runner.run(&cmd, cfg, work_dir, dry_run)
 }
@@ -262,10 +274,12 @@ pub(crate) mod tests {
         let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
         let work = dir.path().join("work");
         let cfg = dir.path().join("openmw.cfg");
-        plox_sort(&runner, &cfg, &work, false, &["[Order]\na.esm\nb.esm".to_string()]).unwrap();
+        let source = crate::mlox::tests::NoRules;
+        plox_sort(&runner, &cfg, &work, false, &["[Order]\na.esm\nb.esm".to_string()], &source).unwrap();
         let rules = work.join("mlox").join(PLOX_USER_RULES);
         assert_eq!(fs::read_to_string(&rules).unwrap(), "[Order]\na.esm\nb.esm\n");
-        plox_sort(&runner, &cfg, &work, false, &[]).unwrap();
+        plox_sort(&runner, &cfg, &work, false, &[], &source).unwrap();
         assert!(!rules.exists());
+        assert!(runner.calls.borrow()[0].ends_with(&["sort".to_string(), "--no-download".to_string()]));
     }
 }

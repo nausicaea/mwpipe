@@ -327,6 +327,77 @@ fn a_new_7zip_version_gets_new_values_from_the_release_files() {
     assert!(urls.contains("https://github.com/ip7z/7zip/releases/download/26.07/7z2607-linux-arm64.tar.xz"));
 }
 
+/// A git repository with mlox rules files, and the pin file of this commit (date and hashes set to 0).
+fn mlox_rules(r: &HashRepo) -> (String, String) {
+    let rules = r.dir.path().join("mlox-rules");
+    fs::create_dir(&rules).unwrap();
+    fs::write(rules.join("mlox_base.txt"), "[Order]\na.esp\nb.esp\n").unwrap();
+    fs::write(rules.join("mlox_user.txt"), "[Order]\nc.esp\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&rules)
+            .env("GIT_COMMITTER_DATE", "2026-07-19T12:00:00Z")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "rules"]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    let zero = "0".repeat(64);
+    let pin = format!(
+        "# renovate: datasource=git-refs depName=mlox-rules packageName=x branch=main\n\
+         MLOX_RULES_COMMIT={commit}\nMLOX_RULES_DATE=0\nMLOX_BASE_SHA256={zero}\nMLOX_USER_SHA256={zero}\n"
+    );
+    fs::create_dir_all(r.repo().join("data")).unwrap();
+    fs::write(r.repo().join("data/mlox-rules.txt"), &pin).unwrap();
+    (format!("file://{}", rules.display()), pin)
+}
+
+impl HashRepo {
+    fn run_with(&self, env: &[(&str, &str)]) -> Output {
+        let home = self.dir.path().display().to_string();
+        let env: Vec<(&str, &str)> = [("HOME", home.as_str())].into_iter().chain(env.iter().copied()).collect();
+        sh(&root("docker/update-tool-hashes.sh"), &["HEAD"], &self.dir.path().join("bin"), &env, Some(&self.repo()))
+    }
+}
+
+#[test]
+fn a_new_mlox_commit_gets_its_date_and_hashes() {
+    let r = HashRepo::new();
+    let (url, _) = mlox_rules(&r);
+    let output = r.run_with(&[("MLOX_RULES_GIT", &url)]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = fs::read_to_string(r.repo().join("data/mlox-rules.txt")).unwrap();
+    assert!(text.contains("\nMLOX_RULES_DATE=2026-07-19\n"), "{text}");
+    assert!(text.contains(&format!("\nMLOX_BASE_SHA256={}\n", sha256_hex(b"[Order]\na.esp\nb.esp\n"))));
+    assert!(text.contains(&format!("\nMLOX_USER_SHA256={}\n", sha256_hex(b"[Order]\nc.esp\n"))));
+    assert_eq!(fs::read_to_string(r.dockerfile()).unwrap(), tool_dockerfile("1.0")); // no tool changed
+}
+
+#[test]
+fn an_unchanged_mlox_commit_keeps_its_values() {
+    let r = HashRepo::new();
+    let (_, pin) = mlox_rules(&r);
+    r.git(&["add", "data/mlox-rules.txt"]);
+    r.git(&["commit", "-qm", "pin"]);
+    let output = r.run_with(&[("MLOX_RULES_GIT", "file:///nonexistent")]); // no fetch is necessary
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(r.repo().join("data/mlox-rules.txt")).unwrap(), pin);
+}
+
+#[test]
+fn the_mlox_pin_file_is_a_git_refs_pin_for_renovate() {
+    let text = read("data/mlox-rules.txt");
+    assert!(text.contains("# renovate: datasource=git-refs depName=mlox-rules packageName=https://github.com/DanaePlays/mlox-rules branch=main\nMLOX_RULES_COMMIT="));
+    let workflow = read(".github/workflows/renovate-hashes.yml");
+    assert!(workflow.contains("data/mlox-rules.txt"), "the workflow must run when the pin changes");
+}
+
 #[test]
 fn no_version_change_changes_nothing() {
     let r = HashRepo::new();

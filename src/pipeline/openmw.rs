@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bail;
 use crate::collection::Collection;
+use crate::mlox;
 use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
 use crate::textures::{report as report_textures, scan_missing_textures};
 use crate::tools::{self};
@@ -242,12 +243,14 @@ impl Workspace {
             return Ok(());
         }
         let before = self.load_cfg()?;
+        let source = mlox::source()?;
         tools::plox_sort(
             self.runner.as_ref(),
             &self.settings.openmw_cfg,
             &self.settings.cache_dir.join("plox"),
             self.settings.dry_run,
             rules,
+            source.as_ref(),
         )?;
         let after = self.load_cfg()?;
         let sorted_lower = |cfg: &OpenMWConfig| {
