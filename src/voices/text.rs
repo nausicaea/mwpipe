@@ -18,23 +18,38 @@ static COMMA_BEFORE_END: LazyLock<Regex> = LazyLock::new(|| re(r"[,;:]([.!?])"))
 static SPACES: LazyLock<Regex> = LazyLock::new(|| re(r"\s{2,}"));
 static SENTENCE_START: LazyLock<Regex> = LazyLock::new(|| re(r"(^|[.!?]\s+)([a-z])"));
 
-/// Prepare the text of a line for the TTS service. `name` is the name of the speaker, if the step knows it.
-pub fn prepare_text(text: &str, name: Option<&str>, macros: &BTreeMap<String, String>) -> String {
+/// The text of a line for the TTS service, and the macros that it removed (as the text writes them, without
+/// `%PCName`, which is always removed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    pub text: String,
+    pub removed: Vec<String>,
+}
+
+/// Prepare the text of a line for the TTS service. `speaker` has the macros that the step knows from the speaker
+/// (lower case, without `%`: "name", "race", "class", "faction", "rank"); they have priority over `macros`.
+pub fn prepare_text(text: &str, speaker: &BTreeMap<String, String>, macros: &BTreeMap<String, String>) -> Prepared {
+    let mut removed = Vec::new();
     let text = text.replace(['@', '#'], "");
     let text = PCNAME_BETWEEN.replace_all(&text, ",");
     let text = PCNAME.replace_all(&text, " ");
     let text = MACRO.replace_all(&text, |caps: &Captures| {
         let key = caps[1].to_lowercase();
-        match name.filter(|n| key == "name" && !n.is_empty()) {
-            Some(name) => name.to_string(),
-            None => macros.get(&key).cloned().unwrap_or_default(),
+        let value = speaker.get(&key).filter(|v| !v.is_empty()).or_else(|| macros.get(&key));
+        match value.filter(|v| !v.is_empty()) {
+            Some(value) => value.clone(),
+            None => {
+                removed.push(caps[0].to_string());
+                String::new()
+            }
         }
     });
     let text = SPACE_BEFORE_PUNCT.replace_all(&text, "$1");
     let text = COMMA_BEFORE_END.replace_all(&text, "$1");
     let text = SPACES.replace_all(&text, " ");
     let text = text.trim().trim_start_matches([',', ';', ':', '.', '!', '?', ' ']);
-    SENTENCE_START.replace_all(text, |caps: &Captures| format!("{}{}", &caps[1], caps[2].to_uppercase())).into_owned()
+    let text = SENTENCE_START.replace_all(text, |caps: &Captures| format!("{}{}", &caps[1], caps[2].to_uppercase()));
+    Prepared { text: text.into_owned(), removed }
 }
 
 #[cfg(test)]
@@ -51,14 +66,27 @@ mod tests {
     #[case::pcname_case("Greetings, %pcname.", None, "Greetings.")]
     #[case::race("Another %PCRace, I see.", None, "Another outlander, I see.")]
     #[case::removed("Go, %PCCrimeLevel.", None, "Go.")]
-    #[case::name("I am %Name.", Some("Fargoth"), "I am Fargoth.")]
+    #[case::name("I am %Name.", Some(("name", "Fargoth")), "I am Fargoth.")]
     #[case::no_name("I am %Name.", None, "I am.")]
+    #[case::faction("Expelled from the %Faction.", Some(("faction", "Fighters Guild")), "Expelled from the Fighters Guild.")]
+    #[case::speaker_first("A fine %Cell.", Some(("cell", "Balmora")), "A fine Balmora.")]
     #[case::cell("Welcome to %Cell.", None, "Welcome to here.")]
     #[case::unknown("A %Foo b.", None, "A b.")]
     #[case::spaces("  Hello   there .  ", None, "Hello there.")]
     #[case::capitals("yes. no! maybe? fine.", None, "Yes. No! Maybe? Fine.")]
-    fn prepare(#[case] text: &str, #[case] name: Option<&str>, #[case] expected: &str) {
+    fn prepare(#[case] text: &str, #[case] speaker: Option<(&str, &str)>, #[case] expected: &str) {
         let macros = DEFAULT_MACROS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        assert_eq!(prepare_text(text, name, &macros), expected);
+        let speaker = speaker.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(prepare_text(text, &speaker, &macros).text, expected);
+    }
+
+    #[test]
+    fn removed_macros_are_reported_as_written() {
+        let macros = DEFAULT_MACROS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let found = prepare_text("Hi, %PCName. You left the %Faction, %Name.", &BTreeMap::new(), &macros);
+        assert_eq!(
+            (found.text.as_str(), found.removed),
+            ("Hi. You left the.", vec!["%Faction".into(), "%Name".into()])
+        );
     }
 }

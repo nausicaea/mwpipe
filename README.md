@@ -290,8 +290,11 @@ For a test run, set `limit` in `[lines]` (for example `limit = 50`): the step th
 texts, with one line of each voice first. The next run continues from the cache.
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
 removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
-whose speaker it cannot find. It removes `%PCName` from the text and replaces the other text macros
-(see `[macros]` in `config/voices.toml`).
+whose speaker it cannot find. It removes `%PCName` from the text. It replaces `%Name`, `%Race`, `%Class`,
+`%Faction` and `%Rank` with the names of the game if it knows them from the speaker: one character, the race of
+the file, or the conditions of the line. It replaces the other text macros with the values of `[macros]` in
+`config/voices.toml`. The log lists the macros that have no value (thus mwpipe removes them), with the number of
+texts and an example line. Add a value for them to `[macros]` if a sentence is not complete without them.
 
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 The design is in [docs/design/voices.md](docs/design/voices.md).

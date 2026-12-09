@@ -45,7 +45,9 @@ default = "original"
 [actors]
 # "caius cosades" = "caius"
 
-# Replacements for text macros. %PCName is always removed. "" removes the macro.
+# Replacements for text macros. %PCName is always removed. "" removes the macro. mwpipe fills %Name, %Race,
+# %Class, %Faction and %Rank from the speaker when it knows them; a value here is for the other files. The log
+# lists the macros that have no value, with an example line.
 [macros]
 # "%PCRace" = "outlander"
 # "%PCClass" = "traveler"

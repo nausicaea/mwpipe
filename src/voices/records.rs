@@ -78,6 +78,17 @@ pub struct Npc {
     pub sex: Sex,
     pub faction: String,
     pub class: String,
+    /// The rank in its faction (NPDT), if it has a faction.
+    pub rank: Option<u8>,
+}
+
+/// The display names of the races, classes and factions, and the rank names of the factions. IDs in lower case.
+#[derive(Debug, Default)]
+pub struct Names {
+    pub races: HashMap<String, String>,
+    pub classes: HashMap<String, String>,
+    pub factions: HashMap<String, String>,
+    pub ranks: HashMap<String, Vec<String>>,
 }
 
 /// The last version of each line, NPC and creature in a load order.
@@ -99,6 +110,7 @@ pub struct LoadOrder {
     pub named: HashSet<String>,
     /// The actors that a script or a dialogue result can move to another cell (AiTravel, PositionCell, ...).
     pub moving: HashSet<String>,
+    pub names: Names,
 }
 
 impl LoadOrder {
@@ -232,7 +244,8 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
     // exterior grid position -> (name, region ID); actor -> places
     let mut exteriors: HashMap<(i32, i32), (String, String)> = HashMap::new();
     let mut places: HashMap<String, Vec<Place>> = HashMap::new();
-    let wanted: [&[u8; 4]; 8] = [b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT", b"CELL", b"REGN", b"LEVC"];
+    let wanted: [&[u8; 4]; 11] =
+        [b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT", b"CELL", b"REGN", b"LEVC", b"RACE", b"CLAS", b"FACT"];
     for path in plugins {
         let mut kind = Kind::Topic;
         let mut topic = String::new();
@@ -244,6 +257,20 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
             let map = fields(data);
             let deleted = flags & DELETED != 0 || map.contains_key(&b"DELE"[..]);
             match tag {
+                b"RACE" | b"CLAS" | b"FACT" => {
+                    let id = field(&map, b"NAME").to_lowercase();
+                    let name = field(&map, b"FNAM");
+                    let names = &mut order.names;
+                    match tag {
+                        b"RACE" => names.races.insert(id, name),
+                        b"CLAS" => names.classes.insert(id, name),
+                        _ => {
+                            let ranks = subrecords(data).filter(|(t, _)| *t == b"RNAM").map(|(_, b)| zstring(b));
+                            names.ranks.insert(id.clone(), ranks.collect());
+                            names.factions.insert(id, name)
+                        }
+                    };
+                }
                 b"REGN" => {
                     regions.insert(field(&map, b"NAME").to_lowercase(), field(&map, b"FNAM").to_lowercase());
                 }
@@ -318,12 +345,20 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                         order.creatures.insert(actor);
                     } else {
                         let flag = map.get(&b"FLAG"[..]).and_then(|f| f.first().copied()).unwrap_or(0);
+                        // NPDT: 52 bytes with the rank at 46, or 12 bytes (auto-calculated) with the rank at 4
+                        let rank = map.get(&b"NPDT"[..]).and_then(|d| match d.len() {
+                            52 => d.get(46).copied(),
+                            12 => d.get(4).copied(),
+                            _ => None,
+                        });
+                        let faction = field(&map, b"ANAM").to_lowercase();
                         let npc = Npc {
                             actor: actor.clone(),
                             name: field(&map, b"FNAM"),
                             race: field(&map, b"RNAM").to_lowercase(),
                             sex: if flag & 1 != 0 { Sex::Female } else { Sex::Male },
-                            faction: field(&map, b"ANAM").to_lowercase(),
+                            rank: rank.filter(|_| !faction.is_empty()),
+                            faction,
                             class: field(&map, b"CNAM").to_lowercase(),
                         };
                         order.npcs.insert(actor, npc);
@@ -564,6 +599,40 @@ pub(crate) mod tests {
         ];
         let order = read_load_order(&[plugin(&dir.path().join("a.esp"), &records)]).unwrap();
         assert_eq!(order.moving, HashSet::from(["guard".to_string()]));
+    }
+
+    #[rstest]
+    fn reads_the_names_and_the_ranks(dir: TempDir) {
+        let mut npdt = vec![0u8; 52];
+        npdt[46] = 2;
+        let mut auto = vec![0u8; 12];
+        auto[4] = 1;
+        let ranked = |actor: &str, npdt: &[u8]| {
+            record(b"NPC_", &[(b"NAME", &z(actor)), (b"RNAM", &z("Nord")), (b"ANAM", &z("Guild")), (b"NPDT", npdt)])
+        };
+        let records = [
+            record(b"RACE", &[(b"NAME", &z("Dark Elf")), (b"FNAM", &z("Dunmer"))]),
+            record(b"CLAS", &[(b"NAME", &z("Trader Service")), (b"FNAM", &z("Trader"))]),
+            record(
+                b"FACT",
+                &[
+                    (b"NAME", &z("Guild")),
+                    (b"FNAM", &z("Fighters Guild")),
+                    (b"RNAM", &z("Associate")),
+                    (b"RNAM", &z("Apprentice")),
+                ],
+            ),
+            ranked("full", &npdt),
+            ranked("auto", &auto),
+            record(b"NPC_", &[(b"NAME", &z("free")), (b"RNAM", &z("Nord")), (b"NPDT", &auto)]),
+        ];
+        let order = read_load_order(&[plugin(&dir.path().join("a.esp"), &records)]).unwrap();
+        assert_eq!(order.names.races["dark elf"], "Dunmer");
+        assert_eq!(order.names.classes["trader service"], "Trader");
+        assert_eq!(order.names.factions["guild"], "Fighters Guild");
+        assert_eq!(order.names.ranks["guild"], ["Associate", "Apprentice"]);
+        let ranks: Vec<Option<u8>> = ["full", "auto", "free"].iter().map(|a| order.npcs[*a].rank).collect();
+        assert_eq!(ranks, [Some(2), Some(1), None]);
     }
 
     #[rstest]

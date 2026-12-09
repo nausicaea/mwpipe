@@ -89,7 +89,7 @@ impl Workspace {
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(&data_dirs, &archives), &vcfg, &base);
-        let (jobs, mut missing) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
+        let (jobs, mut missing, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
                 "voices: {} creature lines skipped (set 'creature' in [voices], or the creature in [actors])",
@@ -108,6 +108,7 @@ impl Workspace {
             );
         }
         voices::report(&plan, &jobs);
+        voices::report_macros(&removed);
         if self.settings.dry_run {
             log::info!("[dry-run] voices: no files generated");
             return Ok(());

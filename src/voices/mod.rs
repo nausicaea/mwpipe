@@ -26,7 +26,7 @@ use crate::util::{Result, file_name, resolve_ci, sorted_dir, walk_files};
 
 use config::{ORIGINAL, VoiceConfig};
 use generate::{Job, cache_key};
-use records::{Info, Kind, LoadOrder, Npc, Sex, read_load_order};
+use records::{Info, Kind, LoadOrder, Names, Npc, Sex, read_load_order};
 
 /// A directory below Sound/Vo/AIV, as lower-case parts. A target adds the info ID as the last part.
 pub type Dir = Vec<String>;
@@ -328,6 +328,47 @@ fn reference_name(directory: &[String], cfg: &VoiceConfig) -> Option<String> {
     }
 }
 
+/// A text macro that the step removed, because it has no value: how the lines write it, the number of texts,
+/// and one line as an example.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemovedMacro {
+    pub written: String,
+    pub texts: usize,
+    pub example: String,
+}
+
+/// Lower-case macro name (without `%`) -> its use.
+pub type RemovedMacros = BTreeMap<String, RemovedMacro>;
+
+/// The macros that the speaker of a target gives: one NPC (a line for one actor, or an actor directory), or else
+/// the race of the directory and the conditions of the line. The values are the display names of the game.
+fn speaker_macros(info: &Info, directory: &[String], speaker: Option<&Npc>, names: &Names) -> BTreeMap<String, String> {
+    let condition = |value: &str| Some(value.to_string()).filter(|v| !v.is_empty() && v != "ffff");
+    let (race, class, faction) = match speaker {
+        Some(npc) => (condition(&npc.race), condition(&npc.class), condition(&npc.faction)),
+        None => {
+            let race = match directory {
+                [race, _, ..] if race != "creature" => condition(race),
+                _ => condition(&info.race),
+            };
+            (race, condition(&info.class), condition(&info.faction))
+        }
+    };
+    let mut values = BTreeMap::new();
+    let mut put = |key: &str, value: Option<&String>| {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            values.insert(key.to_string(), value.clone());
+        }
+    };
+    put("name", speaker.map(|n| &n.name));
+    put("race", race.and_then(|r| names.races.get(&r)));
+    put("class", class.and_then(|c| names.classes.get(&c)));
+    put("faction", faction.as_ref().and_then(|f| names.factions.get(f)));
+    let rank = speaker.and_then(|n| n.rank).zip(faction.as_ref());
+    put("rank", rank.and_then(|(rank, f)| names.ranks.get(f).and_then(|r| r.get(rank as usize))));
+    values
+}
+
 /// A reference name (an actor ID, or "race/sex") -> the name of its voice and the hash of its clip. The copies of a
 /// character have the voice of the first ID (`cloning::merge_copies`).
 pub type ReferenceHashes = HashMap<String, (String, String)>;
@@ -342,10 +383,11 @@ pub fn make_jobs(
     order: &LoadOrder,
     cfg: &VoiceConfig,
     references: &ReferenceHashes,
-) -> (IndexMap<Dir, Job>, BTreeMap<String, Vec<String>>) {
+) -> (IndexMap<Dir, Job>, BTreeMap<String, Vec<String>>, RemovedMacros) {
     let mut jobs = IndexMap::new();
     let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut texts: HashMap<(String, String), String> = HashMap::new();
+    let mut removed = RemovedMacros::new();
+    let mut texts: HashMap<(String, BTreeMap<String, String>), String> = HashMap::new();
     for (target, info) in &plan.targets {
         let directory = &target[..target.len() - 1];
         let missing_name =
@@ -371,17 +413,46 @@ pub fn make_jobs(
             [first, _, actor, ..] if first != "creature" => order.npcs.get(actor),
             _ => None,
         });
-        let memo = (info.id.clone(), speaker.map(|s| s.actor.clone()).unwrap_or_default());
-        let text = texts
-            .entry(memo)
-            .or_insert_with(|| text::prepare_text(&info.text, speaker.map(|s| s.name.as_str()), &cfg.macros));
+        let values = speaker_macros(info, directory, speaker, &order.names);
+        let text = texts.entry((info.id.clone(), values)).or_insert_with_key(|(_, values)| {
+            let prepared = text::prepare_text(&info.text, values, &cfg.macros);
+            let mut seen = HashSet::new();
+            for written in prepared.removed {
+                let key = written.trim_start_matches('%').to_lowercase();
+                if !seen.insert(key.clone()) {
+                    continue; // count each macro once for each text
+                }
+                let entry = removed.entry(key).or_insert_with(|| RemovedMacro {
+                    written: written.clone(),
+                    texts: 0,
+                    example: info.text.clone(),
+                });
+                entry.texts += 1;
+            }
+            prepared.text
+        });
         if text.is_empty() {
             continue;
         }
         let key = cache_key(cfg, &key_voice, text);
         jobs.insert(target.clone(), Job { path: target.clone(), voice, text: text.clone(), key });
     }
-    (jobs, missing)
+    (jobs, missing, removed)
+}
+
+/// Log the text macros that the step removed, so that the user can give them a value in `[macros]`.
+pub fn report_macros(removed: &RemovedMacros) {
+    if removed.is_empty() {
+        return;
+    }
+    log::info!(
+        "voices: these text macros have no value, thus mwpipe removes them. To give a value, add them to [macros] \
+         in voices.toml, for example \"{}\" = \"...\":",
+        removed.values().next().map(|m| m.written.as_str()).unwrap_or_default()
+    );
+    for m in removed.values() {
+        log::info!("voices:   {:<14} {:>6} texts, for example: {}", m.written, m.texts, m.example);
+    }
 }
 
 /// Log the counts of the plan, and the files and characters for each voice.
@@ -464,7 +535,7 @@ mod tests {
 
     fn person(actor: &str, race: &str, sex: Sex, faction: &str, class: &str) -> Npc {
         let s = |t: &str| t.to_string();
-        Npc { actor: s(actor), name: s(actor), race: s(race), sex, faction: s(faction), class: s(class) }
+        Npc { actor: s(actor), name: s(actor), race: s(race), sex, faction: s(faction), class: s(class), rank: None }
     }
 
     fn order(infos: Vec<Info>, creatures: &[&str]) -> LoadOrder {
@@ -650,7 +721,7 @@ a = \"hero\"\n"),
         let order = order(infos, &["mudcrab"]);
         let cfg = cfg("[voices]\n\"nord/m\" = \"nm\"\n[actors]\na = \"hero\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let (jobs, missing) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let (jobs, missing, _) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
         let found: Vec<(String, &str, &str)> =
             jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.text.as_str())).collect();
         assert_eq!(found, [("nord/m/a/1".to_string(), "hero", "I am a.")]);
@@ -670,7 +741,7 @@ a = \"hero\"\n"),
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
         let entry = |name: &str, voice: &str, hash: &str| (name.to_string(), (voice.to_string(), hash.to_string()));
         let references = HashMap::from([entry("a", "a", "h1"), entry("dark elf/m", "dark elf/m", "h2")]);
-        let (jobs, missing) = make_jobs(&plan, &order, &cfg, &references);
+        let (jobs, missing, _) = make_jobs(&plan, &order, &cfg, &references);
         let found: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.voice.as_str())).collect();
         assert_eq!(
             found,
@@ -690,7 +761,7 @@ a = \"hero\"\n"),
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
         let hash = || ("a".to_string(), "h1".to_string());
         let references = HashMap::from([("a".to_string(), hash()), ("e".to_string(), hash())]);
-        let (jobs, _) = make_jobs(&plan, &order, &cfg, &references);
+        let (jobs, _, _) = make_jobs(&plan, &order, &cfg, &references);
         let mut found: Vec<(String, &str, &str)> =
             jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.key.as_str())).collect();
         found.sort();
@@ -699,6 +770,66 @@ a = \"hero\"\n"),
             found,
             [("nord/m/a/1".into(), "original:a", key.as_str()), ("nord/m/e/1".into(), "original:a", &key)]
         );
+    }
+
+    fn names() -> Names {
+        let map = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Names {
+            races: map(&[("nord", "Nord"), ("dark elf", "Dark Elf")]),
+            classes: map(&[("commoner", "Commoner"), ("trader", "Trader")]),
+            factions: map(&[("guild", "Fighters Guild")]),
+            ranks: HashMap::from([("guild".to_string(), vec!["Associate".to_string(), "Apprentice".to_string()])]),
+        }
+    }
+
+    #[rstest]
+    #[case::race_dir(&["nord", "m"], None, &[], &[("race", "Nord")])]
+    #[case::conditions(&["dark elf", "m"], None, &[("faction", "guild"), ("class", "trader")], &[("class", "Trader"), ("faction", "Fighters Guild"), ("race", "Dark Elf")])]
+    #[case::no_faction(&["nord", "m"], None, &[("faction", "ffff")], &[("race", "Nord")])]
+    #[case::one_npc(&["nord", "f", "b"], Some("b"), &[("class", "trader")], &[("class", "Commoner"), ("faction", "Fighters Guild"), ("name", "b"), ("race", "Nord"), ("rank", "Apprentice")])]
+    #[case::creature(&["creature", "mudcrab"], None, &[], &[])]
+    fn the_speaker_gives_the_macros(
+        #[case] directory: &[&str],
+        #[case] actor: Option<&str>,
+        #[case] conditions: &[(&str, &str)],
+        #[case] expected: &[(&str, &str)],
+    ) {
+        let mut npc = person("b", "nord", Sex::Female, "guild", "commoner");
+        npc.rank = Some(1);
+        let directory: Vec<String> = directory.iter().map(|d| d.to_string()).collect();
+        let values = speaker_macros(&line("1", conditions), &directory, actor.map(|_| &npc), &names());
+        let expected: BTreeMap<String, String> = expected.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(values, expected);
+    }
+
+    #[test]
+    fn jobs_fill_the_macros_and_report_the_removed_ones() {
+        let infos = vec![
+            line("1", &[("faction", "guild"), ("text", "You left the %Faction.")]),
+            line("2", &[("race", "nord"), ("sex", "m"), ("text", "A %Race of %Foo and %Foo.")]),
+            line("3", &[("race", "dark elf"), ("text", "Hello %Name.")]),
+        ];
+        let mut order = order(infos, &[]);
+        order.names = names();
+        let cfg = cfg("[voices]\ndefault = \"n\"\n");
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        let (jobs, _, removed) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let mut texts: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.text.as_str())).collect();
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                ("dark elf/f/3".to_string(), "Hello."),
+                ("dark elf/m/3".to_string(), "Hello."),
+                ("nord/f/1".to_string(), "You left the Fighters Guild."),
+                ("nord/m/2".to_string(), "A Nord of and."),
+            ]
+        );
+        let found: Vec<(&str, &str, usize)> =
+            removed.iter().map(|(k, m)| (k.as_str(), m.written.as_str(), m.texts)).collect();
+        // %Foo twice in one text; the two files of line 3 share one text
+        assert_eq!(found, [("foo", "%Foo", 1), ("name", "%Name", 1)]);
+        assert_eq!(removed["name"].example, "Hello %Name.");
     }
 
     #[rstest]

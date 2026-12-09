@@ -148,8 +148,11 @@ VoV plays one file for each info ID. The file cannot know the text of a macro, f
 | --- | --- |
 | `%PCName` | Remove it, and remove the punctuation around it. "Greetings, %PCName." becomes "Greetings." |
 | `%PCRace`, `%PCClass`, `%PCRank`, `%NextPCRank` | Replace with a neutral word ("outlander", "friend") from a table in `voices.toml`. |
-| `%Name` | The name of the speaker, if the file has one speaker (an actor line or an actor directory). Otherwise remove it. |
-| `%Race`, `%Class`, `%Faction`, `%Rank`, `%Cell` | Replace with the word from the `[macros]` table (default: remove; `%Cell` becomes "here"). |
+| `%Name`, `%Race`, `%Class`, `%Faction`, `%Rank` | The display name (FNAM of the NPC, RACE, CLAS, FACT; the rank name of FACT) from the speaker. One speaker (an actor line or an actor directory): its values; `%Rank` is its rank in its faction (NPDT). Else: the race of the file, and the class and faction conditions of the line. Without a value, the word from the `[macros]` table (default: remove). |
+| `%Cell` and other macros | The word from the `[macros]` table (default: remove; `%Cell` becomes "here"). |
+
+The log lists each macro that the step removes, with the number of texts and an example line, so that the user
+can add a value to `[macros]`.
 
 A `skip_macros` option skips all lines with macros instead.
 
