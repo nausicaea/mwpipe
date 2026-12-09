@@ -1,3 +1,16 @@
+## v1.6.0 (2026-12-09)
+
+### Feat
+
+- **voices**: add an optional step that makes Voices of Vvardenfell files (#36)
+- **plox**: add --log-level warn flag to plox sort command (#63)
+- **plox**: sort with mlox rules pinned to a commit (#62)
+
+### Fix
+
+- **tools**: stop plugin names from becoming tes3cmd options or patterns (#61)
+- path checks, download limits and URL redaction from the security audit (#58)
+
 ## v1.5.1 (2026-12-08)
 
 ### Fix
