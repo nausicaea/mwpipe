@@ -1,6 +1,6 @@
 [package]
 name = "mwpipe"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Install a Nexus Mods collection for OpenMW and run delta_plugin, GOCoverify and Lumenaire."

@@ -1,3 +1,9 @@
+## v1.6.1 (2026-12-09)
+
+### Refactor
+
+- split long functions and share the game path normalisation (#65)
+
 ## v1.6.0 (2026-12-09)
 
 ### Feat

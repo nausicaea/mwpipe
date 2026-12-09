@@ -6,11 +6,11 @@
 # "mp3"): LocalAI, TTS-WebUI (OpenAI TTS API extension), Kokoro-FastAPI, OpenVINO Model Server, ... The example is
 # the LocalAI service of the `tts` profile in compose.yaml. For a server on the host, use
 # http://host.docker.internal:<port>/v1.
-endpoint = "http://localai:8080/v1"
+endpoint = "http://host.docker.internal:8080/v1"
 # The voice "original" (below) needs a model that clones a voice from a reference clip. For LocalAI, install
 # one first, for example: local-ai models install qwen3-tts-llamacpp
-model = "qwen3-tts-llamacpp"
-concurrency = 2          # requests at the same time
+model = "audio-cpp-indextts-2.5"
+concurrency = 4          # requests at the same time
 timeout = 300            # seconds for one line
 # An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
 # Never put it in this file.
@@ -18,10 +18,11 @@ timeout = 300            # seconds for one line
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed
 greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more)
-skip_macros = false        # true: skip all lines with text macros (%PCRace, %Name, ...). A list, for example
+skip_macros = ["%Name", "%Class", "%Rank", "%Faction", "%NextPCRank"]
+                           # true: skip all lines with text macros (%PCRace, %Name, ...). A list, for example
                            # ["%Name", "%Class", "%Rank"]: skip the texts where a listed macro has no value
 player_ranks = true        # a file for each rank of the player for lines with %PCRank or %NextPCRank
-limit = 0                  # the most texts that one run makes (0: no limit). For a test, for example 50:
+limit = 50                 # the most texts that one run makes (0: no limit). For a test, for example 50:
                            # one line of each voice first. The next run continues from the cache.
 
 # The voice for each race and sex. The race is the race ID in lower case ("dark elf", "high elf", "wood elf",
@@ -55,8 +56,9 @@ default = "original"
 # "%PCClass" = "traveler"
 # "%PCRank" = "friend"
 # "%PCNextRank" = "a higher rank"
-# "%PCCrimeLevel" = "the"   # "Pay the court the gold"
 # "%Cell" = "here"
+"%CrimeGoldTurnIn" = "the"   # "Pay the gold to the court..."
+"%PCCrimeLevel" = "the"      # "Pay the court the gold..."
 
 # The voice "original": mwpipe joins voiced lines of the game into one WAV clip (24 kHz, mono) for each voice,
 # with the words of the lines, and gives it to the TTS service.
