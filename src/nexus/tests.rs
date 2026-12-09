@@ -129,8 +129,8 @@ fn mod_files_parses_v1_and_tolerates_errors() {
     let file = ModFile { file_id: Some(FileId(1)), name: Some("A".into()), ..ModFile::default() };
     assert_eq!(c.mod_files("morrowind", ModId(5)), vec![file]);
     assert!(http.urls()[0].contains("/v1/games/morrowind/mods/5/files.json"));
-    assert!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", ModId(5)).is_empty());
-    assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", ModId(5)).is_empty());
+    assert_eq!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", ModId(5)), []);
+    assert_eq!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", ModId(5)), []);
 }
 
 #[rstest]

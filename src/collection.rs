@@ -313,6 +313,7 @@ impl Mod {
             name: entry.name.unwrap_or_else(|| format!("mod{index}")),
             source: entry.source,
             optional: entry.optional,
+            #[allow(clippy::cast_possible_truncation)] // collection.json has whole numbers; Vortex writes them as floats
             phase: entry.phase as i64,
             choices,
             hashes: typed(&entry.hashes).unwrap_or_default(),

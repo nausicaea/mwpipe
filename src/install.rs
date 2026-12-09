@@ -400,7 +400,7 @@ mod tests {
 
     fn with_data(folders: &[&str]) -> Mod {
         let mut module = Mod::new(0, "Mod");
-        module.overrides.data = Some(folders.iter().map(|f| f.to_string()).collect());
+        module.overrides.data = Some(folders.iter().map(ToString::to_string).collect());
         module
     }
 

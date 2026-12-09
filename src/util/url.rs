@@ -1,5 +1,7 @@
 //! URLs, as Python's `urllib.parse` splits and encodes them.
 
+use std::fmt::Write as _;
+
 /// The parts of a URL, as Python's `urllib.parse.urlsplit` gives them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UrlParts {
@@ -102,7 +104,7 @@ pub fn quote(text: &str, safe: &str) -> String {
         if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) || safe.as_bytes().contains(&byte) {
             out.push(byte as char);
         } else {
-            out.push_str(&format!("%{byte:02X}"));
+            let _ = write!(out, "%{byte:02X}");
         }
     }
     out
@@ -117,7 +119,7 @@ pub fn unquote(text: &str) -> String {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             let digit = |b: u8| (b as char).to_digit(16);
             if let (Some(high), Some(low)) = (digit(bytes[i + 1]), digit(bytes[i + 2])) {
-                out.push((high * 16 + low) as u8);
+                out.push(u8::try_from(high * 16 + low).expect("two hex digits"));
                 i += 3;
                 continue;
             }

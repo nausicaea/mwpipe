@@ -170,31 +170,28 @@ pub(super) fn make_bundle_with(out_dir: &Path, seven: Option<PathBuf>) -> Result
     for stale in ["collection.7z", "collection.zip"] {
         let _ = fs::remove_file(out_dir.join(stale));
     }
-    match seven {
-        Some(seven) => {
-            let output = Command::new(&seven)
-                .args(["a", "-t7z", "-bso0", "-bsp0", &file_name(&bundle), "collection.json"])
-                .current_dir(out_dir)
-                .output()
-                .map_err(|err| Error::new(format!("7z failed: {err}")))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let stderr: Vec<char> = stderr.trim().chars().collect();
-                let tail: String = stderr[stderr.len().saturating_sub(300)..].iter().collect();
-                bail!("7z failed: {tail}");
-            }
+    if let Some(seven) = seven {
+        let output = Command::new(&seven)
+            .args(["a", "-t7z", "-bso0", "-bsp0", &file_name(&bundle), "collection.json"])
+            .current_dir(out_dir)
+            .output()
+            .map_err(|err| Error::new(format!("7z failed: {err}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr: Vec<char> = stderr.trim().chars().collect();
+            let tail: String = stderr[stderr.len().saturating_sub(300)..].iter().collect();
+            bail!("7z failed: {tail}");
         }
-        None => {
-            let source = out_dir.join("collection.json");
-            let data = fs::read(&source).ctx(&source)?;
-            let file = fs::File::create(&bundle).ctx(&bundle)?;
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            let zip_err = |err: zip::result::ZipError| Error::new(format!("{}: {err}", bundle.display()));
-            zip.start_file("collection.json", options).map_err(zip_err)?;
-            zip.write_all(&data).ctx(&bundle)?;
-            zip.finish().map_err(zip_err)?;
-        }
+    } else {
+        let source = out_dir.join("collection.json");
+        let data = fs::read(&source).ctx(&source)?;
+        let file = fs::File::create(&bundle).ctx(&bundle)?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let zip_err = |err: zip::result::ZipError| Error::new(format!("{}: {err}", bundle.display()));
+        zip.start_file("collection.json", options).map_err(zip_err)?;
+        zip.write_all(&data).ctx(&bundle)?;
+        zip.finish().map_err(zip_err)?;
     }
     Ok(bundle)
 }

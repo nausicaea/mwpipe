@@ -166,7 +166,7 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
         if let Some(rest) = line.strip_prefix('!') {
             match rest.split_once('<').map(|(a, b)| (a.trim(), b.trim())) {
                 Some((first, second)) if !first.is_empty() && !second.is_empty() => {
-                    rules.push(format!("[Order]\n{first}\n{second}"))
+                    rules.push(format!("[Order]\n{first}\n{second}"));
                 }
                 _ => errors.push(format!("line {number}: '!' needs 'first.esp < second.esp'")),
             }

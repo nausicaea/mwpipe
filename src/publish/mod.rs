@@ -248,6 +248,7 @@ pub struct BuildResult {
 }
 
 /// Build a collection from a mod list. Then upload it, or (with install_steps) install it into the real setup.
+#[allow(clippy::needless_pass_by_value)] // the caller gives its handles to the build
 pub fn build_collection(
     settings: &Settings,
     client: Rc<dyn Nexus>,

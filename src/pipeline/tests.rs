@@ -106,7 +106,7 @@ fn register_in_dry_run_skips_the_file_check(dir: TempDir) {
     let pipe = Pipeline::new(s, Options::default()).unwrap();
     let (result, logs) = crate::util::capture_logs(|| pipe.ws.register(&["Missing.omwaddon"], &[]));
     result.unwrap();
-    assert!(!logs.is_empty());
+    assert_ne!(logs, []);
     assert!(!pipe.ws.settings.openmw_cfg.exists());
 }
 

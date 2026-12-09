@@ -80,6 +80,8 @@ impl DownloadCache {
     }
 
     /// MD5 with a (size, mtime) cache.
+    // The cache file stores mtime as a float (the Python format). The same file gives the same float.
+    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
     pub fn md5(&mut self, path: &Path) -> Result<String> {
         let cache = match &mut self.md5_cache {
             Some(cache) => cache,
@@ -150,13 +152,12 @@ impl DownloadCache {
                 if group.len() < 2 || only.is_some_and(|o| !group.iter().any(|f| f == o)) {
                     continue;
                 }
-                let (keep, drop) = match only {
-                    Some(only) => (shortest(&mut group.iter().filter(|f| *f != only)), vec![only.to_path_buf()]),
-                    None => {
-                        let keep = shortest(&mut group.iter());
-                        let drop = group.iter().filter(|f| **f != keep).cloned().collect();
-                        (keep, drop)
-                    }
+                let (keep, drop) = if let Some(only) = only {
+                    (shortest(&mut group.iter().filter(|f| *f != only)), vec![only.to_path_buf()])
+                } else {
+                    let keep = shortest(&mut group.iter());
+                    let drop = group.iter().filter(|f| **f != keep).cloned().collect();
+                    (keep, drop)
                 };
                 for f in drop {
                     let verb = if self.dry_run { "would remove " } else { "removing " };

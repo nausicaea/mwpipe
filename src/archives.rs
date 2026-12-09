@@ -40,6 +40,7 @@ fn too_large(archive: &Path, limit: u64) -> Error {
 }
 
 /// A size in GiB as a short number (0.5, 10).
+#[allow(clippy::cast_precision_loss)] // only for display, with 6 decimals
 pub fn gib(bytes: u64) -> String {
     let value = bytes as f64 / GIB as f64;
     let text = format!("{value:.6}");
@@ -55,12 +56,12 @@ pub(crate) fn run_limited(cmd: &[String], dest: &Path, limit: u64, poll: Duratio
     unsafe {
         command.pre_exec(move || {
             let mut current = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut current) != 0 {
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut current) != 0 {
                 return Err(io::Error::last_os_error());
             }
             let cap = if current.rlim_max == libc::RLIM_INFINITY { limit } else { limit.min(current.rlim_max) };
             let new = libc::rlimit { rlim_cur: cap as libc::rlim_t, rlim_max: current.rlim_max };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &new) != 0 {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const new) != 0 {
                 return Err(io::Error::last_os_error());
             }
             libc::signal(libc::SIGXFSZ, libc::SIG_DFL); // stop the extractor, do not only fail the write
@@ -107,15 +108,15 @@ pub(crate) fn is_p7zip(banner: &str) -> bool {
 ///
 /// The Docker image has the official 7-Zip, which is safe. p7zip is possible when mwpipe runs outside Docker.
 fn seven_zip_is_safe(binary: &Path) -> bool {
-    let mut cache = SEVEN_ZIP_OK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = SEVEN_ZIP_OK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cache = cache.get_or_insert_with(HashMap::new);
     *cache.entry(binary.to_path_buf()).or_insert_with(|| {
+        // If mwpipe cannot identify the binary, it does not use it.
         let banner = Command::new(binary)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-            .unwrap_or_else(|_| "p7zip".to_string()); // cannot identify it: do not use it
+            .map_or_else(|_| "p7zip".to_string(), |out| String::from_utf8_lossy(&out.stdout).into_owned());
         let safe = !is_p7zip(&banner);
         if !safe {
             log::warn!(
@@ -425,7 +426,7 @@ mod tests {
     #[rstest]
     fn zip_fallback_checks_the_sizes_in_the_headers(dir: TempDir) {
         let archive = dir.path().join("bomb.zip");
-        let zeros = "\0".repeat(2 * LIMIT as usize);
+        let zeros = "\0".repeat(2 * usize::try_from(LIMIT).unwrap());
         make_zip(&archive, &[("zeros.bin", zeros.as_str())]);
         assert!(fs::metadata(&archive).unwrap().len() < LIMIT);
         let dest = dir.path().join("out");

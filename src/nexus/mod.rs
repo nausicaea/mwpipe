@@ -445,7 +445,6 @@ impl NexusClient {
             match status {
                 429 if attempt + 1 < retries => {
                     (self.sleep)(Duration::from_secs(30 * u64::from(attempt + 1)));
-                    continue;
                 }
                 401 => return Err(Error::api("Nexus rejected the API key (401).", 401)),
                 403 => {
@@ -492,11 +491,8 @@ impl Nexus for NexusClient {
         }
         let rev = result.data.and_then(|d| d.collection_revision).unwrap_or_default();
         let link = &rev.download_link;
-        let link_url = if link.contains("://") {
-            link.to_string()
-        } else {
-            format!("{API_ROOT}/{}", link.trim_start_matches('/'))
-        };
+        let link_url =
+            if link.contains("://") { link.clone() } else { format!("{API_ROOT}/{}", link.trim_start_matches('/')) };
         let links: ArchiveLinks = self.api_as(&link_url, None, None)?;
         let first = links.download_links.into_iter().next().or(links.download_link).filter(|m| !m.uri.is_empty());
         let Some(mirror) = first else {

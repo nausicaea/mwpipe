@@ -103,7 +103,7 @@ fn build_never_touches_the_real_moddata(#[from(env)] e: Env) {
     touch(&e.settings.mods_dir.join("my-test-list/000 Mod/keep.txt"), b"mine"); // what `mwpipe run` installed
     run_build(&e, MOD1, &no_upload("My Test List")).1.unwrap();
     assert_eq!(rglob(&e.settings.mods_dir, None), ["keep.txt"]);
-    assert!(!rglob(&e.settings.state_dir.join("builds/my-test-list/ModData"), Some(".esp")).is_empty());
+    assert_ne!(rglob(&e.settings.state_dir.join("builds/my-test-list/ModData"), Some(".esp")), [] as [String; 0]);
 }
 
 #[rstest]
@@ -217,7 +217,7 @@ fn end_to_end(#[from(env)] e: Env) {
     // The collection.json of the bundle is what `mwpipe run` reads back: ids and load order stay.
     let coll = Collection::load(&out.join("collection.json"), &Overrides::default(), false).unwrap();
     assert_eq!(coll.plugin_order().unwrap(), order);
-    assert_eq!(coll.mods.iter().map(|m| m.key()).collect::<Vec<_>>(), ["1-10", "2-20"]);
+    assert_eq!(coll.mods.iter().map(crate::collection::Mod::key).collect::<Vec<_>>(), ["1-10", "2-20"]);
 }
 
 #[rstest]
@@ -375,7 +375,7 @@ fn direct_mod_and_cached_rerun(#[from(env)] e: Env) {
     let mods = client.sent.borrow()[1].2["collection_manifest"]["mods"].clone();
     assert_eq!(mods[1]["source"]["type"], "direct");
     assert_eq!(mods[1]["name"], "some-tool");
-    assert!(mods[1]["source"]["logical_filename"].as_str().unwrap().ends_with(".zip")); // found from the content
+    assert!(mods[1]["source"]["logical_filename"].as_str().unwrap().to_ascii_lowercase().ends_with(".zip")); // found from the content
     let client = client_with(Box::new(|_: &str, _: &Path| panic!("must use the cache")));
     build_with(&e, &client, quiet(), text, &no_upload("With Direct")).unwrap();
 }
@@ -487,10 +487,10 @@ fn zip_bundle_roundtrip(dir: TempDir) {
 
 #[rstest]
 fn seven_zip_command(dir: TempDir) {
+    use std::os::unix::fs::PermissionsExt;
     let out = dir.path().join("out");
     touch(&out.join("collection.json"), b"{}");
     let script = touch(&dir.path().join("bin/7z"), b"#!/bin/sh\necho \"$PWD $*\" > ../args.txt\n");
-    use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let bundle = make_bundle_with(&out, Some(script)).unwrap();
     assert_eq!(file_name(&bundle), "collection.7z");

@@ -470,7 +470,8 @@ mod tests {
         let limit = 1 << 20;
         let tree = dir.path().join("tree");
         touch(&tree.join("big.bsa"), &vec![0u8; (limit / 3) as usize]);
-        let copies: String = (0..5).map(|i| format!(r#"<file source="big.bsa" destination="c{i}.bsa"/>"#)).collect();
+        let copies =
+            (0..5).map(|i| format!(r#"<file source="big.bsa" destination="c{i}.bsa"/>"#)).collect::<Vec<_>>().concat();
         let xml = format!("<config><requiredInstallFiles>{copies}</requiredInstallFiles></config>");
         let config = touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes());
         assert!(FomodInstaller::new(&config, &[], limit).unwrap().install(&dir.path().join("mod")).is_err());

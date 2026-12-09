@@ -1,5 +1,6 @@
 //! Tests for the shell scripts and for the security settings in compose.yaml, the Dockerfile and the workflows.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
-/// `docker info` writes $FAKE_INFO (the runtime type); other commands are logged with the IDs.
+/// `docker info` writes `$FAKE_INFO` (the runtime type); other commands are logged with the IDs.
 const FAKE_DOCKER: &str = "#!/bin/sh\n[ \"$1\" = info ] && { printf \"%s\\n\" \"${FAKE_INFO:-}\"; exit 0; }\n\
     printf \"%s\\n\" \"$*\" >> \"$FAKE_LOG\"\nprintf \"PUID=%s PGID=%s\\n\" \"$PUID\" \"$PGID\" >> \"$FAKE_LOG\"\n";
 /// Every download is "data". The first match of `case` can change that.
@@ -30,7 +31,10 @@ fn executable(path: &Path, body: &str) {
 }
 
 fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(data).iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 /// Run `sh script args` with only the given environment, and PATH with `bin` first.
@@ -170,7 +174,7 @@ static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Run the fetch script with a fake curl. `arch` "" leaves TARGETARCH unset.
 fn fetch(curl: Option<&str>, args: &[&str], arch: &str) -> Output {
-    let _lock = FETCH.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = FETCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
     if let Some(body) = curl {
         executable(&dir.path().join("curl"), &format!("#!/bin/sh\n{body}"));
