@@ -72,6 +72,7 @@ mod tests {
     #[case::race("Another %PCRace, I see.", None, "Another outlander, I see.")]
     #[case::removed("Go, %PCCrimeLevel.", None, "Go.")]
     #[case::next_rank("You will never be %PCNextRank.", None, "You will never be a higher rank.")]
+    #[case::promotion("You are now a %NextPCRank.", None, "You are now a.")]
     #[case::name("I am %Name.", Some(("name", "Fargoth")), "I am Fargoth.")]
     #[case::no_name("I am %Name.", None, "I am.")]
     #[case::faction("Expelled from the %Faction.", Some(("faction", "Fighters Guild")), "Expelled from the Fighters Guild.")]

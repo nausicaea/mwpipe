@@ -14,7 +14,8 @@ pub const DEFAULT_MACROS: &[(&str, &str)] = &[
     ("pcrace", "outlander"),
     ("pcclass", "traveler"),
     ("pcrank", "friend"),
-    ("pcnextrank", "a higher rank"),
+    ("pcnextrank", "a higher rank"), // "you will never be %PCNextRank"
+    ("nextpcrank", ""),              // "You are now a %NextPCRank in the Imperial Cult": no word fits
     ("pccrimelevel", ""),
     ("name", ""),
     ("race", ""),

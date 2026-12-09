@@ -160,9 +160,20 @@ fn names_in(line: &str, out: &mut HashSet<String>) {
     }
 }
 
-/// The actors that the movement commands of a script text move. `runners` are the actors that run the text.
-/// `source` names the script or the dialogue result in `out` (actor -> the first source that moves it).
-fn moved_by(text: &str, runners: &[String], source: &str, out: &mut HashMap<String, String>) {
+/// The actors that the movement commands of a script text move to another cell. `runners` are the actors that
+/// run the text. `outside` are the actors with a reference in an exterior cell. `source` names the script or the
+/// dialogue result in `out` (actor -> the first source that moves it).
+///
+/// `PositionCell`, `AiFollowCell` and `AiEscortCell` move the actor to another cell, and `AiFollow player` takes it
+/// through doors with the player. `AiTravel`, `AiEscort`, `Position`, `MoveWorld` and `AiFollow` of another actor
+/// keep it in its cell: only in an exterior can it walk into the next cells.
+fn moved_by(
+    text: &str,
+    runners: &[String],
+    source: &str,
+    outside: &HashSet<String>,
+    out: &mut HashMap<String, String>,
+) {
     let mut add = |actor: String| {
         out.entry(actor).or_insert_with(|| source.to_string());
     };
@@ -170,21 +181,29 @@ fn moved_by(text: &str, runners: &[String], source: &str, out: &mut HashMap<Stri
         c.get(a).or_else(|| c.get(b)).map(|m| m.as_str().trim().to_lowercase())
     };
     for cmd in MOVE.captures_iter(text) {
-        if cmd[3].to_lowercase().starts_with("place") {
-            text_of(&cmd, 4, 5).into_iter().for_each(&mut add); // the object that the command puts into the world
+        let command = cmd[3].to_lowercase();
+        let argument = text_of(&cmd, 4, 5);
+        if command.starts_with("place") {
+            argument.into_iter().for_each(&mut add); // the object that the command puts into the world
             continue;
         }
-        match text_of(&cmd, 1, 2) {
-            Some(subject) if subject != "player" => add(subject),
-            Some(_) => {} // the player moves
-            None => runners.iter().cloned().for_each(&mut add),
-        }
+        let other_cell = match command.as_str() {
+            "positioncell" | "aifollowcell" | "aiescortcell" => true,
+            "aifollow" => argument.as_deref() == Some("player"),
+            _ => false,
+        };
+        let subjects = match text_of(&cmd, 1, 2) {
+            Some(subject) if subject != "player" => vec![subject],
+            Some(_) => vec![], // the player moves
+            None => runners.to_vec(),
+        };
+        subjects.into_iter().filter(|s| other_cell || outside.contains(s)).for_each(&mut add);
     }
 }
 
 /// The scripts and dialogue results of a load order: which actors they name, and which they can move.
 /// `results` holds (speaker, INFO ID, result text) for each dialogue line with a result.
-fn script_names(order: &mut LoadOrder, results: &[(String, String, String)]) {
+fn script_names(order: &mut LoadOrder, results: &[(String, String, String)], outside: &HashSet<String>) {
     // script ID -> the actors that run it: its owners, and the targets of `->StartScript`
     let mut runners: HashMap<String, Vec<String>> = HashMap::new();
     for (actor, script) in &order.actor_scripts {
@@ -203,12 +222,12 @@ fn script_names(order: &mut LoadOrder, results: &[(String, String, String)]) {
     let mut moving = HashMap::new();
     for (script, text) in &order.scripts {
         let runs = runners.get(script).map(Vec::as_slice).unwrap_or_default();
-        moved_by(text, runs, &format!("script {script}"), &mut moving);
+        moved_by(text, runs, &format!("script {script}"), outside, &mut moving);
     }
     for (speaker, info, text) in results {
         // the result of a line runs on its speaker; without an actor condition, the speaker is not known
         let speakers: Vec<String> = [speaker.clone()].into_iter().filter(|s| !s.is_empty()).collect();
-        moved_by(text, &speakers, &format!("the result of INFO {info}"), &mut moving);
+        moved_by(text, &speakers, &format!("the result of INFO {info}"), outside, &mut moving);
     }
     moving.remove("player");
     order.named.extend(named);
@@ -374,7 +393,12 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
             }
         })?;
     }
-    script_names(&mut order, &results);
+    let outside: HashSet<String> = places
+        .iter()
+        .filter(|(_, list)| list.iter().any(|p| matches!(p, Place::Exterior(..))))
+        .map(|(actor, _)| actor.clone())
+        .collect();
+    script_names(&mut order, &results, &outside);
     let name_at = |x: i32, y: i32| exteriors.get(&(x, y)).map(|(name, region)| exterior_name(name, region, &regions));
     for (actor, list) in places {
         if !order.npcs.contains_key(&actor) && !order.creatures.contains(&actor) {
@@ -582,15 +606,18 @@ pub(crate) mod tests {
     #[rstest]
     #[case::player_teleport("Player->PositionCell 0 0 0 0 \"Mournhold\"", &[])]
     #[case::self_teleport("PositionCell, 0, 0, 0, 0, \"Mournhold\"", &["runner"])]
-    #[case::target_follows("\"Her Guard\"->AiFollow \"King Hlaalu Helseth\" 0 0 0 0", &["her guard"])]
-    #[case::self_follows("AiFollow player 0 0 0 0", &["runner"])]
-    #[case::travel_after_if("if ( x == 1 )\n  guard_1->AITravel 1 2 3\nendif", &["guard_1"])]
+    #[case::follows_an_actor("\"Her Guard\"->AiFollow \"King Hlaalu Helseth\" 0 0 0 0", &[])]
+    #[case::follows_the_player("AiFollow player 0 0 0 0", &["runner"])]
+    #[case::follow_cell("\"Her Guard\"->AiFollowCell player \"Vivec\" 0 0 0 0", &["her guard"])]
+    #[case::travel_outside("if ( x == 1 )\n  guard_1->AITravel 1 2 3\nendif", &["guard_1"])]
+    #[case::travel_inside("\"King Hlaalu Helseth\"->AiTravel 1 2 3", &[])]
+    #[case::position_inside("Position 1 2 3 0", &[])]
     #[case::place_at_pc("PlaceAtPC \"Spawned One\" 1 128 1", &["spawned one"])]
     #[case::place_item_cell("PlaceItemCell, \"x\", \"Balmora\", 0, 0, 0, 0", &["x"])]
     #[case::no_movement("\"king hlaalu helseth\"->Disable\nGetDistance player", &[])]
     fn movement_commands_move_their_subject(#[case] text: &str, #[case] expected: &[&str]) {
         let mut moved = HashMap::new();
-        moved_by(text, &["runner".to_string()], "script s", &mut moved);
+        moved_by(text, &["runner".to_string()], "script s", &HashSet::from(["guard_1".to_string()]), &mut moved);
         assert_eq!(moved.keys().cloned().collect::<HashSet<_>>(), expected.iter().map(|e| e.to_string()).collect());
         assert!(moved.values().all(|s| s == "script s"));
     }
