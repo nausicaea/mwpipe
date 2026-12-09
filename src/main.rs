@@ -80,38 +80,38 @@ fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
     after_help = EPILOG
 )]
 struct Cli {
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     verbose: bool,
     /// show the changes, but do not write them
-    #[arg(long)]
+    #[arg(long, global = true)]
     dry_run: bool,
     /// maximum extracted size of one archive and maximum size of one download, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
-    #[arg(long, value_name = "GIB")]
+    #[arg(long, value_name = "GIB", global = true)]
     extract_limit: Option<f64>,
 
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     data_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     openmw_cfg: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     morrowind_data: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     mods_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     generated_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     cache_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     state_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     config_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     downloads_dir: Option<PathBuf>,
 
-    #[arg(long, value_name = "PATH", help_heading = AUTH)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = AUTH)]
     api_key_file: Option<PathBuf>,
     /// read the key from the first line of stdin
-    #[arg(long, help_heading = AUTH)]
+    #[arg(long, global = true, help_heading = AUTH)]
     api_key_stdin: bool,
 
     #[command(subcommand)]
@@ -403,8 +403,17 @@ mod tests {
         assert_eq!((install.sort, skip, steps), (SortMode::Auto, None, None));
         assert_eq!(install.options().delta_skip, ["Cell", "Dialogue", "DialogueInfo"]);
         assert_eq!(parse(&["--extract-limit", "3", "postprocess"]).unwrap().extract_limit, Some(3.0));
-        // global options go before the command
-        assert!(parse(&["postprocess", "--dry-run"]).is_err());
+        // global options go before or after the command
+        assert!(parse(&["postprocess", "--dry-run"]).unwrap().dry_run);
+    }
+
+    #[rstest]
+    #[case::before(&["-v", "--dry-run", "build-collection", "list.txt", "--install", "--voices"])]
+    #[case::after(&["build-collection", "list.txt", "--install", "--voices", "-v", "--dry-run"])]
+    #[case::run(&["run", "--voices", "--verbose", "--dry-run"])]
+    fn global_options_go_before_or_after_the_command(#[case] args: &[&str]) {
+        let cli = parse(args).unwrap();
+        assert!(cli.verbose && cli.dry_run);
     }
 
     #[test]

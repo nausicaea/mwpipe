@@ -74,7 +74,7 @@ The `build-collection` command changes a list of mod URLs into a draft collectio
 ```sh
 ./mwpipe.sh build-collection - --name "My Morrowind list" < modlist.txt
 ./mwpipe.sh build-collection "$OPENMW_DATA_DIR/modlist.txt" --no-upload \
-    --output-dir "$OPENMW_DATA_DIR/collection-out"                 # build and examine only
+    --output-dir "$OPENMW_DATA_DIR/collection-out"                 # build and examine only (or --dry-run)
 ./mwpipe.sh build-collection modlist.txt --collection qheyjt      # new revision (slug, slug@rev, URL or ID)
 ```
 
@@ -394,7 +394,8 @@ GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces 
 | `unsupported OpenMW path token in "?userdata?..."` | GOCoverify cannot read the token, and the mwpipe version is older than this fix. | Update mwpipe. Alternatively, replace `?userdata?` in `openmw.cfg` with the absolute path of the OpenMW user data directory. |
 | `delta_plugin` runs out of memory | The merge needs much memory. | Set `RAYON_NUM_THREADS=1`. |
 
-To see more detail, add `-v` before the command, for example `./mwpipe.sh -v run`.
+To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. The options of
+`mwpipe` itself (`-v`, `--dry-run`, the paths and the key file) can be before or after the command.
 
 ## Overrides
 
