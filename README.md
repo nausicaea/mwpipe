@@ -294,7 +294,7 @@ whose speaker it cannot find. It removes `%PCName` from the text. It replaces `%
 `%Faction` and `%Rank` with the names of the game if it knows them from the speaker: one character, the race of
 the file, or the conditions of the line. It replaces the other text macros with the values of `[macros]` in
 `config/voices.toml`. The log lists the macros that have no value (thus mwpipe removes them), with the number of
-texts and an example line. Add a value for them to `[macros]` if a sentence is not complete without them. A line
+lines and an example line. Add a value for them to `[macros]` if a sentence is not complete without them. A line
 for all factions that names `%Faction` gets one file for each faction (VoV finds it in the faction directory). To
 skip the texts where mwpipe cannot fill a macro, list the macro in `skip_macros` in `[lines]`, for example
 `skip_macros = ["%Name", "%Class", "%Rank"]`. VoV then shows only the text of these lines. `skip_macros = true`

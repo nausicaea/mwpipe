@@ -406,12 +406,12 @@ fn reference_name(directory: &[String], cfg: &VoiceConfig) -> Option<String> {
     }
 }
 
-/// A text macro that the step removed, because it has no value: how the lines write it, the number of texts,
-/// and one line as an example.
+/// A text macro that the step removed, because it has no value: how the lines write it, the number of lines
+/// (info IDs) where mwpipe removed it at least once, and one line as an example.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemovedMacro {
     pub written: String,
-    pub texts: usize,
+    pub lines: usize,
     pub example: String,
     /// True if `skip_macros` lists the macro: mwpipe makes no file for these texts.
     pub skipped: bool,
@@ -498,6 +498,7 @@ pub fn make_jobs(
     let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut removed = RemovedMacros::new();
     let mut texts: HashMap<(String, BTreeMap<String, String>), String> = HashMap::new();
+    let mut counted: HashSet<(String, String)> = HashSet::new(); // (macro, info ID)
     for (target, info) in &plan.targets {
         let directory = &target[..target.len() - 1];
         let missing_name =
@@ -526,22 +527,20 @@ pub fn make_jobs(
         let values = speaker_macros(info, directory, speaker, &order.names, cfg.lines.player_ranks);
         let text = texts.entry((info.id.clone(), values)).or_insert_with_key(|(_, values)| {
             let prepared = text::prepare_text(&info.text, values, &cfg.macros);
-            let mut seen = HashSet::new();
             let mut skip = false;
             for written in prepared.removed {
                 let key = written.trim_start_matches('%').to_lowercase();
-                if !seen.insert(key.clone()) {
-                    continue; // count each macro once for each text
-                }
                 let skipped = cfg.lines.skip_macros.listed(&key);
                 skip |= skipped;
-                let entry = removed.entry(key).or_insert_with(|| RemovedMacro {
+                let entry = removed.entry(key.clone()).or_insert_with(|| RemovedMacro {
                     written: written.clone(),
-                    texts: 0,
+                    lines: 0,
                     example: info.text.clone(),
                     skipped,
                 });
-                entry.texts += 1;
+                if counted.insert((key, info.id.clone())) {
+                    entry.lines += 1; // count each line once, for all its texts
+                }
             }
             if skip { String::new() } else { prepared.text }
         });
@@ -566,7 +565,7 @@ pub fn report_macros(removed: &RemovedMacros) {
     );
     for m in removed.values() {
         let skipped = if m.skipped { " (skipped, see skip_macros)" } else { "" };
-        log::info!("voices:   {:<14} {:>6} texts{skipped}, for example: {}", m.written, m.texts, m.example);
+        log::info!("voices:   {:<14} {:>6} lines{skipped}, for example: {}", m.written, m.lines, m.example);
     }
 }
 
@@ -991,7 +990,7 @@ a = \"hero\"\n"),
             ]
         );
         let found: Vec<(&str, &str, usize)> =
-            removed.iter().map(|(k, m)| (k.as_str(), m.written.as_str(), m.texts)).collect();
+            removed.iter().map(|(k, m)| (k.as_str(), m.written.as_str(), m.lines)).collect();
         // %Foo twice in one text; the two files of line 3 share one text
         assert_eq!(found, [("foo", "%Foo", 1), ("name", "%Name", 1)]);
         assert_eq!(removed["name"].example, "Hello %Name.");

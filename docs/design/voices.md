@@ -152,7 +152,7 @@ VoV plays one file for each info ID. The file cannot know the text of a macro, f
 | `%Name`, `%Race`, `%Class`, `%Faction`, `%Rank` | The display name (FNAM of the NPC, RACE, CLAS, FACT; the rank name of FACT) from the speaker. One speaker (an actor line or an actor directory): its values; `%Rank` is its rank in its faction (NPDT). Else: the race of the file, and the class and faction conditions of the line. Without a value, the word from the `[macros]` table (default: remove). |
 | `%Cell` and other macros | The word from the `[macros]` table (default: remove; `%Cell` becomes "here"). |
 
-The log lists each macro that the step removes, with the number of texts and an example line, so that the user
+The log lists each macro that the step removes, with the number of lines and an example line, so that the user
 can add a value to `[macros]`.
 
 A line without a faction condition that names `%Faction` gets one file for each faction of the NPCs that can
