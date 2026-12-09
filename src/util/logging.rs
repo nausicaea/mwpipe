@@ -20,7 +20,13 @@ pub fn init_logging(verbose: bool) {
             if capture(record.level(), &line) {
                 return Ok(());
             }
-            writeln!(buf, "{line}")
+            let bar = super::progress::current_bar();
+            if bar.is_empty() {
+                writeln!(buf, "{line}")
+            } else {
+                // clear the progress bar, write the line, and write the bar again below it
+                write!(buf, "\r\x1b[K{line}\n{bar}")
+            }
         })
         .try_init(); // Err: a logger is already set (a test or a second call)
     log::set_max_level(if verbose { log::LevelFilter::Debug } else { log::LevelFilter::Info });

@@ -1,0 +1,388 @@
+//! The settings of the voices step: `voices.toml` in the configuration directory.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::bail;
+use crate::util::{Context, Result};
+
+/// The replacements for the text macros of the dialogue. "" removes the macro. `%PCName` is always removed.
+pub const DEFAULT_MACROS: &[(&str, &str)] = &[
+    ("pcrace", "outlander"),
+    ("pcclass", "traveler"),
+    ("pcrank", "friend"),
+    ("pcnextrank", "a higher rank"), // "you will never be %PCNextRank"
+    ("nextpcrank", ""),              // "You are now a %NextPCRank in the Imperial Cult": no word fits
+    ("pccrimelevel", ""),
+    ("name", ""),
+    ("race", ""),
+    ("class", ""),
+    ("faction", ""),
+    ("rank", ""),
+    ("cell", "here"),
+];
+
+/// `[tts]`: the TTS service.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TtsConfig {
+    /// The base URL of an OpenAI-compatible server, for example http://localai:8080/v1.
+    pub endpoint: String,
+    #[serde(default = "default_model")]
+    pub model: String,
+    /// The number of requests at the same time.
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
+    /// Seconds for one line.
+    #[serde(default = "default_timeout")]
+    pub timeout: u64,
+}
+
+/// The voice value that clones the voice of the original game: from its voice files (see `crate::voices::cloning`).
+pub const ORIGINAL: &str = "original";
+
+/// How mwpipe gives a reference clip to the TTS service.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    /// A LocalAI Voice Library profile (`POST /api/voice-profiles`).
+    #[default]
+    Localai,
+    /// A WAV and a text file in a directory that the TTS service reads.
+    Directory,
+    /// The clip in each speech request, in JSON fields.
+    Inline,
+}
+
+/// `[cloning]`: the voices that mwpipe clones from the voice files of the game (the voice "original").
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CloningConfig {
+    #[serde(default)]
+    pub method: Method,
+    /// The length of a reference clip in seconds.
+    #[serde(default = "default_reference_seconds")]
+    pub reference_seconds: f32,
+    /// Clone the voice of each character that has voice files of its own in the game.
+    #[serde(default = "yes")]
+    pub unique_actors: bool,
+    /// `unique_actors`: a character with a shorter reference clip gets the voice of its race and sex, because a
+    /// clone of a short clip is weak. 0 is no minimum; a value above `reference_seconds` is `reference_seconds`.
+    /// An entry "original" in `[actors]` has no minimum.
+    #[serde(default = "default_unique_min_seconds")]
+    pub unique_min_seconds: f32,
+    /// `directory`: the directory for the clips, as mwpipe sees it.
+    #[serde(default)]
+    pub directory: Option<PathBuf>,
+    /// `directory` and `inline`: the voice of the speech request. `{name}` is the name of the reference.
+    #[serde(default = "default_voice_template")]
+    pub voice: String,
+    /// `inline`: JSON fields of the speech request. `{audio_base64}` is the WAV clip, `{text}` its words and
+    /// `{name}` the name of the reference.
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+}
+
+/// The limits of `reference_seconds`.
+pub const REFERENCE_SECONDS: std::ops::RangeInclusive<f32> = 3.0..=60.0;
+
+/// `skip_macros` in `[lines]`: `true` skips all lines with text macros. A list (for example `["%Name"]`) skips
+/// only the texts where a listed macro has no value: mwpipe cannot fill it from the speaker or from `[macros]`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum SkipMacros {
+    All(bool),
+    Listed(Vec<String>),
+}
+
+impl Default for SkipMacros {
+    fn default() -> Self {
+        SkipMacros::All(false)
+    }
+}
+
+impl SkipMacros {
+    /// Return true if the step skips all lines with macros.
+    pub fn all(&self) -> bool {
+        matches!(self, SkipMacros::All(true))
+    }
+
+    /// Return true if the step skips a text where the macro (lower case, without `%`) has no value.
+    pub fn listed(&self, key: &str) -> bool {
+        match self {
+            SkipMacros::Listed(list) => list.iter().any(|m| m.trim_start_matches('%').eq_ignore_ascii_case(key)),
+            SkipMacros::All(_) => false,
+        }
+    }
+}
+
+/// `[lines]`: the lines to generate.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LineConfig {
+    #[serde(default = "yes")]
+    pub regenerate_changed: bool,
+    #[serde(default)]
+    pub greetings_only: bool,
+    #[serde(default)]
+    pub skip_macros: SkipMacros,
+    /// Make a file for each rank of the player for the lines with %PCRank or %NextPCRank (VoV rows 1 and 4).
+    #[serde(default = "yes")]
+    pub player_ranks: bool,
+    /// The most texts that one run makes (0: no limit), for a test run.
+    #[serde(default)]
+    pub limit: usize,
+}
+
+/// The contents of voices.toml. The keys of the tables are in lower case after `load`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct VoiceConfig {
+    pub tts: TtsConfig,
+    #[serde(default)]
+    pub lines: LineConfig,
+    /// "race/sex", "creature" and "default" -> voice name.
+    #[serde(default)]
+    pub voices: BTreeMap<String, String>,
+    /// Actor ID -> voice name.
+    #[serde(default)]
+    pub actors: BTreeMap<String, String>,
+    /// Macro name without "%" -> replacement.
+    #[serde(default)]
+    pub macros: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cloning: CloningConfig,
+}
+
+fn default_model() -> String {
+    "tts-1".into()
+}
+fn default_concurrency() -> usize {
+    2
+}
+fn default_timeout() -> u64 {
+    300
+}
+fn yes() -> bool {
+    true
+}
+fn default_reference_seconds() -> f32 {
+    20.0
+}
+fn default_unique_min_seconds() -> f32 {
+    10.0
+}
+fn default_voice_template() -> String {
+    "{name}".into()
+}
+
+impl Default for CloningConfig {
+    fn default() -> Self {
+        CloningConfig {
+            method: Method::default(),
+            reference_seconds: default_reference_seconds(),
+            unique_actors: true,
+            unique_min_seconds: default_unique_min_seconds(),
+            directory: None,
+            voice: default_voice_template(),
+            fields: BTreeMap::new(),
+        }
+    }
+}
+
+impl Default for LineConfig {
+    fn default() -> Self {
+        LineConfig {
+            regenerate_changed: true,
+            greetings_only: false,
+            skip_macros: SkipMacros::All(false),
+            player_ranks: true,
+            limit: 0,
+        }
+    }
+}
+
+impl VoiceConfig {
+    pub fn load(path: &Path) -> Result<VoiceConfig> {
+        if !path.is_file() {
+            bail!(
+                "The voices step needs {}. Copy config/voices.toml of mwpipe, and set the endpoint of your TTS service \
+                 and its voices.",
+                path.display()
+            );
+        }
+        Self::parse(&fs::read_to_string(path).ctx(path)?)
+            .map_err(|err| crate::util::Error::new(format!("{}: {err}", path.display())))
+    }
+
+    pub fn parse(text: &str) -> Result<VoiceConfig> {
+        let mut cfg: VoiceConfig = match toml::from_str(text) {
+            Ok(cfg) => cfg,
+            Err(err) => bail!("{}", err.message()),
+        };
+        if cfg.tts.endpoint.trim().is_empty() {
+            bail!("set endpoint in [tts], for example http://localai:8080/v1");
+        }
+        if !cfg.tts.endpoint.starts_with("http://") && !cfg.tts.endpoint.starts_with("https://") {
+            bail!("endpoint in [tts] must start with http:// or https://");
+        }
+        cfg.tts.endpoint = cfg.tts.endpoint.trim_end_matches('/').to_string();
+        cfg.tts.concurrency = cfg.tts.concurrency.max(1);
+        let lower = |map: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+            map.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
+        };
+        cfg.voices = lower(&cfg.voices);
+        cfg.actors = lower(&cfg.actors);
+        let mine: BTreeMap<String, String> =
+            cfg.macros.iter().map(|(k, v)| (k.trim_start_matches('%').to_lowercase(), v.clone())).collect();
+        cfg.macros = DEFAULT_MACROS.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(mine).collect();
+        let cloning = &cfg.cloning;
+        if !REFERENCE_SECONDS.contains(&cloning.reference_seconds) {
+            bail!(
+                "reference_seconds in [cloning] must be from {} to {}",
+                REFERENCE_SECONDS.start(),
+                REFERENCE_SECONDS.end()
+            );
+        }
+        if !(0.0..=*REFERENCE_SECONDS.end()).contains(&cloning.unique_min_seconds) {
+            bail!("unique_min_seconds in [cloning] must be from 0 to {}", REFERENCE_SECONDS.end());
+        }
+        if cloning.method == Method::Directory && cloning.directory.is_none() {
+            bail!("method = \"directory\" in [cloning] needs directory, for example \"/references\"");
+        }
+        if cloning.method == Method::Inline && cloning.fields.is_empty() {
+            bail!(
+                "method = \"inline\" in [cloning] needs [cloning.fields], for example ref_audio = \"{{audio_base64}}\""
+            );
+        }
+        Ok(cfg)
+    }
+
+    /// Return true if a voice in this file is `original`, or mwpipe clones the voices of unique characters.
+    pub fn uses_cloning(&self) -> bool {
+        self.cloning.unique_actors || self.voices.values().chain(self.actors.values()).any(|v| v == ORIGINAL)
+    }
+
+    /// The voice of a target directory (the parts below Sound/Vo/AIV, without the file name).
+    pub fn voice_for(&self, dir: &[String]) -> Option<&String> {
+        match dir {
+            [only] if only == "creature" => self.voices.get("creature").or_else(|| self.voices.get("default")),
+            [first, actor, ..] if first == "creature" => self.actors.get(actor).or_else(|| self.voices.get("creature")),
+            [race, sex, rest @ ..] => rest
+                .first()
+                .and_then(|actor| self.actors.get(actor))
+                .or_else(|| self.voices.get(&format!("{race}/{sex}")))
+                .or_else(|| self.voices.get("default")),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    fn config() -> VoiceConfig {
+        VoiceConfig::parse(
+            "[tts]\nendpoint = \"http://x:8080/v1/\"\nmodel = \"kokoro\"\n\
+             [voices]\ndefault = \"n\"\n\"Dark Elf/m\" = \"dm\"\ncreature = \"c\"\n\
+             [actors]\nFargoth = \"f\"\n[macros]\n\"%PCRace\" = \"stranger\"\n",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_normalises_the_keys() {
+        let cfg = config();
+        assert_eq!((cfg.tts.endpoint.as_str(), cfg.tts.model.as_str()), ("http://x:8080/v1", "kokoro"));
+        assert_eq!(cfg.tts.concurrency, 2);
+        assert_eq!((cfg.macros["pcrace"].as_str(), cfg.macros["cell"].as_str()), ("stranger", "here"));
+        assert!(cfg.lines.regenerate_changed);
+    }
+
+    #[rstest]
+    #[case::race_and_sex(&["dark elf", "m"], Some("dm"))]
+    #[case::default(&["nord", "f"], Some("n"))]
+    #[case::actor(&["wood elf", "m", "fargoth"], Some("f"))]
+    #[case::faction_dir(&["nord", "m", "hlaalu"], Some("n"))]
+    #[case::creature(&["creature", "mudcrab"], Some("c"))]
+    #[case::creature_actor(&["creature", "fargoth"], Some("f"))]
+    #[case::fallback(&["creature"], Some("c"))]
+    fn voice_for(#[case] dir: &[&str], #[case] expected: Option<&str>) {
+        let dir: Vec<String> = dir.iter().map(|s| s.to_string()).collect();
+        assert_eq!(config().voice_for(&dir).map(String::as_str), expected);
+    }
+
+    #[test]
+    fn without_creature_voice() {
+        let cfg = VoiceConfig::parse("[tts]\nendpoint = \"http://x\"\n[voices]\ndefault = \"n\"\n").unwrap();
+        assert_eq!(cfg.voice_for(&["creature".to_string()]).map(String::as_str), Some("n"));
+        assert_eq!(cfg.voice_for(&["creature".to_string(), "mudcrab".to_string()]), None);
+    }
+
+    #[rstest]
+    #[case::no_tts("[voices]\n")]
+    #[case::empty_endpoint("[tts]\nendpoint = \"\"\n")]
+    #[case::no_scheme("[tts]\nendpoint = \"localai:8080\"\n")]
+    #[case::bad_toml("[tts\n")]
+    fn invalid(#[case] text: &str) {
+        assert!(VoiceConfig::parse(text).is_err());
+    }
+
+    #[test]
+    fn cloning_defaults() {
+        let cfg = config();
+        assert_eq!(cfg.cloning, CloningConfig::default());
+        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 20.0));
+        assert!(cfg.uses_cloning());
+    }
+
+    #[rstest]
+    #[case::not_set("", false, &[])]
+    #[case::all("skip_macros = true", true, &[])]
+    #[case::listed("skip_macros = [\"%Name\", \"rank\"]", false, &["name", "rank"])]
+    fn skip_macros(#[case] lines: &str, #[case] all: bool, #[case] listed: &[&str]) {
+        let skip = VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://tts\"\n[lines]\n{lines}\n"))
+            .unwrap()
+            .lines
+            .skip_macros;
+        assert_eq!(skip.all(), all);
+        for key in ["name", "rank", "class"] {
+            assert_eq!(skip.listed(key), listed.contains(&key), "{key}");
+        }
+    }
+
+    #[rstest]
+    #[case::localai("method = \"localai\"", true)]
+    #[case::directory("method = \"directory\"\ndirectory = \"/references\"", true)]
+    #[case::directory_without_path("method = \"directory\"", false)]
+    #[case::inline("method = \"inline\"\n[cloning.fields]\nref_audio = \"{audio_base64}\"", true)]
+    #[case::inline_without_fields("method = \"inline\"", false)]
+    #[case::unknown_method("method = \"magic\"", false)]
+    #[case::short("reference_seconds = 2", false)]
+    #[case::long("reference_seconds = 61", false)]
+    #[case::three("reference_seconds = 3", true)]
+    #[case::no_minimum("unique_min_seconds = 0", true)]
+    #[case::negative_minimum("unique_min_seconds = -1", false)]
+    #[case::minimum_too_long("unique_min_seconds = 61", false)]
+    fn cloning_settings(#[case] cloning: &str, #[case] valid: bool) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\n[cloning]\n{cloning}\n");
+        assert_eq!(VoiceConfig::parse(&text).is_ok(), valid, "{text}");
+    }
+
+    #[rstest]
+    #[case::nothing("unique_actors = false", "", false)]
+    #[case::race("unique_actors = false", "[voices]\n\"nord/m\" = \"original\"", true)]
+    #[case::actor("unique_actors = false", "[actors]\nvivec_god = \"original\"", true)]
+    #[case::unique("", "", true)]
+    fn uses_cloning(#[case] cloning: &str, #[case] rest: &str, #[case] expected: bool) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\n[cloning]\n{cloning}\n{rest}\n");
+        assert_eq!(VoiceConfig::parse(&text).unwrap().uses_cloning(), expected);
+    }
+
+    #[test]
+    fn repository_example_is_valid() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/voices.toml");
+        assert!(!VoiceConfig::load(&path).unwrap().tts.endpoint.is_empty());
+    }
+}

@@ -22,6 +22,7 @@ collection URL / nxm link
   -> delta        run delta_plugin merge  -> Generated/delta-merged.omwaddon
   -> groundcover  run GOCoverify          -> Generated/
   -> lightfix     run Lumenaire           -> Generated/Lumenaire.omwaddon
+  -> voices       make Voices of Vvardenfell files -> GeneratedVoices/ (optional: --voices)
   -> textures     report textures that meshes use and nothing provides (optional: --check-textures)
 ```
 
@@ -73,7 +74,7 @@ The `build-collection` command changes a list of mod URLs into a draft collectio
 ```sh
 ./mwpipe.sh build-collection - --name "My Morrowind list" < modlist.txt
 ./mwpipe.sh build-collection "$OPENMW_DATA_DIR/modlist.txt" --no-upload \
-    --output-dir "$OPENMW_DATA_DIR/collection-out"                 # build and examine only
+    --output-dir "$OPENMW_DATA_DIR/collection-out"                 # build and examine only (or --dry-run)
 ./mwpipe.sh build-collection modlist.txt --collection qheyjt      # new revision (slug, slug@rev, URL or ID)
 ```
 
@@ -186,11 +187,15 @@ differently.
 | What | How (the first match is used) |
 | --- | --- |
 | Nexus API key | `--api-key-file`, `NEXUS_API_KEY_FILE`, Docker secret `/run/secrets/nexus_api_key`, `NEXUS_API_KEY`, `--api-key-stdin`, prompt |
+| TTS API key (voices step, optional) | `TTS_API_KEY_FILE`, Docker secret `/run/secrets/tts_api_key`, `TTS_API_KEY`. No key is not an error. |
+| Consent to clone the game voices (voices step) | `VOICE_CLONING_CONSENT=yes` in `.env`. Without it, the voice `original` stops the step. |
 | Collection | positional argument, `MWPIPE_COLLECTION`, last fetched collection |
 | Paths | flags (`--data-dir`, `--openmw-cfg`, ...) have priority over environment variables (`OPENMW_DATA_DIR`, `OPENMW_CONFIG_DIR`, `OPENMW_CONFIG`, `MORROWIND_DATA_FILES`, `MODS_DIR`, `GENERATED_DIR`, `DOWNLOADS_DIR`, `MWPIPE_CACHE_DIR`, `MWPIPE_STATE_DIR`, `MWPIPE_CONFIG_DIR`) |
 
-No flag accepts the key itself. This keeps the key out of the shell history. mwpipe sends the key
-only to `api.nexusmods.com`.
+No flag accepts a key itself. This keeps the keys out of the shell history. mwpipe sends the Nexus key
+only to `api.nexusmods.com`, and the TTS key only to the endpoint in `voices.toml`. `mwpipe.sh` makes
+empty secret files (`secrets/nexus_api_key`, `secrets/tts_api_key`) if they do not exist. To use other files,
+set `NEXUS_API_KEY_SECRET` or `TTS_API_KEY_SECRET` in `.env`.
 
 The container has these security limits:
 
@@ -241,20 +246,118 @@ It uses bsdtar instead. bsdtar cannot extract solid RAR archives. For these, ins
 mwpipe mounts the paths at the same location inside the container as on the host. Because of this,
 the paths in `openmw.cfg` are correct for OpenMW and for the tools.
 
+## Voices (optional)
+
+The `voices` step makes voice files for the dialogue lines that have none. Kezyma's
+[Voices of Vvardenfell](https://www.nexusmods.com/morrowind/mods/52279) (VoV) plays them.
+mwpipe distributes no audio and no voices: your own TTS service makes the files on your computer.
+
+Requirements:
+
+- OpenMW 0.51 or later, and VoV in the collection (with `Voices of Vvardenfell.omwscripts` in the load order).
+  Without VoV, the step stops with an error.
+- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
+  (`response_format: "mp3"`), for example LocalAI,
+  TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server.
+- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). A voice is
+  `original` (see [Original voices](#original-voices)) or a voice that your server knows. The step makes one
+  line alone first (an error of the server then stops the step at once), then one line for each voice. If the server rejects a voice, the step stops and shows the entries of
+  `voices.toml` that use it.
+- If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
+  [Input and secrets](#input-and-secrets)). Do not put the key in `voices.toml`. LocalAI reads its own keys
+  only from `LOCALAI_API_KEY` (or `--api-keys`). The example `localai` service has no key and publishes no
+  port: only the containers of the compose project can reach it.
+
+```sh
+docker compose --profile tts up -d localai       # optional: the example LocalAI service
+./mwpipe.sh --dry-run run --steps voices         # count the lines and characters, make nothing
+./mwpipe.sh run --steps voices                   # make the files
+./mwpipe.sh run --steps voices --progress        # ... with a progress bar
+./mwpipe.sh run <collection> --voices            # or as part of a complete run
+```
+
+The step does these things:
+
+1. It reads the dialogue lines, NPCs and creatures of the load order.
+2. It finds the speakers of each line. For each speaker, it finds the file that VoV plays (the same lookup order as VoV).
+   Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
+3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
+   An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
+4. It writes the MP3 files of the server to `GeneratedVoices/`, the last `data=` entry. OpenMW plays MP3 files
+   with all sample rates and bit rates. A line fails if the server sends a different format.
+
+The step keeps the audio in the cache, thus a second run sends only new or changed lines.
+With `--progress`, the step shows a progress bar while it makes the audio: the number of texts, the rate and the
+time that is left. The bar shows only on a terminal. If you also send the output to a file (for example with
+`tee`), the file gets the bar updates too. Without the bar, the log gives the count after each 100 texts.
+For a test run, set `limit` in `[lines]` (for example `limit = 50`): the step then makes at most that many
+texts, with one line of each voice first. The next run continues from the cache.
+Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
+removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
+whose speaker it cannot find. It removes `%PCName` from the text. It replaces `%Name`, `%Race`, `%Class`,
+`%Faction` and `%Rank` with the names of the game if it knows them from the speaker: one character, the race of
+the file, or the conditions of the line. It replaces the other text macros with the values of `[macros]` in
+`config/voices.toml`. The log lists the macros that have no value (thus mwpipe removes them), with the number of
+lines and an example line. Add a value for them to `[macros]` if a sentence is not complete without them. A line
+for all factions that names `%Faction` gets one file for each faction (VoV finds it in the faction directory). To
+skip the texts where mwpipe cannot fill a macro, list the macro in `skip_macros` in `[lines]`, for example
+`skip_macros = ["%Name", "%Class", "%Rank"]`. VoV then shows only the text of these lines. `skip_macros = true`
+skips all lines with macros. A line with `%PCRank` or `%NextPCRank` (for example a promotion) gets one file for
+each rank of the player in the faction of the speaker, with the correct rank names. The log gives the number of
+these files. To stop them, set `player_ranks = false` in `[lines]`.
+
+VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
+The design is in [docs/design/voices.md](docs/design/voices.md).
+
+### Original voices
+
+The voice `original` (the default of the example `voices.toml`) makes the new lines sound like the voice
+actors of the game. The TTS model must clone a voice from a reference clip, for example Qwen3-TTS
+(`qwen3-tts-llamacpp` in LocalAI). You do not set up voices on the server. mwpipe does these things:
+
+1. It finds the voiced lines of the game: their sound files (`Sound/Vo/...`, loose or in a BSA) and their words.
+   A line for a race and sex gives a clip of that voice. A line for one character, or a `Say` in the script of
+   one character, gives a clip of that character.
+2. It joins some of these clips into one WAV clip (24 kHz, mono) of about `reference_seconds` seconds
+   (default 20), with their words as the transcript. The greetings come first, because they have the normal
+   speaking voice. Then come the lines of scripts and the other topics, and the attack and flee shouts last.
+   mwpipe does not use the cries of pain (Hit) and the quiet mumbling (Idle).
+3. It gives the clip to the TTS service, with the `method` of `[cloning]`:
+   - `localai`: a LocalAI voice profile (`POST /api/voice-profiles`). mwpipe keeps the profiles in
+     `state/voice-profiles.json` and makes a new one only if the clip changes or the server lost it.
+   - `directory`: `<name>.wav` and `<name>.txt` in a folder that the server reads. `compose.yaml` mounts
+     `TTS_REFERENCE_DIR` (default `./references`) at `/references`. Give your server the same folder.
+   - `inline`: the clip in each speech request, in JSON fields that you set in `[cloning.fields]`.
+
+With `unique_actors = true`, each character with voice files of its own (for example Vivec or Dagoth Ur)
+gets its own voice and its own actor directory. A clone of a short clip is weak: a character with less than
+`unique_min_seconds` (default 10) of usable voice files keeps the voice of its race and sex. An entry in
+`[actors]` replaces that voice; `"original"` there has no minimum. A race from a
+mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
+
+Some characters have more than one actor ID, for example `svenja snow-song` and `svenja_outside`. NPCs with
+voice files and the same name, race and sex share one voice, and mwpipe makes each of their texts one time.
+
+The step sends clips of the game voices to your TTS service only after you allow it: set
+`VOICE_CLONING_CONSENT=yes` in `.env`. Set it only if you have the right to clone these voices. mwpipe
+distributes no clip and no generated audio. The cache key of a line uses the hash of the clip, thus the method
+does not change the cache, and a different clip makes the lines again.
+
 ## Layout
 
 ```
 $OPENMW_DATA_DIR/
   Morrowind/Data Files/        base game (you supply this)
   ModData/<collection-name-slug>/NNN Name/     one folder for each mod
-  Generated/                   delta merge, groundcover, light fixes (last data= entry)
+  Generated/                   delta merge, groundcover, light fixes
+  GeneratedVoices/             voice files of the voices step (last data= entry, if it exists)
 ```
 
 | | Where | Contents |
 | --- | --- | --- |
-| cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`. You can safely delete it. |
-| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`. If you delete it, you must install the mods again. |
-| config | `./config/overrides.json`, `./config/lumenaire.toml`, mounted read-only on `/config` | You edit these files. mwpipe never writes them. Without `lumenaire.toml`, the packaged defaults apply. |
+| cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`, `voices/`. You can safely delete it. |
+| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`, `voice-profiles.json`. If you delete it, you must install the mods again. |
+| config | `./config/overrides.json`, `./config/lumenaire.toml`, `./config/voices.toml`, mounted read-only on `/config` | You edit these files. mwpipe never writes them. Without `lumenaire.toml`, the packaged defaults apply. |
 
 The volumes stay after `run --rm`. `docker compose down -v` deletes them.
 
@@ -304,7 +407,8 @@ GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces 
 | `unsupported OpenMW path token in "?userdata?..."` | GOCoverify cannot read the token, and the mwpipe version is older than this fix. | Update mwpipe. Alternatively, replace `?userdata?` in `openmw.cfg` with the absolute path of the OpenMW user data directory. |
 | `delta_plugin` runs out of memory | The merge needs much memory. | Set `RAYON_NUM_THREADS=1`. |
 
-To see more detail, add `-v` before the command, for example `./mwpipe.sh -v run`.
+To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. The options of
+`mwpipe` itself (`-v`, `--dry-run`, `--progress`, the paths and the key file) can be before or after the command.
 
 ## Overrides
 
@@ -376,8 +480,11 @@ Code map (`src/`):
 | `collection.rs` | collection.json and mod order |
 | `openmw_cfg.rs` | config file |
 | `textures.rs` | missing texture report |
+| `tes3.rs` | reader for TES3 plugins (records and sub-records) |
+| `bsa.rs` | reader for TES3 BSA archives (file names and contents) |
+| `voices/` | voices step: dialogue records (`records.rs`), plan (`mod.rs`), text (`text.rs`), TTS and output (`generate.rs`), `voices.toml` (`config.rs`), the voice `original` (`cloning.rs`, `audio.rs`) |
 | `tools.rs` | external tools |
-| `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`) |
+| `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`) |
 | `downloads.rs` | the downloads cache: MD5 values and duplicates |
 | `json.rs` | serde helpers for JSON with mixed types |
 | `util/` | shared helpers: one file for each concern (errors, logging, paths, files, JSON files, URLs) |

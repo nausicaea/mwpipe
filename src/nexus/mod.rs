@@ -32,8 +32,10 @@ use crate::bail;
 use crate::json::{Id, items, lenient, number, text, truthy};
 use crate::util::{Context, Error, Result, UrlParts, file_name, md5sum, redact};
 
-pub use http::filename_from_url;
-use http::{Body, Http, Request, UreqHttp, download, put_presigned};
+#[cfg(test)]
+pub use http::Response;
+pub use http::{Body, Http, Request, UreqHttp, filename_from_url};
+use http::{download, put_presigned};
 pub use ids::{FileId, ModId};
 pub use manifest::{V3Location, V3Manifest, V3Mod, V3Source};
 

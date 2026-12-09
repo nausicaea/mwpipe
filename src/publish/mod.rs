@@ -413,8 +413,9 @@ pub fn build_collection(
         result.installed = Some(settings.mods_dir.join(&slug));
         return Ok(result);
     }
-    if opts.no_upload {
-        log::info!("--no-upload: mwpipe did not send anything. The files are in {}", out_dir.display());
+    if opts.no_upload || settings.dry_run {
+        let reason = if opts.no_upload { "--no-upload" } else { "[dry-run]" };
+        log::info!("{reason}: mwpipe did not send anything. The files are in {}", out_dir.display());
         return Ok(result);
     }
 

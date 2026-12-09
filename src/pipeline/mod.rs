@@ -11,6 +11,7 @@
 //!   delta       delta_plugin merge  -> Generated/delta-merged.omwaddon
 //!   groundcover GOCoverify          -> Generated/deleted_groundcover.omwaddon, groundcover.omwaddon, meshes/
 //!   lightfix    Lumenaire           -> Generated/Lumenaire.omwaddon
+//!   voices      (optional: --voices) Voices of Vvardenfell files from a TTS service -> GeneratedVoices/
 //!   textures    report textures that meshes use and no data folder or BSA provides (read-only, optional: --check-textures)
 //! ```
 
@@ -19,6 +20,7 @@ mod plugins;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod voices;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -51,11 +53,12 @@ pub enum Step {
     Delta,
     Groundcover,
     Lightfix,
+    Voices,
     Textures,
 }
 
 impl Step {
-    pub const ALL: [Step; 10] = [
+    pub const ALL: [Step; 11] = [
         Step::Fetch,
         Step::Download,
         Step::Install,
@@ -65,6 +68,7 @@ impl Step {
         Step::Delta,
         Step::Groundcover,
         Step::Lightfix,
+        Step::Voices,
         Step::Textures,
     ];
     pub const POSTPROCESS: [Step; 4] = [Step::Sort, Step::Delta, Step::Groundcover, Step::Lightfix];
@@ -80,6 +84,7 @@ impl Step {
             Step::Delta => "delta",
             Step::Groundcover => "groundcover",
             Step::Lightfix => "lightfix",
+            Step::Voices => "voices",
             Step::Textures => "textures",
         }
     }
@@ -112,9 +117,9 @@ pub const BASE_MASTERS: &[&str] = &["Morrowind.esm", "Tribunal.esm", "Bloodmoon.
 const BASE_ARCHIVES: &[&str] = &["Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa"];
 pub const LUMENAIRE_DEFAULTS: &str = include_str!("../../data/lumenaire.toml");
 
-/// The steps of `run` without options: every step but clean and textures.
+/// The steps of `run` without options: every step but clean, voices and textures.
 pub fn default_steps() -> Vec<Step> {
-    Step::ALL.into_iter().filter(|s| !matches!(s, Step::Clean | Step::Textures)).collect()
+    Step::ALL.into_iter().filter(|s| !matches!(s, Step::Clean | Step::Voices | Step::Textures)).collect()
 }
 
 /// The collection that the pipeline works on (state/current.json).
@@ -303,6 +308,7 @@ impl Pipeline {
                 Step::Delta => self.ws.delta()?,
                 Step::Groundcover => self.ws.groundcover()?,
                 Step::Lightfix => self.ws.lightfix()?,
+                Step::Voices => self.ws.voices()?,
                 Step::Textures => self.ws.textures()?,
             }
         }

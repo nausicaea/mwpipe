@@ -8,12 +8,17 @@ cd "$(dirname "$0")"
 
 [ -f .env ] || { echo "First, create .env (cp .env.example .env)" >&2; exit 1; }
 
-# The compose secret must exist. An empty file means "ask for the key".
-secret="${NEXUS_API_KEY_SECRET:-./secrets/nexus_api_key}"
-if [ ! -e "$secret" ]; then
-    mkdir -p "$(dirname "$secret")"
-    (umask 077 && : > "$secret")
-fi
+# The compose secrets must exist. An empty file means "ask for the key" (Nexus) or "no key" (TTS service).
+for secret in "${NEXUS_API_KEY_SECRET:-./secrets/nexus_api_key}" "${TTS_API_KEY_SECRET:-./secrets/tts_api_key}"; do
+    if [ ! -e "$secret" ]; then
+        mkdir -p "$(dirname "$secret")"
+        (umask 077 && : > "$secret")
+    fi
+done
+
+# The folder for the reference clips of the voices step ([cloning] method = "directory"). Create it here, so
+# that it belongs to you and not to root.
+mkdir -p "${TTS_REFERENCE_DIR:-./references}"
 
 # The container user must be your host user. With rootful Docker, this is your UID and GID. With a
 # rootless runtime (rootless Docker, Podman), container UID 0 is your host user, and all other UIDs

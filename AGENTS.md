@@ -25,13 +25,16 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | The binary: it declares the modules. Arguments (clap): the doc comments are the `--help` text. |
-| `src/pipeline/` | `Pipeline`, `Workspace` and the driver `run` (`mod.rs`), fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`). |
+| `src/pipeline/` | `Pipeline`, `Workspace` and the driver `run` (`mod.rs`), fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`). |
 | `src/downloads.rs` | `DownloadCache`: the archives in the downloads directory, the MD5 cache and the removal of duplicates. |
 | `src/nexus/` | The Nexus APIs (v1, v3, GraphQL) behind the trait `Nexus`; HTTP and downloads in `http.rs`. |
 | `src/collection.rs`, `src/json.rs` | `collection.json`, `overrides.json` and the serde helpers for them. |
 | `src/archives.rs`, `src/install.rs`, `src/fomod.rs` | Extraction, data folders and FOMOD installers. |
 | `src/openmw_cfg.rs`, `src/tools.rs`, `src/textures.rs` | `openmw.cfg`, the external tools and the texture report. |
 | `src/mlox.rs` | The pinned mlox rules for plox (ADR 0010): download and SHA-256 check. |
+| `src/tes3.rs` | The reader for TES3 plugins (the header record, the records and the sub-records). |
+| `src/bsa.rs` | The reader for TES3 BSA archives (the file names and the file contents). |
+| `src/voices/` | The voices step: dialogue records, the plan, the text, the TTS client, the output, and the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`) (ADR 0011). |
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util/`, `src/settings.rs` | Errors, logging, paths, files, JSON files, URLs (one file for each; `util/mod.rs` re-exports all items); the settings and their defaults. |
 | `tests/architecture.rs` | The rules for the dependencies between the modules (ADR 0009). Add a rule when you add a boundary. |

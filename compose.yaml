@@ -22,6 +22,7 @@ services:
       MWPIPE_EXTRACT_LIMIT: ${MWPIPE_EXTRACT_LIMIT:-}   # GiB for one archive, default 10
       MWPIPE_OVERRIDES: /config/overrides.json
       RAYON_NUM_THREADS: ${RAYON_NUM_THREADS:-}   # set to 1 if delta_plugin runs out of memory
+      VOICE_CLONING_CONSENT: ${VOICE_CLONING_CONSENT:-}   # voices step: "yes" allows the voice "original"
     volumes:
       - { type: bind, source: "${OPENMW_DATA_DIR}", target: "${OPENMW_DATA_DIR}" }
       - { type: bind, source: "${OPENMW_CONFIG_DIR}", target: "${OPENMW_CONFIG_DIR}" }
@@ -33,26 +34,50 @@ services:
           target: "${MORROWIND_INI:-/mnt/unused-ini}", read_only: true }
       - { type: volume, source: cache, target: /cache }   # downloads, hashes, mlox rules: safe to delete
       - { type: volume, source: state, target: /state }   # install state, backups, builds
+      # Voices step, [cloning] method = "directory": the reference clips for a TTS service that reads them
+      # from a folder. Give the TTS service the same folder.
+      - { type: bind, source: "${TTS_REFERENCE_DIR:-./references}", target: /references }
     configs:
       - { source: overrides, target: /config/overrides.json }
       - { source: lumenaire, target: /config/lumenaire.toml }
-    secrets: [nexus_api_key]
+      - { source: voices, target: /config/voices.toml }
+    secrets: [nexus_api_key, tts_api_key]
     # Hardening: nothing but the mounts is writable, no capabilities, no privilege escalation.
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Optional TTS service for the voices step (./mwpipe.sh run --voices). Start it before mwpipe:
+  #   docker compose --profile tts up -d localai
+  # mwpipe reaches it at http://localai:8080/v1 (config/voices.toml). Any other server with the
+  # OpenAI-compatible /v1/audio/speech endpoint also works; then you do not need this service.
+  # For a GPU, use a GPU image of LocalAI and give the service the GPU (see the LocalAI documentation).
+  # The service publishes no port and has no key. For a LocalAI with a key, put the key in
+  # secrets/tts_api_key for mwpipe, and set LOCALAI_API_KEY for LocalAI.
+  localai:
+    profiles: [tts]
+    image: localai/localai:latest-aio-cpu
+    environment:
+      MODELS_PATH: /models
+    volumes:
+      - { type: volume, source: localai-models, target: /models }
+
 volumes:
   cache:
   state:
+  localai-models:
 
 configs:
   overrides:
     file: ./config/overrides.json   # `content:` is rejected for a read_only service, so these are files
   lumenaire:
     file: ./config/lumenaire.toml
+  voices:
+    file: ./config/voices.toml
 
 secrets:
   nexus_api_key:
     file: ${NEXUS_API_KEY_SECRET:-./secrets/nexus_api_key}  # leave empty to be prompted instead
+  tts_api_key:
+    file: ${TTS_API_KEY_SECRET:-./secrets/tts_api_key}  # voices step: leave empty if the TTS server needs no key

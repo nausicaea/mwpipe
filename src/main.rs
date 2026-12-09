@@ -9,6 +9,7 @@
 #![allow(clippy::doc_markdown, clippy::struct_excessive_bools, clippy::struct_field_names, clippy::too_many_lines)]
 
 mod archives;
+mod bsa;
 mod collection;
 mod downloads;
 mod fomod;
@@ -21,11 +22,13 @@ mod openmw_cfg;
 mod pipeline;
 mod publish;
 mod settings;
+mod tes3;
 #[cfg(test)]
 mod testutil;
 mod textures;
 mod tools;
 mod util;
+mod voices;
 
 use std::fmt;
 use std::io::Read;
@@ -77,38 +80,41 @@ fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
     after_help = EPILOG
 )]
 struct Cli {
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     verbose: bool,
     /// show the changes, but do not write them
-    #[arg(long)]
+    #[arg(long, global = true)]
     dry_run: bool,
+    /// show a progress bar while the voices step makes the audio (only on a terminal)
+    #[arg(long, global = true)]
+    progress: bool,
     /// maximum extracted size of one archive and maximum size of one download, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
-    #[arg(long, value_name = "GIB")]
+    #[arg(long, value_name = "GIB", global = true)]
     extract_limit: Option<f64>,
 
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     data_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     openmw_cfg: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     morrowind_data: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     mods_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     generated_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     cache_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     state_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     config_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help_heading = PATHS)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     downloads_dir: Option<PathBuf>,
 
-    #[arg(long, value_name = "PATH", help_heading = AUTH)]
+    #[arg(long, value_name = "PATH", global = true, help_heading = AUTH)]
     api_key_file: Option<PathBuf>,
     /// read the key from the first line of stdin
-    #[arg(long, help_heading = AUTH)]
+    #[arg(long, global = true, help_heading = AUTH)]
     api_key_stdin: bool,
 
     #[command(subcommand)]
@@ -124,6 +130,10 @@ struct InstallArgs {
     /// also report textures that meshes use and nothing provides (the textures step)
     #[arg(long)]
     check_textures: bool,
+    /// also make Voices of Vvardenfell files for the lines that have none, with the TTS service in voices.toml (the
+    /// voices step; it needs VoV in the collection)
+    #[arg(long)]
+    voices: bool,
     /// change *.DDS texture names to lower case
     #[arg(long)]
     lowercase_dds: bool,
@@ -145,6 +155,9 @@ impl InstallArgs {
         let mut steps = default_steps();
         if self.clean {
             steps.push(Step::Clean);
+        }
+        if self.voices {
+            steps.push(Step::Voices);
         }
         if self.check_textures {
             steps.push(Step::Textures);
@@ -171,7 +184,7 @@ enum Command {
         /// collection URL, nxm://.../collections/... link, or slug[@revision] (default: $MWPIPE_COLLECTION, or the
         /// last fetched collection)
         collection: Option<String>,
-        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,textures
+        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,voices,textures
         #[arg(long, value_parser = parse_steps)]
         steps: Option<Steps>,
         /// steps to omit
@@ -272,6 +285,7 @@ impl BuildArgs {
 fn main() -> std::result::Result<(), Report> {
     let cli = Cli::parse();
     init_logging(cli.verbose);
+    util::enable_progress(cli.progress);
     run(cli).map_err(Report)
 }
 
@@ -393,8 +407,17 @@ mod tests {
         assert_eq!((install.sort, skip, steps), (SortMode::Auto, None, None));
         assert_eq!(install.options().delta_skip, ["Cell", "Dialogue", "DialogueInfo"]);
         assert_eq!(parse(&["--extract-limit", "3", "postprocess"]).unwrap().extract_limit, Some(3.0));
-        // global options go before the command
-        assert!(parse(&["postprocess", "--dry-run"]).is_err());
+        // global options go before or after the command
+        assert!(parse(&["postprocess", "--dry-run"]).unwrap().dry_run);
+    }
+
+    #[rstest]
+    #[case::before(&["-v", "--dry-run", "--progress", "build-collection", "list.txt", "--install", "--voices"])]
+    #[case::after(&["build-collection", "list.txt", "--install", "--voices", "-v", "--dry-run", "--progress"])]
+    #[case::run(&["run", "--voices", "--verbose", "--dry-run", "--progress"])]
+    fn global_options_go_before_or_after_the_command(#[case] args: &[&str]) {
+        let cli = parse(args).unwrap();
+        assert!(cli.verbose && cli.dry_run && cli.progress);
     }
 
     #[test]

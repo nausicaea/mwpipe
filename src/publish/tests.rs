@@ -369,6 +369,14 @@ fn no_upload_and_new_revision(#[from(env)] e: Env) {
 }
 
 #[rstest]
+fn a_dry_run_does_not_upload(#[from(env)] mut e: Env) {
+    e.settings.dry_run = true;
+    let (client, result) = run_build(&e, MOD1, &opts(Some("Dry List")));
+    assert!(client.sent.borrow().is_empty());
+    assert!(result.unwrap().get("url").is_none());
+}
+
+#[rstest]
 fn direct_mod_and_cached_rerun(#[from(env)] e: Env) {
     let text = "https://www.nexusmods.com/morrowind/mods/1\nhttps://gitlab.com/modding-openmw/some-tool/-/package_files/99/download\n";
     let (client, result) = run_build(&e, text, &opts(Some("With Direct")));

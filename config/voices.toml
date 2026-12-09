@@ -1,0 +1,80 @@
+# Settings of the voices step (./mwpipe.sh run --voices). See docs/design/voices.md.
+# mwpipe reads this file only when the voices step runs.
+
+[tts]
+# Any server with the OpenAI-compatible POST <endpoint>/audio/speech that can send MP3 (response_format
+# "mp3"): LocalAI, TTS-WebUI (OpenAI TTS API extension), Kokoro-FastAPI, OpenVINO Model Server, ... The example is
+# the LocalAI service of the `tts` profile in compose.yaml. For a server on the host, use
+# http://host.docker.internal:<port>/v1.
+endpoint = "http://localai:8080/v1"
+# The voice "original" (below) needs a model that clones a voice from a reference clip. For LocalAI, install
+# one first, for example: local-ai models install qwen3-tts-llamacpp
+model = "qwen3-tts-llamacpp"
+concurrency = 2          # requests at the same time
+timeout = 300            # seconds for one line
+# An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
+# Never put it in this file.
+
+[lines]
+regenerate_changed = true  # generate again the lines whose text a mod changed
+greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more)
+skip_macros = false        # true: skip all lines with text macros (%PCRace, %Name, ...). A list, for example
+                           # ["%Name", "%Class", "%Rank"]: skip the texts where a listed macro has no value
+player_ranks = true        # a file for each rank of the player for lines with %PCRank or %NextPCRank
+limit = 0                  # the most texts that one run makes (0: no limit). For a test, for example 50:
+                           # one line of each voice first. The next run continues from the cache.
+
+# The voice for each race and sex. The race is the race ID in lower case ("dark elf", "high elf", "wood elf",
+# "khajiit", "argonian", "breton", "imperial", "nord", "orc", "redguard", and the IDs of races from mods). The
+# sex is m or f. `default` is for every combination that is not here. `creature` is for creatures; without it,
+# mwpipe skips creature lines.
+#
+# A value is "original", or the name of a voice of your server:
+# - "original" clones the voice of the game: mwpipe makes a reference clip from the voice files of that race
+#   and sex (see [cloning]). This needs VOICE_CLONING_CONSENT=yes in .env. A race from a mod without voice
+#   files needs a voice of your server.
+# - Any other value is a voice of your server ("alloy" is an OpenAI preset name). The step tries one line for
+#   each voice first, and stops if the server rejects a voice.
+[voices]
+default = "original"
+# "dark elf/m" = "dunmer-m"
+# creature = "creature"
+
+# A voice for a specific NPC or creature (record ID). mwpipe puts its files in an actor directory. "original"
+# clones the voice of that character from its own voice files. With unique_actors = true (in [cloning]),
+# mwpipe does this for each character with voice files of its own (for example Vivec, Almalexia, Dagoth Ur);
+# an entry here replaces that voice.
+[actors]
+# "caius cosades" = "caius"
+
+# Replacements for text macros. %PCName is always removed. "" removes the macro. mwpipe fills %Name, %Race,
+# %Class, %Faction and %Rank from the speaker when it knows them; a value here is for the other files. The log
+# lists the macros that have no value, with an example line.
+[macros]
+# "%PCRace" = "outlander"
+# "%PCClass" = "traveler"
+# "%PCRank" = "friend"
+# "%PCNextRank" = "a higher rank"
+# "%PCCrimeLevel" = "the"   # "Pay the court the gold"
+# "%Cell" = "here"
+
+# The voice "original": mwpipe joins voiced lines of the game into one WAV clip (24 kHz, mono) for each voice,
+# with the words of the lines, and gives it to the TTS service.
+[cloning]
+reference_seconds = 20   # 3 to 60. Longer clips usually give a closer voice; Qwen3-TTS needs at least 3.
+unique_actors = true     # clone the voice of each character that has voice files of its own
+unique_min_seconds = 10  # ... if they give at least this many seconds; else the voice of the race and sex
+# How mwpipe gives the clip to the TTS service:
+# - "localai": a LocalAI voice profile (POST /api/voice-profiles). mwpipe makes it once and uses it again.
+# - "directory": mwpipe writes <name>.wav and <name>.txt to `directory`. The TTS service must read the same
+#   folder (compose.yaml mounts TTS_REFERENCE_DIR, default ./references, at /references). `voice` gives the
+#   voice of the requests, for example "voices/{name}.wav" for LocalAI, or "{name}" for a server that knows
+#   its voices by file name.
+# - "inline": mwpipe sends the clip in each speech request, in the JSON fields of [cloning.fields].
+#   {audio_base64} is the WAV clip, {text} its words, {name} the name of the voice.
+method = "localai"
+# directory = "/references"
+# voice = "{name}"
+# [cloning.fields]
+# ref_audio = "data:audio/wav;base64,{audio_base64}"
+# ref_text = "{text}"

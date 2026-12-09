@@ -81,6 +81,12 @@ impl Workspace {
             .chain(self.overrides.extra_data.iter().cloned())
             .chain(std::iter::once(self.settings.generated_dir.clone()))
             .collect();
+        // the output of the voices step has the highest priority (see `Workspace::voices`)
+        let voices_dir = self.settings.voices_dir();
+        let generated = if voices_dir.is_dir() { 2 } else { 1 };
+        if generated == 2 {
+            cfg.data.push(voices_dir);
+        }
         cfg.archives = BASE_ARCHIVES
             .iter()
             .filter(|a| self.settings.morrowind_data.join(a).exists())
@@ -90,7 +96,7 @@ impl Workspace {
             cfg.archives.extend(sorted_dir(root).iter().filter(|p| ext_lower(p) == ".bsa").map(|p| file_name(p)));
         }
 
-        let available = plugins_by_name(&cfg.data[..cfg.data.len() - 1]);
+        let available = plugins_by_name(&cfg.data[..cfg.data.len() - generated]);
         let collection = if self.current_file.exists() { Some(self.collection()?) } else { None };
         let mut disabled: HashSet<String> = self.overrides.disable.iter().map(|d| d.to_lowercase()).collect();
         if let Some(collection) = &collection {
