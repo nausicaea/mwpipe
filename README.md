@@ -343,6 +343,38 @@ The step sends clips of the game voices to your TTS service only after you allow
 distributes no clip and no generated audio. The cache key of a line uses the hash of the clip, thus the method
 does not change the cache, and a different clip makes the lines again.
 
+### Move the voices to another computer
+
+You can make the voices on one computer (for example, a computer with a GPU for the TTS model) and play on
+a different computer. `export-voices` writes the audio of the last voices step to a ZIP file.
+`import-voices` puts that audio into the cache of the other computer, then puts the files into
+`GeneratedVoices/` and adds it to `openmw.cfg`, as the voices step does. The import does not use a TTS
+service and does not need `VOICE_CLONING_CONSENT`.
+
+1. On the computer with the TTS service, run the voices step, then export the files:
+
+   ```sh
+   ./mwpipe.sh run --steps voices
+   ./mwpipe.sh export-voices - > voices.zip
+   ```
+
+2. Copy `voices.zip` and `config/voices.toml` to the other computer.
+3. On the other computer, install the same collection, then import the files:
+
+   ```sh
+   ./mwpipe.sh --dry-run import-voices - < voices.zip   # count the files, write nothing
+   ./mwpipe.sh import-voices - < voices.zip
+   ```
+
+`-` is stdout for the export and stdin for the import. Outside Docker, you can also give a file path.
+The step finds the audio of a line by the model, the voice and the text. Thus the two computers must have the
+same collection (the same load order) and the same `voices.toml`. The import tells you if the `voices.toml` in
+the ZIP file is not the same as yours, and it gives the number of files that have no audio. The import keeps
+the files that are already in the cache, and it skips each entry that is not an MP3 file of mwpipe. The total
+size of the audio must be less than `--extract-limit`. You can import again after each new export: the
+import removes the files that the plan no longer has, as the voices step does.
+
+## Layout
 ## Layout
 
 ```
@@ -482,7 +514,7 @@ Code map (`src/`):
 | `textures.rs` | missing texture report |
 | `tes3.rs` | reader for TES3 plugins (records and sub-records) |
 | `bsa.rs` | reader for TES3 BSA archives (file names and contents) |
-| `voices/` | voices step: dialogue records (`records.rs`), plan (`mod.rs`), text (`text.rs`), TTS and output (`generate.rs`), `voices.toml` (`config.rs`), the voice `original` (`cloning.rs`, `audio.rs`) |
+| `voices/` | voices step: dialogue records (`records.rs`), plan (`mod.rs`), text (`text.rs`), TTS and output (`generate.rs`), `voices.toml` (`config.rs`), the voice `original` (`cloning.rs`, `audio.rs`), export and import (`transfer.rs`) |
 | `tools.rs` | external tools |
 | `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`) |
 | `downloads.rs` | the downloads cache: MD5 values and duplicates |

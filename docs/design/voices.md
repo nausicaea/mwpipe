@@ -317,6 +317,9 @@ after a redirect only to the same host.
 - A manifest in `<state>/voices.json` connects each output path to its key.
   When the step runs again, it removes the output files that are no longer in the manifest.
 - Thus a second run generates only new or changed lines. A different voice or model makes new keys.
+- `export-voices` writes the cache files of the manifest and `voices.toml` to a ZIP file. `import-voices`
+  puts them into the cache of another computer, then does the step without a TTS service: it places only
+  the files that are in the cache. Thus one computer makes the voices and another computer plays them.
 
 ## Errors
 

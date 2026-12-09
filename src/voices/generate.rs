@@ -20,7 +20,7 @@ use super::cloning::Speaker;
 use super::config::{TtsConfig, VoiceConfig};
 
 /// The largest audio answer for one line.
-const MAX_AUDIO: u64 = 64 << 20;
+pub const MAX_AUDIO: u64 = 64 << 20;
 
 /// One file to make.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,7 +137,7 @@ pub fn needs_generation(jobs: &IndexMap<Dir, Job>, cache: &Path) -> bool {
 }
 
 /// Write a file in the cache: first a temporary file, then rename it. Thus a stopped run leaves no damaged file.
-fn write_cached(target: &Path, audio: &[u8]) -> Result<()> {
+pub fn write_cached(target: &Path, audio: &[u8]) -> Result<()> {
     let tmp = target.with_extension("tmp");
     fs::write(&tmp, audio).ctx(&tmp)?;
     fs::rename(&tmp, target).ctx(target)
