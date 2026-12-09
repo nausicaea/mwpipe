@@ -324,6 +324,19 @@ fn collection_info(client: &dyn Nexus, opts: &BuildOptions, name: &str, game: &s
     ])
 }
 
+/// The load order (content= of openmw.cfg) after the sort with plox. Warn about each disabled plugin that no mod
+/// has. The base masters stay in the order, because a rule can put a plugin before Bloodmoon.esm.
+fn sorted_load_order(ws: &Workspace, disabled: &[String]) -> Result<Vec<String>> {
+    let cfg = ws.load_cfg()?;
+    let present = plugins_by_name(&cfg.data);
+    for plugin in disabled {
+        if !present.contains_key(&plugin.to_lowercase()) {
+            log::warn!("'- {plugin}' does not match a plugin of the listed mods (check the spelling)");
+        }
+    }
+    Ok(cfg.content)
+}
+
 /// Build a collection from a mod list. Then upload it, or (with install_steps) install it into the real setup.
 #[allow(clippy::needless_pass_by_value)] // the caller gives its handles to the build
 pub fn build_collection(
@@ -387,15 +400,7 @@ pub fn build_collection(
         &Current { dir: PathBuf::from("draft"), ..current.clone() },
         &[Step::Install, Step::Configure, Step::Sort],
     )?;
-    let cfg = ws.load_cfg()?;
-    let present = plugins_by_name(&cfg.data);
-    for plugin in &parsed.disabled {
-        if !present.contains_key(&plugin.to_lowercase()) {
-            log::warn!("'- {plugin}' does not match a plugin of the listed mods (check the spelling)");
-        }
-    }
-    // The base masters stay in the exported order, because a rule can put a plugin before Bloodmoon.esm.
-    let load_order = cfg.content;
+    let load_order = sorted_load_order(&ws, &parsed.disabled)?;
     let base: HashSet<String> = BASE_MASTERS.iter().map(|m| m.to_lowercase()).collect();
     let plugin_count = load_order.iter().filter(|c| !base.contains(&c.to_lowercase())).count();
     log::info!("plox load order: {plugin_count} plugins");
@@ -441,20 +446,34 @@ pub fn build_collection(
     }
 
     log::info!("== upload ==");
-    let upload_id = client.upload_file(&bundle, &file_name(&bundle))?;
-    let created = client.create_collection(&upload_id, &collection_data, collection_id.as_deref())?;
+    upload(settings, client.as_ref(), &collection_data, collection_id, name, &game, result)
+}
+
+/// Upload the bundle of `result` as a new collection, or as a new revision of `collection_id`. Record the
+/// collection in collections.json of the state directory.
+fn upload(
+    settings: &Settings,
+    client: &dyn Nexus,
+    collection_data: &CollectionData,
+    collection_id: Option<String>,
+    name: String,
+    game: &str,
+    mut result: BuildResult,
+) -> Result<BuildResult> {
+    let upload_id = client.upload_file(&result.bundle, &file_name(&result.bundle))?;
+    let created = client.create_collection(&upload_id, collection_data, collection_id.as_deref())?;
     let known_file = settings.state_dir.join("collections.json");
     let mut known: KnownCollections = load_json_or_default(&known_file)?;
     let created_id = Id::show(created.id.as_ref());
-    let record = KnownCollection { name: Some(name), slug: created.slug.clone(), game: Some(game.clone()) };
+    let record = KnownCollection { name: Some(name), slug: created.slug.clone(), game: Some(game.to_string()) };
     known.insert(created_id.clone(), record);
     save_json(&known_file, &known)?;
-    result.collection_id = Some(collection_id.clone().unwrap_or(created_id));
-    result.revision = created.revision_number;
-    result.status = created.revision_status;
     if collection_id.is_none() {
         let slug = created.slug.as_deref().unwrap_or("None");
         result.url = Some(format!("https://www.nexusmods.com/games/{game}/collections/{slug}"));
     }
+    result.collection_id = Some(collection_id.unwrap_or(created_id));
+    result.revision = created.revision_number;
+    result.status = created.revision_status;
     Ok(result)
 }

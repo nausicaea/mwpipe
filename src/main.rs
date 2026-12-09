@@ -6,7 +6,7 @@
 #![allow(rustdoc::broken_intra_doc_links, rustdoc::invalid_html_tags)]
 // For `cargo clippy -- -W clippy::pedantic`. The doc comments are plain text (see above), the field names
 // are the JSON keys, and the other design lints do not apply here.
-#![allow(clippy::doc_markdown, clippy::struct_excessive_bools, clippy::struct_field_names, clippy::too_many_lines)]
+#![allow(clippy::doc_markdown, clippy::struct_excessive_bools, clippy::struct_field_names)]
 
 mod archives;
 mod bsa;
