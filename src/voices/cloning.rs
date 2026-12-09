@@ -23,10 +23,11 @@ use sha2::{Digest, Sha256};
 use crate::bail;
 use crate::bsa;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Context, Result, hex, load_json_or_default, resolve_ci, save_json};
+use crate::util::{Context, Result, game_path, hex, load_json_or_default, resolve_ci, save_json};
 
 use super::audio::{self, Pcm, RATE};
 use super::config::{Method, VoiceConfig};
+use super::norm;
 use super::records::{Kind, LoadOrder, Sex};
 
 /// A reference is not usable if it is shorter than this, in seconds.
@@ -86,8 +87,8 @@ fn topic_rank(topic: &str) -> Option<u8> {
 const SAY_RANK: u8 = 1;
 
 fn usable(sound: &str, text: &str, rank: u8) -> Option<Clip> {
-    let sound = sound.trim().replace('\\', "/").to_lowercase();
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sound = game_path(sound.trim());
+    let text = norm(text);
     let ok = sound.ends_with(".mp3") && !text.contains('%') && text.split(' ').count() >= MIN_WORDS;
     ok.then_some(Clip { rank, sound, text })
 }
@@ -171,7 +172,7 @@ impl Sounds {
         let mut archived = HashMap::new();
         for archive in archives {
             for entry in bsa::entries(archive) {
-                let name = entry.name.replace('\\', "/").to_lowercase();
+                let name = game_path(&entry.name);
                 if let Some(sound) = name.strip_prefix("sound/") {
                     archived.insert(sound.to_string(), (archive.clone(), entry));
                 }

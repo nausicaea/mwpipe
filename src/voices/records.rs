@@ -254,8 +254,11 @@ fn exterior_name(name: &str, region: &str, regions: &HashMap<String, String>) ->
     regions.get(region).cloned().unwrap_or_else(|| "wilderness".to_string())
 }
 
+/// Sub-record tag -> body.
+type Fields<'a> = HashMap<&'a [u8], &'a [u8]>;
+
 /// The fields of a record: the first sub-record of each tag.
-fn fields(data: &[u8]) -> HashMap<&[u8], &[u8]> {
+fn fields(data: &[u8]) -> Fields<'_> {
     let mut map = HashMap::new();
     for (tag, body) in subrecords(data) {
         map.entry(tag).or_insert(body);
@@ -263,8 +266,71 @@ fn fields(data: &[u8]) -> HashMap<&[u8], &[u8]> {
     map
 }
 
-fn field(map: &HashMap<&[u8], &[u8]>, tag: &[u8]) -> String {
+fn field(map: &Fields, tag: &[u8]) -> String {
     map.get(tag).map(|b| zstring(b)).unwrap_or_default()
+}
+
+/// Read the display name of a RACE, CLAS or FACT record, and the rank names of a faction.
+fn read_name(names: &mut Names, tag: &[u8], data: &[u8], map: &Fields) {
+    let id = field(map, b"NAME").to_lowercase();
+    let name = field(map, b"FNAM");
+    match tag {
+        b"RACE" => names.races.insert(id, name),
+        b"CLAS" => names.classes.insert(id, name),
+        _ => {
+            let ranks = subrecords(data).filter(|(t, _)| *t == b"RNAM").map(|(_, b)| zstring(b));
+            names.ranks.insert(id.clone(), ranks.collect());
+            names.factions.insert(id, name)
+        }
+    };
+}
+
+/// Read an INFO record (a dialogue line) of the topic `topic`.
+fn read_info(map: &Fields, id: String, kind: Kind, topic: &str) -> Info {
+    let data = |i: usize| map.get(&b"DATA"[..]).and_then(|d| d.get(i)).map(|b| *b as i8);
+    let sex = match data(9) {
+        Some(0) => Some(Sex::Male),
+        Some(1) => Some(Sex::Female),
+        _ => None,
+    };
+    let text = map.get(&b"NAME"[..]).map(|b| crate::util::decode_cp1252(b)).unwrap_or_default();
+    let lower = |tag: &[u8]| field(map, tag).to_lowercase();
+    Info {
+        id,
+        kind,
+        topic: topic.to_string(),
+        text: text.trim_end_matches('\0').to_string(),
+        actor: lower(b"ONAM"),
+        race: lower(b"RNAM"),
+        class: lower(b"CNAM"),
+        faction: lower(b"FNAM"),
+        sex,
+        sound: field(map, b"SNAM"),
+        cell: lower(b"ANAM"),
+        pc_rank: data(10).and_then(|r| u8::try_from(r).ok()),
+        pc_faction: lower(b"DNAM"),
+    }
+}
+
+/// Read an NPC_ record.
+fn read_npc(map: &Fields, actor: String) -> Npc {
+    let flag = map.get(&b"FLAG"[..]).and_then(|f| f.first().copied()).unwrap_or(0);
+    // NPDT: 52 bytes with the rank at 46, or 12 bytes (auto-calculated) with the rank at 4
+    let rank = map.get(&b"NPDT"[..]).and_then(|d| match d.len() {
+        52 => d.get(46).copied(),
+        12 => d.get(4).copied(),
+        _ => None,
+    });
+    let faction = field(map, b"ANAM").to_lowercase();
+    Npc {
+        actor,
+        name: field(map, b"FNAM"),
+        race: field(map, b"RNAM").to_lowercase(),
+        sex: if flag & 1 != 0 { Sex::Female } else { Sex::Male },
+        rank: rank.filter(|_| !faction.is_empty()),
+        faction,
+        class: field(map, b"CNAM").to_lowercase(),
+    }
 }
 
 /// Read the plugins in load order. A later version of a record replaces the earlier version.
@@ -288,20 +354,7 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
             let map = fields(data);
             let deleted = flags & DELETED != 0 || map.contains_key(&b"DELE"[..]);
             match tag {
-                b"RACE" | b"CLAS" | b"FACT" => {
-                    let id = field(&map, b"NAME").to_lowercase();
-                    let name = field(&map, b"FNAM");
-                    let names = &mut order.names;
-                    match tag {
-                        b"RACE" => names.races.insert(id, name),
-                        b"CLAS" => names.classes.insert(id, name),
-                        _ => {
-                            let ranks = subrecords(data).filter(|(t, _)| *t == b"RNAM").map(|(_, b)| zstring(b));
-                            names.ranks.insert(id.clone(), ranks.collect());
-                            names.factions.insert(id, name)
-                        }
-                    };
-                }
+                b"RACE" | b"CLAS" | b"FACT" => read_name(&mut order.names, tag, data, &map),
                 b"REGN" => {
                     regions.insert(field(&map, b"NAME").to_lowercase(), field(&map, b"FNAM").to_lowercase());
                 }
@@ -325,31 +378,7 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                         order.infos.shift_remove(&id);
                         return;
                     }
-                    let sex = match map.get(&b"DATA"[..]).and_then(|d| d.get(9)).map(|b| *b as i8) {
-                        Some(0) => Some(Sex::Male),
-                        Some(1) => Some(Sex::Female),
-                        _ => None,
-                    };
-                    let text = map.get(&b"NAME"[..]).map(|b| crate::util::decode_cp1252(b)).unwrap_or_default();
-                    let info = Info {
-                        id: id.clone(),
-                        kind,
-                        topic: topic.clone(),
-                        text: text.trim_end_matches('\0').to_string(),
-                        actor: field(&map, b"ONAM").to_lowercase(),
-                        race: field(&map, b"RNAM").to_lowercase(),
-                        class: field(&map, b"CNAM").to_lowercase(),
-                        faction: field(&map, b"FNAM").to_lowercase(),
-                        sex,
-                        sound: field(&map, b"SNAM"),
-                        cell: field(&map, b"ANAM").to_lowercase(),
-                        pc_rank: map
-                            .get(&b"DATA"[..])
-                            .and_then(|d| d.get(10))
-                            .map(|b| *b as i8)
-                            .and_then(|r| u8::try_from(r).ok()),
-                        pc_faction: field(&map, b"DNAM").to_lowercase(),
-                    };
+                    let info = read_info(&map, id.clone(), kind, &topic);
                     let result = field(&map, b"BNAM");
                     if !result.is_empty() {
                         results.push((info.actor.clone(), id.clone(), result));
@@ -381,24 +410,7 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                     if tag == b"CREA" {
                         order.creatures.insert(actor);
                     } else {
-                        let flag = map.get(&b"FLAG"[..]).and_then(|f| f.first().copied()).unwrap_or(0);
-                        // NPDT: 52 bytes with the rank at 46, or 12 bytes (auto-calculated) with the rank at 4
-                        let rank = map.get(&b"NPDT"[..]).and_then(|d| match d.len() {
-                            52 => d.get(46).copied(),
-                            12 => d.get(4).copied(),
-                            _ => None,
-                        });
-                        let faction = field(&map, b"ANAM").to_lowercase();
-                        let npc = Npc {
-                            actor: actor.clone(),
-                            name: field(&map, b"FNAM"),
-                            race: field(&map, b"RNAM").to_lowercase(),
-                            sex: if flag & 1 != 0 { Sex::Female } else { Sex::Male },
-                            rank: rank.filter(|_| !faction.is_empty()),
-                            faction,
-                            class: field(&map, b"CNAM").to_lowercase(),
-                        };
-                        order.npcs.insert(actor, npc);
+                        order.npcs.insert(actor.clone(), read_npc(&map, actor));
                     }
                 }
             }
@@ -410,7 +422,19 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
         .map(|(actor, _)| actor.clone())
         .collect();
     script_names(&mut order, &results, &outside);
-    let name_at = |x: i32, y: i32| exteriors.get(&(x, y)).map(|(name, region)| exterior_name(name, region, &regions));
+    add_cells(&mut order, places, &exteriors, &regions);
+    Ok(order)
+}
+
+/// Add the cells of each NPC and creature: the cells of its references, and for an exterior cell also the cells
+/// next to it.
+fn add_cells(
+    order: &mut LoadOrder,
+    places: HashMap<String, Vec<Place>>,
+    exteriors: &HashMap<(i32, i32), (String, String)>,
+    regions: &HashMap<String, String>,
+) {
+    let name_at = |x: i32, y: i32| exteriors.get(&(x, y)).map(|(name, region)| exterior_name(name, region, regions));
     for (actor, list) in places {
         if !order.npcs.contains_key(&actor) && !order.creatures.contains(&actor) {
             continue;
@@ -431,7 +455,6 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
         }
         order.cells.insert(actor, cells);
     }
-    Ok(order)
 }
 
 /// Read a CELL record: its name or grid position, and the object IDs of its references.

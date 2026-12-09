@@ -46,49 +46,13 @@ impl Workspace {
             .filter(|p| matches!(ext_lower(p).as_str(), ".esm" | ".esp" | ".omwaddon" | ".omwgame"))
             .cloned()
             .collect();
-        let wanted: HashSet<String> = cfg.archives.iter().map(|a| a.to_lowercase()).collect();
-        let archives: Vec<PathBuf> = data_dirs
-            .iter()
-            .filter(|d| d.is_dir())
-            .flat_map(|d| sorted_dir(d))
-            .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
-            .collect();
+        let archives = archives(&cfg.archives, &data_dirs);
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
-        let mut moving: Vec<&String> =
-            order.moving.iter().filter(|a| order.npcs.contains_key(*a) || order.creatures.contains(*a)).collect();
-        moving.sort();
-        log::info!(
-            "voices: scripts can move {} NPCs and creatures to other cells; they can say lines of all cells",
-            moving.len()
-        );
-        for actor in &moving {
-            let source = order.move_sources.get(*actor).map(String::as_str).unwrap_or("?");
-            log::debug!("voices: {source} can move {actor}");
-        }
-        let mut absent: Vec<&String> =
-            order.npcs.keys().chain(&order.creatures).filter(|a| !order.in_world(a)).collect();
-        absent.sort();
-        if !absent.is_empty() {
-            log::info!(
-                "voices: {} NPCs and creatures are not in the game world (no reference in a cell, no script, no \
-                 leveled list), thus no lines for them",
-                absent.len()
-            );
-            log::debug!(
-                "voices: not in the game world: {}",
-                absent.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
-            );
-        }
+        report_actors(&order);
         let (references, copies) = references(&order, &mut vcfg, &data_dirs, &archives);
-        let mut hashes: voices::ReferenceHashes =
-            references.iter().map(|(n, r)| (n.clone(), (n.clone(), r.hash.clone()))).collect();
-        for (copy, first) in &copies {
-            if let Some(reference) = references.get(first) {
-                hashes.insert(copy.clone(), (first.clone(), reference.hash.clone()));
-            }
-        }
+        let hashes = reference_hashes(&references, &copies);
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(&data_dirs, &archives), &vcfg, &base);
@@ -99,17 +63,7 @@ impl Workspace {
                 creature.len()
             );
         }
-        if !missing.is_empty() {
-            let lines: Vec<String> = missing
-                .iter()
-                .map(|(name, paths)| format!("  {name}: {} files, for example {}", paths.len(), paths[0]))
-                .collect();
-            bail!(
-                "These voices are missing. Add them to [voices] or [actors] of voices.toml, or set 'default'. \
-                 '{ORIGINAL}' needs voice files of the game for that race and sex or character:\n{}",
-                lines.join("\n")
-            );
-        }
+        check_missing(&missing)?;
         voices::report(&plan, &jobs);
         voices::report_macros(&removed);
         if self.settings.dry_run {
@@ -138,6 +92,76 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+/// The BSAs of `archives` (fallback-archive= of openmw.cfg) in the data directories.
+fn archives(archives: &[String], data_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let wanted: HashSet<String> = archives.iter().map(|a| a.to_lowercase()).collect();
+    data_dirs
+        .iter()
+        .filter(|d| d.is_dir())
+        .flat_map(|d| sorted_dir(d))
+        .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
+        .collect()
+}
+
+/// Log the NPCs and creatures that scripts can move, and the ones that are not in the game world.
+fn report_actors(order: &LoadOrder) {
+    let mut moving: Vec<&String> =
+        order.moving.iter().filter(|a| order.npcs.contains_key(*a) || order.creatures.contains(*a)).collect();
+    moving.sort();
+    log::info!(
+        "voices: scripts can move {} NPCs and creatures to other cells; they can say lines of all cells",
+        moving.len()
+    );
+    for actor in &moving {
+        let source = order.move_sources.get(*actor).map(String::as_str).unwrap_or("?");
+        log::debug!("voices: {source} can move {actor}");
+    }
+    let mut absent: Vec<&String> = order.npcs.keys().chain(&order.creatures).filter(|a| !order.in_world(a)).collect();
+    absent.sort();
+    if !absent.is_empty() {
+        log::info!(
+            "voices: {} NPCs and creatures are not in the game world (no reference in a cell, no script, no \
+             leveled list), thus no lines for them",
+            absent.len()
+        );
+        log::debug!(
+            "voices: not in the game world: {}",
+            absent.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
+        );
+    }
+}
+
+/// The hash of the clip of each reference name. A copy of a character uses the reference of the first ID.
+fn reference_hashes(
+    references: &BTreeMap<String, Reference>,
+    copies: &BTreeMap<String, String>,
+) -> voices::ReferenceHashes {
+    let mut hashes: voices::ReferenceHashes =
+        references.iter().map(|(n, r)| (n.clone(), (n.clone(), r.hash.clone()))).collect();
+    for (copy, first) in copies {
+        if let Some(reference) = references.get(first) {
+            hashes.insert(copy.clone(), (first.clone(), reference.hash.clone()));
+        }
+    }
+    hashes
+}
+
+/// Stop if voices.toml gives no voice for some targets. `missing`: voice -> the targets that need it.
+fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = missing
+        .iter()
+        .map(|(name, paths)| format!("  {name}: {} files, for example {}", paths.len(), paths[0]))
+        .collect();
+    bail!(
+        "These voices are missing. Add them to [voices] or [actors] of voices.toml, or set 'default'. \
+         '{ORIGINAL}' needs voice files of the game for that race and sex or character:\n{}",
+        lines.join("\n")
+    );
 }
 
 /// The reference clips for the voice `original`, by reference name, and the copies of characters (each other ID

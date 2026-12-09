@@ -31,6 +31,11 @@ pub fn norm_rel(path: &str) -> String {
     path.strip_prefix("./").unwrap_or(path).to_string()
 }
 
+/// The key of a path in the game (a BSA entry, a model or a sound): forward slashes, lower case.
+pub fn game_path(path: &str) -> String {
+    path.replace('\\', "/").to_lowercase()
+}
+
 /// The string form of a path, with the normalisation of Python's `pathlib`: no repeated or
 /// trailing separators, no "." components.
 pub fn path_str(path: &Path) -> String {
@@ -205,6 +210,14 @@ mod tests {
     #[case::dot_in_folder("a.b/c", ("a.b/c", ""))]
     fn extensions(#[case] path: &str, #[case] expected: (&str, &str)) {
         assert_eq!(split_ext(path), expected);
+    }
+
+    #[rstest]
+    #[case::backslashes("Sound\\Vo\\A.MP3", "sound/vo/a.mp3")]
+    #[case::mixed("Textures/tx\\Rock.dds", "textures/tx/rock.dds")]
+    #[case::unchanged("grass/a.nif", "grass/a.nif")]
+    fn game_paths(#[case] path: &str, #[case] expected: &str) {
+        assert_eq!(game_path(path), expected);
     }
 
     #[test]
