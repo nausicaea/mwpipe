@@ -272,6 +272,7 @@ Requirements:
 docker compose --profile tts up -d localai       # optional: the example LocalAI service
 ./mwpipe.sh --dry-run run --steps voices         # count the lines and characters, make nothing
 ./mwpipe.sh run --steps voices                   # make the files
+./mwpipe.sh run --steps voices --progress        # ... with a progress bar
 ./mwpipe.sh run <collection> --voices            # or as part of a complete run
 ```
 
@@ -286,6 +287,9 @@ The step does these things:
    with all sample rates and bit rates. A line fails if the server sends a different format.
 
 The step keeps the audio in the cache, thus a second run sends only new or changed lines.
+With `--progress`, the step shows a progress bar while it makes the audio: the number of texts, the rate and the
+time that is left. The bar shows only on a terminal. If you also send the output to a file (for example with
+`tee`), the file gets the bar updates too. Without the bar, the log gives the count after each 100 texts.
 For a test run, set `limit` in `[lines]` (for example `limit = 50`): the step then makes at most that many
 texts, with one line of each voice first. The next run continues from the cache.
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
@@ -404,7 +408,7 @@ GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces 
 | `delta_plugin` runs out of memory | The merge needs much memory. | Set `RAYON_NUM_THREADS=1`. |
 
 To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. The options of
-`mwpipe` itself (`-v`, `--dry-run`, the paths and the key file) can be before or after the command.
+`mwpipe` itself (`-v`, `--dry-run`, `--progress`, the paths and the key file) can be before or after the command.
 
 ## Overrides
 

@@ -85,6 +85,9 @@ struct Cli {
     /// show the changes, but do not write them
     #[arg(long, global = true)]
     dry_run: bool,
+    /// show a progress bar while the voices step makes the audio (only on a terminal)
+    #[arg(long, global = true)]
+    progress: bool,
     /// maximum extracted size of one archive and maximum size of one download, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
     #[arg(long, value_name = "GIB", global = true)]
     extract_limit: Option<f64>,
@@ -282,6 +285,7 @@ impl BuildArgs {
 fn main() -> std::result::Result<(), Report> {
     let cli = Cli::parse();
     init_logging(cli.verbose);
+    util::enable_progress(cli.progress);
     run(cli).map_err(Report)
 }
 
@@ -408,12 +412,12 @@ mod tests {
     }
 
     #[rstest]
-    #[case::before(&["-v", "--dry-run", "build-collection", "list.txt", "--install", "--voices"])]
-    #[case::after(&["build-collection", "list.txt", "--install", "--voices", "-v", "--dry-run"])]
-    #[case::run(&["run", "--voices", "--verbose", "--dry-run"])]
+    #[case::before(&["-v", "--dry-run", "--progress", "build-collection", "list.txt", "--install", "--voices"])]
+    #[case::after(&["build-collection", "list.txt", "--install", "--voices", "-v", "--dry-run", "--progress"])]
+    #[case::run(&["run", "--voices", "--verbose", "--dry-run", "--progress"])]
     fn global_options_go_before_or_after_the_command(#[case] args: &[&str]) {
         let cli = parse(args).unwrap();
-        assert!(cli.verbose && cli.dry_run);
+        assert!(cli.verbose && cli.dry_run && cli.progress);
     }
 
     #[test]

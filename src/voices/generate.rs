@@ -159,6 +159,7 @@ fn speak_all<'a>(
     let queue = Mutex::new(jobs.iter().copied());
     let (sender, answers) = mpsc::channel::<(&Job, Result<Vec<u8>>)>();
     let mut failed = Vec::new();
+    let mut progress = if jobs.len() > 1 { crate::util::Progress::new("voices", jobs.len()) } else { None };
     std::thread::scope(|scope| {
         for _ in 0..cfg.tts.concurrency.min(jobs.len()) {
             let (sender, queue) = (sender.clone(), &queue);
@@ -186,8 +187,10 @@ fn speak_all<'a>(
                 log::debug!("voices: {} failed: {err}", job.path.join("/"));
                 failed.push((job, err.to_string()));
             }
-            if (done + 1) % 100 == 0 {
-                log::info!("voices: {}/{}", done + 1, jobs.len());
+            match progress.as_mut() {
+                Some(bar) => bar.set(done + 1),
+                None if (done + 1) % 100 == 0 => log::info!("voices: {}/{}", done + 1, jobs.len()),
+                None => {}
             }
         }
     });

@@ -7,6 +7,7 @@ mod hash;
 mod json_file;
 mod logging;
 mod paths;
+mod progress;
 mod text;
 mod url;
 
@@ -16,5 +17,6 @@ pub use hash::*;
 pub use json_file::*;
 pub use logging::*;
 pub use paths::*;
+pub use progress::*;
 pub use text::*;
 pub use url::*;
