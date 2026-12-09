@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 
 use crate::install::is_plugin;
 use crate::tes3::{read_header, subrecords, zstring};
-use crate::util::{ext_lower, file_name, is_inside, sorted_dir};
+use crate::util::{ext_lower, file_name, game_path, is_inside, sorted_dir};
 
 use super::Plugins;
 
@@ -70,8 +70,7 @@ pub(super) fn is_groundcover_plugin(path: &Path) -> bool {
                     return false;
                 }
                 let model = subrecords(&body).find(|(t, _)| *t == b"MODL").map(|(_, b)| zstring(b));
-                let in_grass = model
-                    .is_some_and(|m| m.replace('\\', "/").to_lowercase().trim_start_matches('/').starts_with("grass/"));
+                let in_grass = model.is_some_and(|m| game_path(&m).trim_start_matches('/').starts_with("grass/"));
                 if !in_grass {
                     return false;
                 }

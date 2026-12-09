@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
-use crate::util::{Result, file_name, resolve_ci, sorted_dir, walk_files};
+use crate::util::{Result, file_name, game_path, resolve_ci, sorted_dir, walk_files};
 
 use config::{ORIGINAL, VoiceConfig};
 use generate::{Job, cache_key};
@@ -49,7 +49,7 @@ fn dir(parts: &[&str]) -> Dir {
 
 /// Add a path (relative to a data directory or in a BSA) to the index if it is a VoV file.
 fn add_to_index(index: &mut VoiceIndex, rel: &str) {
-    let rel = rel.to_lowercase().replace('\\', "/");
+    let rel = game_path(rel);
     let parts: Vec<&str> = rel.split('/').collect();
     let Some(file) = parts.last().and_then(|f| f.strip_suffix(".mp3")) else { return };
     if parts.len() > 4 && parts[..3] == AIV {
@@ -204,30 +204,17 @@ enum Speakers<'a, 'b> {
     One(&'a Npc),
 }
 
+/// The text with each run of white space as one space.
 fn norm(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Calculate the files to make. `base_text` has the text of each line in the base game.
 pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text: &HashMap<String, String>) -> Plan {
+    let planner = Planner::new(order, cfg);
     let mut result = Plan::default();
-    let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
-    for npc in order.npcs.values().filter(|n| !n.race.is_empty() && order.in_world(&n.actor)) {
-        groups.entry((npc.race.as_str(), npc.sex)).or_default().add(npc);
-    }
-    let with_voice: HashMap<GroupKey, Vec<&Npc>> = groups
-        .iter()
-        .map(|(key, group)| (*key, group.npcs.iter().copied().filter(|n| cfg.actors.contains_key(&n.actor)).collect()))
-        .collect();
     let no_paths = HashSet::new();
-    let fallback = dir(&["creature"]);
-    for info in order.infos.values() {
-        if matches!(info.kind, Kind::Voice | Kind::Journal)
-            || (cfg.lines.greetings_only && info.kind != Kind::Greeting)
-            || info.text.trim().is_empty()
-        {
-            continue;
-        }
+    for info in order.infos.values().filter(|info| wanted(info, cfg)) {
         if cfg.lines.skip_macros.all() && text::MACRO.is_match(&info.text) {
             result.macros_skipped += 1;
             continue;
@@ -242,124 +229,206 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
                 result.add(path.clone(), info); // replace the old file at the same place in the lookup order
             }
         }
-        let speakers: Vec<(GroupKey, Speakers)> = if !info.actor.is_empty() {
-            if order.creatures.contains(&info.actor) {
-                if !order.in_world(&info.actor) || !order.can_be_in(&info.actor, &info.cell) {
-                    result.elsewhere += 1;
-                } else if !covered(paths, "", "", &info.actor, "") {
-                    result.add(dir(&["creature", &info.actor]), info);
-                }
-                continue;
-            }
-            match order.npcs.get(&info.actor).filter(|n| !n.race.is_empty()) {
-                Some(npc) if !order.in_world(&npc.actor) || !order.can_be_in(&npc.actor, &info.cell) => {
-                    result.elsewhere += 1;
-                    continue;
-                }
-                Some(npc) => vec![((npc.race.as_str(), npc.sex), Speakers::One(npc))],
-                None => {
-                    result.no_speaker += 1;
-                    continue;
-                }
-            }
-        } else {
-            let sex = info.sex;
-            let candidates: Vec<(&GroupKey, &Group)> = groups
-                .iter()
-                .filter(|((race, s), group)| {
-                    (info.race.is_empty() || *race == info.race) && sex.is_none_or(|x| x == *s) && group.any_match(info)
-                })
-                .collect();
-            if candidates.is_empty() {
-                result.no_speaker += 1;
-                continue;
-            }
-            candidates
-                .into_iter()
-                .filter(|(_, group)| info.cell.is_empty() || group.npcs.iter().any(|n| can_say(n, info, order)))
-                .map(|(key, group)| (*key, Speakers::Group(group)))
-                .collect()
-        };
-        if speakers.is_empty() {
-            result.elsewhere += 1;
-            continue;
+        planner.line(info, paths).plan(&mut result);
+    }
+    result
+}
+
+/// Return true if VoV can play the line: not a voice or journal entry, and not empty.
+fn wanted(info: &Info, cfg: &VoiceConfig) -> bool {
+    !matches!(info.kind, Kind::Voice | Kind::Journal)
+        && (!cfg.lines.greetings_only || info.kind == Kind::Greeting)
+        && !info.text.trim().is_empty()
+}
+
+/// The speaker groups of the load order, for all lines.
+struct Planner<'a> {
+    order: &'a LoadOrder,
+    cfg: &'a VoiceConfig,
+    groups: BTreeMap<GroupKey<'a>, Group<'a>>,
+    /// The NPCs of each group that have a voice in voices.toml.
+    with_voice: HashMap<GroupKey<'a>, Vec<&'a Npc>>,
+}
+
+impl<'a> Planner<'a> {
+    fn new(order: &'a LoadOrder, cfg: &'a VoiceConfig) -> Planner<'a> {
+        let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
+        for npc in order.npcs.values().filter(|n| !n.race.is_empty() && order.in_world(&n.actor)) {
+            groups.entry((npc.race.as_str(), npc.sex)).or_default().add(npc);
         }
+        let with_voice = groups
+            .iter()
+            .map(|(key, group)| {
+                (*key, group.npcs.iter().copied().filter(|n| cfg.actors.contains_key(&n.actor)).collect())
+            })
+            .collect();
+        Planner { order, cfg, groups, with_voice }
+    }
+
+    fn line<'p>(&'p self, info: &'a Info, paths: &'p HashSet<Dir>) -> Line<'a, 'p> {
         // a line that names the rank of the player: a file for each rank (VoV rows 1 and 4)
-        let rank_lines = cfg.lines.player_ranks && RANK_MACROS.iter().any(|m| text::has_macro(&info.text, m));
+        let rank_lines = self.cfg.lines.player_ranks && RANK_MACROS.iter().any(|m| text::has_macro(&info.text, m));
         // a line for all factions that names the faction of the speaker, or the rank of the player in it
         let by_faction = (info.faction.is_empty() && text::has_macro(&info.text, "faction")) || rank_lines;
-        let add_ranks = |result: &mut Plan, base: &[&str], faction: &str| {
-            if !rank_lines || faction.is_empty() {
-                return;
-            }
-            for rank in player_ranks(info, faction, &order.names) {
-                let number = (rank + 1).to_string(); // VoV counts the ranks from 1
-                result.add(dir(&[base, &[faction, number.as_str()]].concat()), info);
-                result.rank_files += 1;
-            }
-        };
+        Line { planner: self, info, paths, rank_lines, by_faction }
+    }
+}
+
+/// One line and the directories that have a file for it.
+struct Line<'a, 'p> {
+    planner: &'p Planner<'a>,
+    info: &'a Info,
+    paths: &'p HashSet<Dir>,
+    rank_lines: bool,
+    by_faction: bool,
+}
+
+impl<'a, 'p> Line<'a, 'p> {
+    fn can_say(&self, npc: &Npc) -> bool {
+        can_say(npc, self.info, self.planner.order)
+    }
+
+    fn has_voice(&self, npc: &Npc) -> bool {
+        self.planner.cfg.actors.contains_key(&npc.actor)
+    }
+
+    /// Add the targets for the line.
+    fn plan(&self, result: &mut Plan) {
+        let Some(speakers) = self.speakers(result) else { return };
+        if speakers.is_empty() {
+            result.elsewhere += 1;
+            return;
+        }
+        let fallback = dir(&["creature"]);
         for ((race, sex), found) in speakers {
-            let race_sex = dir(&[race, sex.dir()]);
-            if paths.contains(&race_sex) || paths.contains(&fallback) {
+            if self.paths.contains(&dir(&[race, sex.dir()])) || self.paths.contains(&fallback) {
                 continue;
             }
-            let special = with_voice.get(&(race, sex)).map(Vec::as_slice).unwrap_or_default();
-            let npcs: Vec<&Npc> = match found {
-                Speakers::Group(group) if paths.is_empty() => {
-                    // the usual case: no file for this line at all
-                    let generic = |n: &&Npc| !cfg.actors.contains_key(&n.actor) && can_say(n, info, order);
-                    if by_faction {
-                        // VoV row 5: a file for each faction, with the name of the faction in the text
-                        let factions: BTreeSet<&str> =
-                            group.npcs.iter().copied().filter(generic).map(|n| n.faction.as_str()).collect();
-                        for faction in factions {
-                            if faction.is_empty() {
-                                if non_members_hear(info, faction) {
-                                    result.add(race_sex.clone(), info);
-                                }
-                                continue;
-                            }
-                            if non_members_hear(info, faction) {
-                                // a line for one faction needs no faction directory
-                                let target = if info.faction.is_empty() {
-                                    dir(&[race, sex.dir(), faction])
-                                } else {
-                                    race_sex.clone()
-                                };
-                                result.add(target, info);
-                            }
-                            add_ranks(&mut result, &[race, sex.dir()], faction);
-                        }
-                    } else if group.npcs.iter().any(generic) {
-                        result.add(race_sex, info);
-                    }
-                    for npc in special.iter().filter(|n| can_say(n, info, order)) {
-                        if !rank_lines || non_members_hear(info, &npc.faction) {
-                            result.add(dir(&[race, sex.dir(), &npc.actor]), info);
-                        }
-                        add_ranks(&mut result, &[race, sex.dir(), &npc.actor], &npc.faction);
-                    }
-                    continue;
+            match found {
+                Speakers::Group(group) if self.paths.is_empty() => self.add_group(result, race, sex, group),
+                Speakers::Group(group) => {
+                    let npcs = group.npcs.iter().copied().filter(|n| self.can_say(n)).collect();
+                    self.add_missing(result, race, sex, npcs);
                 }
-                Speakers::Group(group) => group.npcs.iter().copied().filter(|n| can_say(n, info, order)).collect(),
-                Speakers::One(npc) => vec![npc],
-            };
-            let missing: Vec<&Npc> =
-                npcs.into_iter().filter(|n| !covered(paths, race, sex.dir(), &n.actor, &n.faction)).collect();
-            if missing.iter().any(|n| !cfg.actors.contains_key(&n.actor)) {
-                result.add(race_sex, info);
-            }
-            for npc in &missing {
-                if cfg.actors.contains_key(&npc.actor) {
-                    result.add(dir(&[race, sex.dir(), &npc.actor]), info);
-                    add_ranks(&mut result, &[race, sex.dir(), &npc.actor], &npc.faction);
-                } else {
-                    add_ranks(&mut result, &[race, sex.dir()], &npc.faction);
-                }
+                Speakers::One(npc) => self.add_missing(result, race, sex, vec![npc]),
             }
         }
     }
-    result
+
+    /// The speakers of the line. None if the line needs no more work: a line for a creature, or a line without
+    /// a speaker in the game world (the counts of `result` include it).
+    fn speakers(&self, result: &mut Plan) -> Option<Vec<(GroupKey<'a>, Speakers<'a, 'p>)>> {
+        let (info, order) = (self.info, self.planner.order);
+        if info.actor.is_empty() {
+            return self.group_speakers(result);
+        }
+        if order.creatures.contains(&info.actor) {
+            if !order.in_world(&info.actor) || !order.can_be_in(&info.actor, &info.cell) {
+                result.elsewhere += 1;
+            } else if !covered(self.paths, "", "", &info.actor, "") {
+                result.add(dir(&["creature", &info.actor]), info);
+            }
+            return None;
+        }
+        match order.npcs.get(&info.actor).filter(|n| !n.race.is_empty()) {
+            Some(npc) if !order.in_world(&npc.actor) || !order.can_be_in(&npc.actor, &info.cell) => {
+                result.elsewhere += 1;
+                None
+            }
+            Some(npc) => Some(vec![((npc.race.as_str(), npc.sex), Speakers::One(npc))]),
+            None => {
+                result.no_speaker += 1;
+                None
+            }
+        }
+    }
+
+    /// The groups that can say a line without an actor condition.
+    fn group_speakers(&self, result: &mut Plan) -> Option<Vec<(GroupKey<'a>, Speakers<'a, 'p>)>> {
+        let info = self.info;
+        let candidates: Vec<(&GroupKey<'a>, &'p Group<'a>)> = self
+            .planner
+            .groups
+            .iter()
+            .filter(|((race, s), group)| {
+                (info.race.is_empty() || *race == info.race)
+                    && info.sex.is_none_or(|x| x == *s)
+                    && group.any_match(info)
+            })
+            .collect();
+        if candidates.is_empty() {
+            result.no_speaker += 1;
+            return None;
+        }
+        let speakers = candidates
+            .into_iter()
+            .filter(|(_, group)| info.cell.is_empty() || group.npcs.iter().any(|n| self.can_say(n)))
+            .map(|(key, group)| (*key, Speakers::Group(group)))
+            .collect();
+        Some(speakers)
+    }
+
+    /// The usual case: no file for this line at all. Add a file for the group (or for each faction), and a file
+    /// for each NPC of the group that has a voice in voices.toml.
+    fn add_group(&self, result: &mut Plan, race: &str, sex: Sex, group: &Group) {
+        let (info, race_sex) = (self.info, dir(&[race, sex.dir()]));
+        let generic = |n: &&Npc| !self.has_voice(n) && self.can_say(n);
+        if self.by_faction {
+            // VoV row 5: a file for each faction, with the name of the faction in the text
+            let factions: BTreeSet<&str> =
+                group.npcs.iter().copied().filter(generic).map(|n| n.faction.as_str()).collect();
+            for faction in factions {
+                if non_members_hear(info, faction) {
+                    // a line for one faction needs no faction directory
+                    let target = if faction.is_empty() || !info.faction.is_empty() {
+                        race_sex.clone()
+                    } else {
+                        dir(&[race, sex.dir(), faction])
+                    };
+                    result.add(target, info);
+                }
+                self.add_ranks(result, &[race, sex.dir()], faction);
+            }
+        } else if group.npcs.iter().any(generic) {
+            result.add(race_sex, info);
+        }
+        let special = self.planner.with_voice.get(&(race, sex)).map(Vec::as_slice).unwrap_or_default();
+        for npc in special.iter().filter(|n| self.can_say(n)) {
+            if !self.rank_lines || non_members_hear(info, &npc.faction) {
+                result.add(dir(&[race, sex.dir(), &npc.actor]), info);
+            }
+            self.add_ranks(result, &[race, sex.dir(), &npc.actor], &npc.faction);
+        }
+    }
+
+    /// Add the files for the speakers that VoV finds no file for.
+    fn add_missing(&self, result: &mut Plan, race: &str, sex: Sex, npcs: Vec<&Npc>) {
+        let missing: Vec<&Npc> =
+            npcs.into_iter().filter(|n| !covered(self.paths, race, sex.dir(), &n.actor, &n.faction)).collect();
+        if missing.iter().any(|n| !self.has_voice(n)) {
+            result.add(dir(&[race, sex.dir()]), self.info);
+        }
+        for npc in missing {
+            if self.has_voice(npc) {
+                result.add(dir(&[race, sex.dir(), &npc.actor]), self.info);
+                self.add_ranks(result, &[race, sex.dir(), &npc.actor], &npc.faction);
+            } else {
+                self.add_ranks(result, &[race, sex.dir()], &npc.faction);
+            }
+        }
+    }
+
+    /// Add a file for each rank of the player in `faction` that the line allows.
+    fn add_ranks(&self, result: &mut Plan, base: &[&str], faction: &str) {
+        if !self.rank_lines || faction.is_empty() {
+            return;
+        }
+        for rank in player_ranks(self.info, faction, &self.planner.order.names) {
+            let number = (rank + 1).to_string(); // VoV counts the ranks from 1
+            result.add(dir(&[base, &[faction, number.as_str()]].concat()), self.info);
+            result.rank_files += 1;
+        }
+    }
 }
 
 /// The macros of the rank of the player in the faction of the speaker. OpenMW knows both forms of the next rank.

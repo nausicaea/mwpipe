@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::util::{Context, Result, ext_lower, file_name, path_str, sorted_dir, split_ext, walk_files};
+use crate::util::{Context, Result, ext_lower, file_name, game_path, path_str, sorted_dir, split_ext, walk_files};
 
 const TEXTURE_EXTS: &[&str] = &["dds", "tga", "bmp", "jpg", "png"]; // OpenMW falls back between these
 
@@ -48,7 +48,7 @@ fn clean(raw: &[u8]) -> String {
     if text.len() > 1 && raw[0] as usize == raw.len() - 1 {
         text.remove(0); // the string's own length prefix
     }
-    let mut text = text.replace('\\', "/").trim().to_lowercase();
+    let mut text = game_path(text.trim());
     if text.contains(':') && text.contains("textures/") {
         // absolute Windows path: keep what follows the textures folder
         text = text.rsplit_once("textures/").map(|(_, rest)| rest.to_string()).unwrap_or(text);
@@ -108,7 +108,7 @@ pub fn scan_missing_textures(data_dirs: &[PathBuf], archives: &[PathBuf], mods_d
     let mut available: HashSet<String> = HashSet::new();
     for archive in archives {
         for name in crate::bsa::names(archive) {
-            let rel = name.replace('\\', "/").to_lowercase();
+            let rel = game_path(&name);
             if let Some(rest) = rel.strip_prefix("textures/") {
                 available.insert(no_ext(rest));
             }

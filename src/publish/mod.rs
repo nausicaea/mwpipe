@@ -28,7 +28,7 @@ use crate::bail;
 use crate::collection::{Choice, ChoiceGroup, ChoiceStep, Choices, ModOverrides, Overrides};
 use crate::downloads::DownloadCache;
 use crate::json::Id;
-use crate::modlist::{FomodOption, ModEntry, parse_mod_list};
+use crate::modlist::{FomodOption, ModEntry, ModList, parse_mod_list};
 use crate::nexus::{CollectionData, FileId, Nexus, parse_collection_ref};
 use crate::pipeline::{
     BASE_MASTERS, Current, Options, SortMode, Step, Workspace, collection_dir_name, plugins_by_name, run_collection,
@@ -247,6 +247,83 @@ pub struct BuildResult {
     pub url: Option<String>,
 }
 
+/// The name of the collection, and the numeric ID of an existing collection (from --name and --collection-id).
+fn name_and_id(
+    settings: &Settings,
+    client: &dyn Nexus,
+    game: &str,
+    opts: &BuildOptions,
+) -> Result<(String, Option<String>)> {
+    let mut name = opts.name.clone().filter(|n| !n.is_empty());
+    let mut collection_id = opts.collection_id.clone().filter(|c| !c.is_empty());
+    if let Some(reference) = &collection_id {
+        // a slug or URL becomes the numeric ID that the upload needs
+        let (id, found_name) = resolve_collection_id(client, game, reference)?;
+        collection_id = Some(id);
+        name = name.or(found_name.filter(|n| !n.is_empty()));
+    }
+    if let (None, Some(id)) = (&name, &collection_id) {
+        // a new revision keeps the name of the collection
+        name = Some(known_collection_name(settings, client, game, id)?);
+    }
+    let Some(name) = name else {
+        bail!("Use --name (or --collection-id, to use the name of an existing collection).");
+    };
+    let length = name.chars().count();
+    if !(NAME_LIMITS.0..=NAME_LIMITS.1).contains(&length) {
+        bail!("The collection name must have {} to {} characters: {name:?}", NAME_LIMITS.0, NAME_LIMITS.1);
+    }
+    Ok((name, collection_id))
+}
+
+/// The settings of the private pipeline in `build_dir`, with an overrides.json from the mod list. The
+/// overrides.json of the user is not used.
+fn scratch_settings(settings: &Settings, build_dir: &Path, parsed: &ModList, mods: &[ListedMod]) -> Result<Settings> {
+    let chosen = mods
+        .iter()
+        .filter(|m| !m.data.is_empty())
+        .map(|m| (m.override_key(), ModOverrides { data: Some(m.data.clone()), ..ModOverrides::default() }))
+        .collect();
+    let overrides = Overrides {
+        disable: parsed.disabled.clone(),
+        plox_rules: parsed.rules.clone(),
+        mods: chosen,
+        ..Overrides::default()
+    };
+    save_json(&build_dir.join("overrides.json"), &overrides)?;
+    Ok(Settings {
+        openmw_cfg: build_dir.join("openmw.cfg"),
+        state_dir: build_dir.to_path_buf(),
+        mods_dir: build_dir.join("ModData"),
+        generated_dir: build_dir.join("Generated"),
+        overrides_file: build_dir.join("overrides.json"),
+        dry_run: false,
+        ..settings.clone()
+    })
+}
+
+/// The information of the collection page: the author (the user of the API key), the name and the texts.
+fn collection_info(client: &dyn Nexus, opts: &BuildOptions, name: &str, game: &str, mod_count: usize) -> Result<Info> {
+    let user = client.user()?;
+    let author_url = match user.user_id.filter(Id::is_set) {
+        Some(id) => format!("https://www.nexusmods.com/users/{id}"),
+        None => String::new(),
+    };
+    let description = if opts.description.is_empty() {
+        format!("{mod_count} mods for OpenMW, assembled with mwpipe. Plugins are sorted with plox.")
+    } else {
+        opts.description.clone()
+    };
+    Ok(vec![
+        ("author", user.name.unwrap_or_else(|| "unknown".to_string())),
+        ("author_url", author_url),
+        ("name", name.to_string()),
+        ("summary", opts.summary.clone()),
+        ("description", description),
+        ("domain_name", game.to_string()),
+    ])
+}
+
 /// Build a collection from a mod list. Then upload it, or (with install_steps) install it into the real setup.
 #[allow(clippy::needless_pass_by_value)] // the caller gives its handles to the build
 pub fn build_collection(
@@ -267,25 +344,7 @@ pub fn build_collection(
         .or_else(|| parsed.entries.iter().find(|e| e.is_nexus()).and_then(|e| e.game.clone()))
         .unwrap_or_else(|| DEFAULT_GAME.to_string());
     client.require_premium()?; // downloads need it; fail before doing any work
-    let mut name = opts.name.clone().filter(|n| !n.is_empty());
-    let mut collection_id = opts.collection_id.clone().filter(|c| !c.is_empty());
-    if let Some(reference) = &collection_id {
-        // a slug or URL becomes the numeric ID that the upload needs
-        let (id, found_name) = resolve_collection_id(client.as_ref(), &game, reference)?;
-        collection_id = Some(id);
-        name = name.or(found_name.filter(|n| !n.is_empty()));
-    }
-    if let (None, Some(id)) = (&name, &collection_id) {
-        // a new revision keeps the name of the collection
-        name = Some(known_collection_name(settings, client.as_ref(), &game, id)?);
-    }
-    let Some(name) = name else {
-        bail!("Use --name (or --collection-id, to use the name of an existing collection).");
-    };
-    let length = name.chars().count();
-    if !(NAME_LIMITS.0..=NAME_LIMITS.1).contains(&length) {
-        bail!("The collection name must have {} to {} characters: {name:?}", NAME_LIMITS.0, NAME_LIMITS.1);
-    }
+    let (name, collection_id) = name_and_id(settings, client.as_ref(), &game, opts)?;
     let mut mods = resolve(client.as_ref(), &parsed.entries, opts.allow_missing)?;
     if mods.is_empty() {
         bail!("No mods are left for the collection.");
@@ -298,28 +357,7 @@ pub fn build_collection(
     // (including a ModData/<collection name> from `mwpipe run`).
     fs::create_dir_all(&build_dir).ctx(&build_dir)?;
     apply_picks(&parsed.picks, &mut mods)?;
-    let chosen = mods
-        .iter()
-        .filter(|m| !m.data.is_empty())
-        .map(|m| (m.override_key(), ModOverrides { data: Some(m.data.clone()), ..ModOverrides::default() }))
-        .collect();
-    // the overrides.json of the user is not used
-    let overrides = Overrides {
-        disable: parsed.disabled.clone(),
-        plox_rules: parsed.rules.clone(),
-        mods: chosen,
-        ..Overrides::default()
-    };
-    save_json(&build_dir.join("overrides.json"), &overrides)?;
-    let scratch = Settings {
-        openmw_cfg: build_dir.join("openmw.cfg"),
-        state_dir: build_dir.clone(),
-        mods_dir: build_dir.join("ModData"),
-        generated_dir: build_dir.join("Generated"),
-        overrides_file: build_dir.join("overrides.json"),
-        dry_run: false,
-        ..settings.clone()
-    };
+    let scratch = scratch_settings(settings, &build_dir, &parsed, &mods)?;
     let scratch_options =
         Options { sort_mode: SortMode::Plox, plugins_only: true, show_options: true, ..Options::default() };
     scratch.ensure_dirs()?;
@@ -362,24 +400,7 @@ pub fn build_collection(
     let plugin_count = load_order.iter().filter(|c| !base.contains(&c.to_lowercase())).count();
     log::info!("plox load order: {plugin_count} plugins");
 
-    let user = client.user()?;
-    let author_url = match user.user_id.filter(Id::is_set) {
-        Some(id) => format!("https://www.nexusmods.com/users/{id}"),
-        None => String::new(),
-    };
-    let description = if opts.description.is_empty() {
-        format!("{} mods for OpenMW, assembled with mwpipe. Plugins are sorted with plox.", mods.len())
-    } else {
-        opts.description.clone()
-    };
-    let info: Info = vec![
-        ("author", user.name.unwrap_or_else(|| "unknown".to_string())),
-        ("author_url", author_url),
-        ("name", name.clone()),
-        ("summary", opts.summary.clone()),
-        ("description", description),
-        ("domain_name", game.clone()),
-    ];
+    let info = collection_info(client.as_ref(), opts, &name, &game, mods.len())?;
     let collection_data = CollectionData {
         adult_content: mods.iter().any(|m| m.adult),
         collection_manifest: v3_manifest(&info, &mods, &game),
