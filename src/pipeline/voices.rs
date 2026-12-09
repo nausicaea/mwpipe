@@ -56,6 +56,14 @@ impl Workspace {
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
+        let mut moving: Vec<&String> =
+            order.moving.iter().filter(|a| order.npcs.contains_key(*a) || order.creatures.contains(*a)).collect();
+        moving.sort();
+        log::info!(
+            "voices: scripts can move {} NPCs and creatures to other cells; they can say lines of all cells",
+            moving.len()
+        );
+        log::debug!("voices: moved by scripts: {}", moving.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", "));
         let mut absent: Vec<&String> =
             order.npcs.keys().chain(&order.creatures).filter(|a| !order.in_world(a)).collect();
         absent.sort();

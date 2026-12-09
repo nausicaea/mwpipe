@@ -85,9 +85,12 @@ Thus it can run after the post-processing steps, and `./mwpipe.sh run --steps vo
    - An actor that no reference, script, dialogue result (BNAM) or leveled creature list (LEVC) names is not
      in the game world. The step makes no lines for it (for example `dialog placeholder`, an unused actor of
      Morrowind.esm).
-   - An actor that a line with a movement command names (`AiTravel`, `AiFollow`, `AiEscort`, `PositionCell`,
-     `Position`, `MoveWorld`, `PlaceAt...`, `PlaceItem...`), or whose script or own dialogue result has one,
-     can be in all cells. So can an actor without references (a leveled list or a script makes it).
+   - An actor that a movement command moves can be in all cells. So can an actor without references (a
+     leveled list or a script makes it). The command `AiTravel`, `AiFollow`, `AiEscort`, `PositionCell`,
+     `Position` or `MoveWorld` moves its subject: the target before `->`, else the actor that runs the
+     script (its owner, the target of `->StartScript`, or the speaker of a dialogue result with an actor
+     condition). `Player->...` moves no actor. `PlaceAt...` and `PlaceItem...` put their first argument into
+     the world.
 3. **Find the speakers.** For each line, find the NPCs and creatures in the load order that can say it.
    Use these conditions: actor, race, sex, faction, class, cell. OpenMW compares the start of the cell name,
    without case. Ignore the other conditions (they can only remove speakers).

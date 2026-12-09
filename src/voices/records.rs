@@ -118,12 +118,18 @@ impl LoadOrder {
     }
 }
 
-/// A command that puts an actor into a cell or moves it to an other cell.
+/// A command that moves its subject to another cell, or one that puts its first argument into the world. The
+/// subject is the target before `->`, or the actor that runs the script.
 static MOVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:aitravel|aifollow|aifollowcell|aiescort|aiescortcell|positioncell|position|moveworld|placeatpc|placeatme|placeitem|placeitemcell)\b",
+        r#"(?i)(?:(?:"([^"\r\n]+)"|([\w'.-]+))[ \t]*->[ \t]*)?\b(aitravel|aifollowcell|aifollow|aiescortcell|aiescort|positioncell|position|moveworld|placeatpc|placeatme|placeitemcell|placeitem)\b[ \t,]*(?:"([^"\r\n]+)"|([\w'.-]+))?"#,
     )
     .unwrap()
+});
+
+/// `"<actor>"->StartScript <script>`: the script runs on that actor.
+static START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:"([^"\r\n]+)"|([\w'.-]+))[ \t]*->[ \t]*startscript[ \t,]*"?([\w]+)"?"#).unwrap()
 });
 
 /// A name in a line of a script: a quoted text, or a word.
@@ -140,36 +146,53 @@ fn names_in(line: &str, out: &mut HashSet<String>) {
     }
 }
 
-/// The scripts and dialogue results of a load order: which actors they name, and which they can move.
-fn script_names(order: &mut LoadOrder, results: &[(String, String)]) {
-    let texts = order.scripts.values().map(|t| (None, t.as_str()));
-    let texts =
-        texts.chain(results.iter().map(|(actor, t)| (Some(actor.as_str()).filter(|a| !a.is_empty()), t.as_str())));
-    let mut named = HashSet::new();
-    let mut moving = HashSet::new();
-    let mut own: HashSet<String> = HashSet::new();
-    let owners: HashMap<&str, Vec<&str>> =
-        order.actor_scripts.iter().fold(HashMap::new(), |mut map, (actor, script)| {
-            map.entry(script.as_str()).or_default().push(actor.as_str());
-            map
-        });
-    for (script, text) in &order.scripts {
-        if MOVE.is_match(text) {
-            own.extend(owners.get(script.as_str()).into_iter().flatten().map(|a| a.to_string()));
+/// The actors that the movement commands of a script text move. `runners` are the actors that run the text.
+fn moved_by(text: &str, runners: &[String], out: &mut HashSet<String>) {
+    let text_of = |c: &regex::Captures, a: usize, b: usize| {
+        c.get(a).or_else(|| c.get(b)).map(|m| m.as_str().trim().to_lowercase())
+    };
+    for cmd in MOVE.captures_iter(text) {
+        if cmd[3].to_lowercase().starts_with("place") {
+            out.extend(text_of(&cmd, 4, 5)); // the object that the command puts into the world
+            continue;
+        }
+        match text_of(&cmd, 1, 2) {
+            Some(subject) if subject != "player" => {
+                out.insert(subject);
+            }
+            Some(_) => {} // the player moves
+            None => out.extend(runners.iter().cloned()),
         }
     }
-    for (speaker, text) in texts {
-        for line in text.lines() {
-            names_in(line, &mut named);
-            if MOVE.is_match(line) {
-                names_in(line, &mut moving);
-                if let Some(actor) = speaker {
-                    own.insert(actor.to_string()); // the result of a line runs on its speaker
-                }
+}
+
+/// The scripts and dialogue results of a load order: which actors they name, and which they can move.
+fn script_names(order: &mut LoadOrder, results: &[(String, String)]) {
+    // script ID -> the actors that run it: its owners, and the targets of `->StartScript`
+    let mut runners: HashMap<String, Vec<String>> = HashMap::new();
+    for (actor, script) in &order.actor_scripts {
+        runners.entry(script.clone()).or_default().push(actor.clone());
+    }
+    let mut named = HashSet::new();
+    for text in order.scripts.values().chain(results.iter().map(|(_, t)| t)) {
+        text.lines().for_each(|line| names_in(line, &mut named));
+        for start in START.captures_iter(text) {
+            if let Some(actor) = start.get(1).or_else(|| start.get(2)) {
+                let actor = actor.as_str().trim().to_lowercase();
+                runners.entry(start[3].to_lowercase()).or_default().push(actor);
             }
         }
     }
-    moving.extend(own);
+    let mut moving = HashSet::new();
+    for (script, text) in &order.scripts {
+        moved_by(text, runners.get(script).map(Vec::as_slice).unwrap_or_default(), &mut moving);
+    }
+    for (speaker, text) in results {
+        // the result of a line runs on its speaker; without an actor condition, the speaker is not known
+        let speakers: Vec<String> = [speaker.clone()].into_iter().filter(|s| !s.is_empty()).collect();
+        moved_by(text, &speakers, &mut moving);
+    }
+    moving.remove("player");
     order.named.extend(named);
     order.moving = moving;
 }
@@ -512,6 +535,35 @@ pub(crate) mod tests {
         assert!(can_be_in("traveller", "balmora"));
         assert!(can_be_in("follower", "balmora"));
         assert!(can_be_in("spawned", "balmora"));
+    }
+
+    #[rstest]
+    #[case::player_teleport("Player->PositionCell 0 0 0 0 \"Mournhold\"", &[])]
+    #[case::self_teleport("PositionCell, 0, 0, 0, 0, \"Mournhold\"", &["runner"])]
+    #[case::target_follows("\"Her Guard\"->AiFollow \"King Hlaalu Helseth\" 0 0 0 0", &["her guard"])]
+    #[case::self_follows("AiFollow player 0 0 0 0", &["runner"])]
+    #[case::travel_after_if("if ( x == 1 )\n  guard_1->AITravel 1 2 3\nendif", &["guard_1"])]
+    #[case::place_at_pc("PlaceAtPC \"Spawned One\" 1 128 1", &["spawned one"])]
+    #[case::place_item_cell("PlaceItemCell, \"x\", \"Balmora\", 0, 0, 0, 0", &["x"])]
+    #[case::no_movement("\"king hlaalu helseth\"->Disable\nGetDistance player", &[])]
+    fn movement_commands_move_their_subject(#[case] text: &str, #[case] expected: &[&str]) {
+        let mut moved = HashSet::new();
+        moved_by(text, &["runner".to_string()], &mut moved);
+        assert_eq!(moved, expected.iter().map(|e| e.to_string()).collect());
+    }
+
+    #[rstest]
+    fn a_started_script_moves_its_target(dir: TempDir) {
+        let records = [
+            npc("helseth", "Dark Elf", false, "", ""),
+            npc("guard", "Dark Elf", false, "", ""),
+            script("go", "begin go\nPositionCell 0 0 0 0 \"Mournhold\"\nend"),
+            script("start", "begin start\n\"Guard\"->StartScript go\nPlayer->PositionCell 0 0 0 0 \"x\"\nend"),
+            dial("t", 0),
+            info("1", "Come.", -1, &[(b"ONAM", "Helseth"), (b"BNAM", "Player->PositionCell 0 0 0 0 \"Palace\"")]),
+        ];
+        let order = read_load_order(&[plugin(&dir.path().join("a.esp"), &records)]).unwrap();
+        assert_eq!(order.moving, HashSet::from(["guard".to_string()]));
     }
 
     #[rstest]
