@@ -206,7 +206,9 @@ The fields of `inline` cannot replace `model`, `voice`, `input` or `response_for
 reference name in lower case with only letters, digits, `_` and `-` (`dark-elf-m`, `vivec_god`).
 
 With `unique_actors` (default on), each character with a reference of its own gets the voice `original` in
-`[actors]`, thus an actor directory. An entry in `[actors]` has priority. NPCs with clips and the same name, race and sex are
+`[actors]`, thus an actor directory, if its reference has at least `unique_min_seconds` (default 10; at most
+`reference_seconds`). A character with a shorter reference keeps the voice of its race and sex, because a clone
+of a short clip is weak. An entry in `[actors]` has priority, and `"original"` there has no minimum. NPCs with clips and the same name, race and sex are
 copies of one character (`cloning::merge_copies`): their clips make one reference, named after the first ID.
 Each copy keeps its actor directory, but the jobs have the same voice and cache key, so each text is made once. A race from a mod without voice files
 gets no reference; the step stops and names it, as for a missing voice.
@@ -269,6 +271,7 @@ default = "original"
 [cloning]
 reference_seconds = 20
 unique_actors = true
+unique_min_seconds = 10
 method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
 ```
 

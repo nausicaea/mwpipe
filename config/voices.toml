@@ -57,6 +57,7 @@ default = "original"
 [cloning]
 reference_seconds = 20   # 3 to 60. Longer clips usually give a closer voice; Qwen3-TTS needs at least 3.
 unique_actors = true     # clone the voice of each character that has voice files of its own
+unique_min_seconds = 10  # ... if they give at least this many seconds; else the voice of the race and sex
 # How mwpipe gives the clip to the TTS service:
 # - "localai": a LocalAI voice profile (POST /api/voice-profiles). mwpipe makes it once and uses it again.
 # - "directory": mwpipe writes <name>.wav and <name>.txt to `directory`. The TTS service must read the same

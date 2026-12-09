@@ -317,7 +317,9 @@ actors of the game. The TTS model must clone a voice from a reference clip, for 
    - `inline`: the clip in each speech request, in JSON fields that you set in `[cloning.fields]`.
 
 With `unique_actors = true`, each character with voice files of its own (for example Vivec or Dagoth Ur)
-gets its own voice and its own actor directory. An entry in `[actors]` replaces that voice. A race from a
+gets its own voice and its own actor directory. A clone of a short clip is weak: a character with less than
+`unique_min_seconds` (default 10) of usable voice files keeps the voice of its race and sex. An entry in
+`[actors]` replaces that voice; `"original"` there has no minimum. A race from a
 mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
 
 Some characters have more than one actor ID, for example `svenja snow-song` and `svenja_outside`. NPCs with

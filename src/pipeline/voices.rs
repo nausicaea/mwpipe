@@ -161,19 +161,22 @@ fn references(
         }
     }
     let original = |name: &str| vcfg.actors.get(name).is_some_and(|v| v == ORIGINAL);
+    let min_unique = vcfg.cloning.unique_min_seconds.min(vcfg.cloning.reference_seconds);
+    let mut short = 0;
     for (name, clips) in clips {
         let is_group = name.contains('/');
-        let wanted = if is_group {
-            groups
-        } else {
-            vcfg.cloning.unique_actors
-                || original(&name)
-                || copies.iter().any(|(copy, first)| *first == name && original(copy))
-        };
+        // a character that voices.toml sets to "original"; the others come from unique_actors
+        let explicit =
+            !is_group && (original(&name) || copies.iter().any(|(copy, first)| *first == name && original(copy)));
+        let wanted = if is_group { groups } else { vcfg.cloning.unique_actors || explicit };
         if !wanted {
             continue;
         }
         match cloning::build(&name, &clips, &sounds, vcfg.cloning.reference_seconds) {
+            Some(reference) if !is_group && !explicit && reference.seconds < min_unique => {
+                log::debug!("voices: reference {name}: only {:.1} s, thus the voice of its race", reference.seconds);
+                short += 1;
+            }
             Some(reference) => {
                 log::debug!("voices: reference {name}: {:.1} s: {}", reference.seconds, reference.text);
                 found.insert(name, reference);
@@ -197,6 +200,12 @@ fn references(
         }
     }
     log::info!("voices: {} voices cloned from the voice files of the game ({unique} unique characters)", found.len());
+    if short > 0 {
+        log::info!(
+            "voices: {short} characters have less than {min_unique} s of usable voice files (unique_min_seconds), \
+             thus they get the voice of their race and sex"
+        );
+    }
     (found, copies)
 }
 
@@ -460,10 +469,15 @@ mod tests {
         assert!(tts.calls.lock().unwrap().is_empty() && cloner.references.lock().unwrap().is_empty());
     }
 
+    const SHORT: &str = "[cloning]\nreference_seconds = 10\nunique_min_seconds = 5\n";
+
     #[rstest]
     #[case::named_voices("[cloning]\nunique_actors = false\n", "[voices]\ndefault = \"n\"", &["n"])]
     #[case::unique_only("", "[voices]\ndefault = \"n\"", &["clone-a", "n"])]
     #[case::actor_named("", "[voices]\ndefault = \"original\"\n[actors]\na = \"hero\"", &["clone-nord-m", "hero"])]
+    // the clips of "a" have 3.5 s
+    #[case::short_unique(SHORT, "[voices]\ndefault = \"original\"", &["clone-nord-m"])]
+    #[case::short_but_set(SHORT, "[voices]\ndefault = \"original\"\n[actors]\na = \"original\"", &["clone-a", "clone-nord-m"])]
     fn the_settings_select_the_voices(
         dir: TempDir,
         #[case] cloning: &str,

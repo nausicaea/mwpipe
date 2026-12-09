@@ -66,6 +66,11 @@ pub struct CloningConfig {
     /// Clone the voice of each character that has voice files of its own in the game.
     #[serde(default = "yes")]
     pub unique_actors: bool,
+    /// `unique_actors`: a character with a shorter reference clip gets the voice of its race and sex, because a
+    /// clone of a short clip is weak. 0 is no minimum; a value above `reference_seconds` is `reference_seconds`.
+    /// An entry "original" in `[actors]` has no minimum.
+    #[serde(default = "default_unique_min_seconds")]
+    pub unique_min_seconds: f32,
     /// `directory`: the directory for the clips, as mwpipe sees it.
     #[serde(default)]
     pub directory: Option<PathBuf>,
@@ -129,6 +134,9 @@ fn yes() -> bool {
 fn default_reference_seconds() -> f32 {
     20.0
 }
+fn default_unique_min_seconds() -> f32 {
+    10.0
+}
 fn default_voice_template() -> String {
     "{name}".into()
 }
@@ -139,6 +147,7 @@ impl Default for CloningConfig {
             method: Method::default(),
             reference_seconds: default_reference_seconds(),
             unique_actors: true,
+            unique_min_seconds: default_unique_min_seconds(),
             directory: None,
             voice: default_voice_template(),
             fields: BTreeMap::new(),
@@ -193,6 +202,9 @@ impl VoiceConfig {
                 REFERENCE_SECONDS.start(),
                 REFERENCE_SECONDS.end()
             );
+        }
+        if !(0.0..=*REFERENCE_SECONDS.end()).contains(&cloning.unique_min_seconds) {
+            bail!("unique_min_seconds in [cloning] must be from 0 to {}", REFERENCE_SECONDS.end());
         }
         if cloning.method == Method::Directory && cloning.directory.is_none() {
             bail!("method = \"directory\" in [cloning] needs directory, for example \"/references\"");
@@ -295,6 +307,9 @@ mod tests {
     #[case::short("reference_seconds = 2", false)]
     #[case::long("reference_seconds = 61", false)]
     #[case::three("reference_seconds = 3", true)]
+    #[case::no_minimum("unique_min_seconds = 0", true)]
+    #[case::negative_minimum("unique_min_seconds = -1", false)]
+    #[case::minimum_too_long("unique_min_seconds = 61", false)]
     fn cloning_settings(#[case] cloning: &str, #[case] valid: bool) {
         let text = format!("[tts]\nendpoint = \"http://x\"\n[cloning]\n{cloning}\n");
         assert_eq!(VoiceConfig::parse(&text).is_ok(), valid, "{text}");
