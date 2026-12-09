@@ -359,6 +359,129 @@ mod tests {
     }
 
     #[rstest]
+    #[case::flag_is_set(r#"<flagDependency flag="a" value="On"/>"#, true)]
+    #[case::flag_has_other_value(r#"<flagDependency flag="a" value="Off"/>"#, false)]
+    #[case::missing_flag_is_empty(r#"<flagDependency flag="x" value=""/>"#, true)]
+    #[case::file_is_active(r#"<fileDependency file="data\A.ESP" state="Active"/>"#, true)]
+    #[case::file_is_active_by_default(r#"<fileDependency file="Data/A.esp"/>"#, true)]
+    #[case::file_is_not_missing(r#"<fileDependency file="Data/A.esp" state="Missing"/>"#, false)]
+    #[case::other_file_is_missing(r#"<fileDependency file="Data/B.esp" state="Missing"/>"#, true)]
+    #[case::other_file_is_not_active(r#"<fileDependency file="Data/B.esp" state="Active"/>"#, false)]
+    #[case::nested_and_fails(
+        r#"<dependencies><flagDependency flag="a" value="On"/><flagDependency flag="a" value="Off"/></dependencies>"#,
+        false
+    )]
+    #[case::nested_or_passes(
+        r#"<dependencies operator="Or"><flagDependency flag="a" value="Off"/><flagDependency flag="a" value="On"/></dependencies>"#,
+        true
+    )]
+    #[case::game_dependency_is_ignored(r#"<gameDependency version="1.0"/>"#, true)]
+    fn dependency_kinds(dir: TempDir, #[case] dependency: &str, #[case] expected: bool) {
+        let mut inst = installer(dir.path(), "<config/>");
+        inst.flags.insert("a".into(), "On".into());
+        inst.planned.push(Install {
+            source: "a.esp".into(),
+            destination: "Data/A.esp".into(),
+            priority: 0,
+            is_folder: false,
+        });
+        let xml = format!("<dependencies>{dependency}</dependencies>");
+        assert_eq!(with_doc(&xml, |n| inst.deps_met(Some(n))), expected);
+    }
+
+    #[rstest]
+    #[case::utf16_le_with_bom(&[0xff, 0xfe, b'<', 0, b'a', 0, b'/', 0, b'>', 0])]
+    #[case::utf16_be_with_bom(&[0xfe, 0xff, 0, b'<', 0, b'a', 0, b'/', 0, b'>'])]
+    #[case::utf16_le(&[b'<', 0, b'a', 0, b'/', 0, b'>', 0])]
+    #[case::utf16_be(&[0, b'<', 0, b'a', 0, b'/', 0, b'>'])]
+    #[case::utf8_with_bom(&[0xef, 0xbb, 0xbf, b'<', b'a', b'/', b'>'])]
+    #[case::utf8(b"<a/>")]
+    fn xml_encodings(#[case] bytes: &[u8]) {
+        assert_eq!(decode_xml(bytes), "<a/>");
+    }
+
+    #[rstest]
+    fn doctype_is_permitted(dir: TempDir) {
+        touch(&dir.path().join("a.esp"), b"a");
+        let mut inst = installer(
+            dir.path(),
+            r#"<?xml version="1.0"?><!DOCTYPE config><config><requiredInstallFiles><file source="a.esp"/></requiredInstallFiles></config>"#,
+        );
+        assert_eq!(inst.plan().unwrap().len(), 1);
+    }
+
+    #[rstest]
+    fn files_and_folders_are_planned(dir: TempDir) {
+        let mut inst = installer(dir.path(), "<config/>");
+        let files = r#"<files><file source="a.esp"/><folder source="tex"/><folder source="m" destination="meshes" priority=" 2 "/><other source="x"/></files>"#;
+        with_doc(files, |n| inst.queue_files(Some(n)));
+        let item = |source: &str, destination: &str, priority, is_folder| Install {
+            source: source.into(),
+            destination: destination.into(),
+            priority,
+            is_folder,
+        };
+        assert_eq!(
+            inst.planned,
+            [item("a.esp", "a.esp", 0, false), item("tex", "", 0, true), item("m", "meshes", 2, true)]
+        );
+    }
+
+    /// The names of the plugins that `select` gives for a group with the plugins A, B (with the given types)
+    /// and the recorded choices (name, index).
+    fn selected(dir: &Path, kind: &str, types: [&str; 2], recorded: &[(Option<&str>, Option<i64>)]) -> Vec<String> {
+        let mut inst = installer(dir, "<config/>");
+        if !recorded.is_empty() {
+            let choices =
+                recorded.iter().map(|(name, index)| Choice { name: name.map(Into::into), index: *index }).collect();
+            inst.choices = vec![ChoiceStep {
+                name: "S".into(),
+                groups: vec![crate::collection::ChoiceGroup { name: "G".into(), choices }],
+            }];
+        }
+        let plugins: String = ["A", "B"]
+            .iter()
+            .zip(types)
+            .map(|(name, t)| {
+                format!(r#"<plugin name="{name}"><typeDescriptor><type name="{t}"/></typeDescriptor></plugin>"#)
+            })
+            .collect::<Vec<_>>()
+            .concat();
+        let xml = format!(r#"<group name="G" type="{kind}"><plugins>{plugins}</plugins></group>"#);
+        with_doc(&xml, |n| inst.select("S", n).iter().map(|p| attr(*p, "name", "").to_string()).collect())
+    }
+
+    #[rstest]
+    #[case::recorded_by_name("SelectAny", &[(Some("B"), Some(0))], "B")]
+    #[case::recorded_by_index("SelectAny", &[(Some("Old name"), Some(1))], "B")]
+    #[case::recorded_index_after_the_end("SelectAny", &[(None, Some(2))], "")]
+    #[case::recorded_negative_index("SelectAny", &[(None, Some(-1))], "")]
+    #[case::recorded_two("SelectAny", &[(Some("B"), None), (Some("A"), None)], "BA")]
+    fn recorded_choices_are_selected(
+        dir: TempDir,
+        #[case] kind: &str,
+        #[case] recorded: &[(Option<&str>, Option<i64>)],
+        #[case] expected: &str,
+    ) {
+        assert_eq!(selected(dir.path(), kind, ["Optional", "Optional"], recorded).concat(), expected);
+    }
+
+    #[rstest]
+    #[case::all("SelectAll", ["Optional", "Optional"], "AB")]
+    #[case::any_without_defaults("SelectAny", ["Optional", "Optional"], "")]
+    #[case::any_with_defaults("SelectAny", ["Required", "Recommended"], "AB")]
+    #[case::exactly_one_takes_the_first("SelectExactlyOne", ["Optional", "Optional"], "A")]
+    #[case::exactly_one_skips_not_usable("SelectExactlyOne", ["NotUsable", "Optional"], "B")]
+    #[case::exactly_one_takes_one_default("SelectExactlyOne", ["Recommended", "Required"], "A")]
+    #[case::at_least_one_takes_the_first("SelectAtLeastOne", ["Optional", "Optional"], "A")]
+    #[case::at_least_one_keeps_the_defaults("SelectAtLeastOne", ["Required", "Required"], "AB")]
+    #[case::at_most_one_without_defaults("SelectAtMostOne", ["Optional", "Optional"], "")]
+    #[case::at_most_one_takes_one_default("SelectAtMostOne", ["Optional", "Required"], "B")]
+    fn default_choices(dir: TempDir, #[case] kind: &str, #[case] types: [&str; 2], #[case] expected: &str) {
+        assert_eq!(selected(dir.path(), kind, types, &[]).concat(), expected);
+    }
+
+    #[rstest]
     fn plugin_type_plain_conditional_and_missing(dir: TempDir) {
         let mut inst = installer(dir.path(), "<config/>");
         let plain = r#"<plugin><typeDescriptor><type name="Required"/></typeDescriptor></plugin>"#;
@@ -476,5 +599,15 @@ mod tests {
         let config = touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes());
         assert!(FomodInstaller::new(&config, &[], limit).unwrap().install(&dir.path().join("mod")).is_err());
         assert!(tree_size(&dir.path().join("mod")) <= limit);
+    }
+
+    #[rstest]
+    fn files_up_to_the_limit_are_installed(dir: TempDir) {
+        let tree = dir.path().join("tree");
+        touch(&tree.join("a.bsa"), &[0u8; 300]);
+        let xml = r#"<config><requiredInstallFiles><file source="a.bsa" destination="1.bsa"/><file source="a.bsa" destination="2.bsa"/></requiredInstallFiles></config>"#;
+        let config = touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes());
+        FomodInstaller::new(&config, &[], 600).unwrap().install(&dir.path().join("mod")).unwrap();
+        assert!(FomodInstaller::new(&config, &[], 599).unwrap().install(&dir.path().join("mod2")).is_err());
     }
 }

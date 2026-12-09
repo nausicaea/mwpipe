@@ -549,6 +549,89 @@ mod tests {
         assert_eq!(order.len(), 3);
     }
 
+    /// The data order of the mods A, B, C, D (in this order, with the given phases) with the given rules.
+    /// A rule is (source, "before" or "after", reference). Each mod has the file ID 10, 20, 30, 40.
+    fn order_with(phases: [f64; 4], rules: &[(&str, &str, &str)]) -> (Vec<String>, Vec<(log::Level, String)>) {
+        let file_id = |name: &str| (u64::from(name.as_bytes()[0] - b'A') + 1) * 10;
+        let mods: Vec<Value> = ["A", "B", "C", "D"]
+            .iter()
+            .zip(phases)
+            .map(|(n, phase)| json!({"name": n, "phase": phase, "source": {"type": "nexus", "modId": 1, "fileId": file_id(n)}}))
+            .collect();
+        let rules: Vec<Value> = rules
+            .iter()
+            .map(|(src, kind, dst)| {
+                json!({"type": kind, "source": {"repo": {"fileId": file_id(src).to_string()}},
+                       "reference": {"repo": {"fileId": file_id(dst).to_string()}}})
+            })
+            .collect();
+        let raw: CollectionFile = serde_json::from_value(json!({"mods": mods, "modRules": rules})).unwrap();
+        let collection = Collection {
+            mods: raw.mods.into_iter().enumerate().map(|(i, e)| Mod::from_entry(i, e)).collect(),
+            rules: raw.mod_rules,
+            load_order: Vec::new(),
+        };
+        let (order, logs) = crate::util::capture_logs(|| collection.data_order());
+        (order.into_iter().map(|m| m.name).collect(), logs)
+    }
+
+    #[rstest]
+    #[case::no_rules([0.0; 4], &[], "ABCD", "")]
+    #[case::phase_first([1.0, 0.0, 0.0, 0.0], &[], "BCDA", "")]
+    #[case::before_moves_one_mod([0.0; 4], &[("B", "before", "A")], "BACD", "")]
+    #[case::after_moves_one_mod([0.0; 4], &[("A", "after", "C")], "BCAD", "")]
+    #[case::chain([0.0; 4], &[("D", "before", "C"), ("C", "before", "A")], "BDCA", "")]
+    #[case::same_mod_is_ignored([0.0; 4], &[("B", "before", "B")], "ABCD", "")]
+    #[case::other_rules_are_ignored([0.0; 4], &[("D", "requires", "A")], "ABCD", "")]
+    #[case::rule_waits_for_the_phase([0.0, 1.0, 0.0, 0.0], &[("B", "before", "A")], "CDBA", "")]
+    #[case::cycle([0.0; 4], &[("C", "before", "B"), ("B", "before", "C")], "ADBC", "B, C")]
+    fn data_order_applies_the_rules(
+        #[case] phases: [f64; 4],
+        #[case] rules: &[(&str, &str, &str)],
+        #[case] expected: &str,
+        #[case] cycle: &str,
+    ) {
+        let (order, logs) = order_with(phases, rules);
+        assert_eq!(order.concat(), expected);
+        let warnings: Vec<&str> =
+            logs.iter().filter(|(l, _)| *l == log::Level::Warn).map(|(_, m)| m.as_str()).collect();
+        if cycle.is_empty() {
+            assert_eq!(warnings, [] as [&str; 0]);
+        } else {
+            assert_eq!(warnings, [format!("W cyclic mod rules in these mods: {cycle}")]);
+        }
+    }
+
+    #[rstest]
+    #[case::file_id(json!({"repo": {"fileId": "7"}}), true)]
+    #[case::other_file_id(json!({"repo": {"fileId": "8"}}), false)]
+    #[case::unset_file_id(json!({"repo": {"fileId": "0"}, "fileMD5": "abc"}), true)]
+    #[case::md5(json!({"fileMD5": "abc"}), true)]
+    #[case::other_md5(json!({"fileMD5": "abd"}), false)]
+    #[case::logical_name_ignores_case(json!({"logicalFileName": "THE MOD.7z"}), true)]
+    #[case::other_logical_name(json!({"logicalFileName": "Other.7z"}), false)]
+    #[case::file_expression_ignores_case(json!({"fileExpression": "the mod-*"}), true)]
+    #[case::other_file_expression(json!({"fileExpression": "other-*"}), false)]
+    #[case::names_do_not_cross(json!({"logicalFileName": "The Mod-*"}), false)]
+    #[case::empty_reference(json!({}), false)]
+    fn mod_matches_a_reference(#[case] reference: Value, #[case] expected: bool) {
+        let mut m = Mod::new(0, "Mod");
+        m.source = serde_json::from_value(json!({"type": "nexus", "modId": 5, "fileId": 7, "md5": "abc",
+            "logicalFilename": "The Mod.7z", "fileExpression": "The Mod-*"}))
+        .unwrap();
+        assert_eq!(m.matches(&serde_json::from_value(reference).unwrap()), expected);
+    }
+
+    #[rstest]
+    #[case::md5(json!({"fileMD5": ""}))]
+    #[case::logical_name(json!({"logicalFileName": ""}))]
+    #[case::file_expression(json!({"fileExpression": ""}))]
+    fn empty_values_do_not_match(#[case] reference: Value) {
+        let mut m = Mod::new(0, "Mod");
+        m.source = serde_json::from_value(json!({"type": "nexus", "md5": ""})).unwrap();
+        assert!(!m.matches(&serde_json::from_value(reference).unwrap()));
+    }
+
     #[test]
     fn snake_case_source() {
         let source: Source = serde_json::from_value(

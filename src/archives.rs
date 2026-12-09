@@ -434,6 +434,16 @@ mod tests {
         assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
     }
 
+    #[rstest]
+    #[case::at_the_limit(100, true)]
+    #[case::over_the_limit(99, false)]
+    fn zip_fallback_permits_the_limit(dir: TempDir, #[case] limit: u64, #[case] extracted: bool) {
+        let archive = dir.path().join("a.zip");
+        make_zip(&archive, &[("a.bin", "x".repeat(60).as_str()), ("b.bin", "y".repeat(40).as_str())]);
+        let dest = dir.path().join("out");
+        assert_eq!(extract_with(&archive, &dest, limit, &[], POLL).is_ok(), extracted);
+    }
+
     #[test]
     fn gib_is_short() {
         assert_eq!(gib(10 * GIB), "10");

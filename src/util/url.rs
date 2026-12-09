@@ -145,6 +145,53 @@ mod tests {
     }
 
     #[rstest::rstest]
+    #[case::space("a%20b", "a b")]
+    #[case::hex_digits("%41%7a%7E", "Az~")]
+    #[case::utf8("%C3%A9", "é")]
+    #[case::short_escape_at_the_end("%4", "%4")]
+    #[case::percent_at_the_end("a%", "a%")]
+    #[case::not_hex("%zz%4g", "%zz%4g")]
+    #[case::plus_stays("a+b", "a+b")]
+    fn unquoted(#[case] text: &str, #[case] expected: &str) {
+        assert_eq!(unquote(text), expected);
+    }
+
+    #[rstest::rstest]
+    #[case::full("HTTPS://h.example/p?q=1#f", ("https", "h.example", "/p", "q=1", "f"))]
+    #[case::scheme_with_symbols("git+ssh://h/p", ("git+ssh", "h", "/p", "", ""))]
+    #[case::empty_scheme(":x/y", ("", "", ":x/y", "", ""))]
+    #[case::scheme_starts_with_a_digit("1a://h/p", ("", "", "1a://h/p", "", ""))]
+    #[case::scheme_with_other_symbols("a_b://h/p", ("", "", "a_b://h/p", "", ""))]
+    #[case::relative("/v1/x?y", ("", "", "/v1/x", "y", ""))]
+    #[case::fragment_before_query("/p#f?q", ("", "", "/p", "", "f?q"))]
+    fn split_urls(#[case] url: &str, #[case] expected: (&str, &str, &str, &str, &str)) {
+        let p = UrlParts::split(url);
+        assert_eq!(
+            (p.scheme.as_str(), p.netloc.as_str(), p.path.as_str(), p.query.as_str(), p.fragment.as_str()),
+            expected
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::full(["https", "h.example", "/p", "q=1", "f"], "https://h.example/p?q=1#f")]
+    #[case::https_without_host(["https", "", "/p", "", ""], "https:///p")]
+    #[case::http_without_host(["http", "", "", "", ""], "http://")]
+    #[case::other_scheme_without_host(["mailto", "", "a@b", "", ""], "mailto:a@b")]
+    #[case::host_without_scheme(["", "h.example", "/p", "", ""], "//h.example/p")]
+    #[case::path_only(["", "", "/p", "", "f"], "/p#f")]
+    fn joined_urls(#[case] parts: [&str; 5], #[case] expected: &str) {
+        let [scheme, netloc, path, query, fragment] = parts;
+        let parts = UrlParts {
+            scheme: scheme.into(),
+            netloc: netloc.into(),
+            path: path.into(),
+            query: query.into(),
+            fragment: fragment.into(),
+        };
+        assert_eq!(parts.join(), expected);
+    }
+
+    #[rstest::rstest]
     #[case::query("https://cdn.example/a.7z?md5=x&expires=1#f", "https://cdn.example/a.7z")]
     #[case::user("https://user:pw@cdn.example/a.7z", "https://cdn.example/a.7z")]
     #[case::plain("https://api.nexusmods.com/v1/x.json", "https://api.nexusmods.com/v1/x.json")]

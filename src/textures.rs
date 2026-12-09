@@ -235,9 +235,9 @@ pub(crate) mod tests {
         for word in [0x100, 12 * count + u32::try_from(block.len()).unwrap(), count] {
             out.extend(u32::to_le_bytes(word));
         }
-        out.extend(vec![0; 12 * names.len()]); // records, offsets
+        out.extend(vec![b'x'; 12 * names.len()]); // records, offsets: not names, so not zero here
         out.extend(&block);
-        out.extend(vec![0; 8 * names.len()]); // hashes
+        out.extend(vec![b'h'; 8 * names.len()]); // hashes: not names either
         out
     }
 
@@ -247,6 +247,31 @@ pub(crate) mod tests {
             texture_refs(&nif(&["bh\\Bh_Fp_Hair_07.tga", "textures\\tx_a.dds", "(dummy name with len 0x28).bmp"]));
         assert!(refs.contains("bh/bh_fp_hair_07"));
         assert!(refs.contains("tx_a"));
+    }
+
+    #[rstest]
+    #[case::length_prefix(b"\x05a.dds", "a.dds")]
+    #[case::other_first_byte(b"\x06a.dds", "\u{6}a.dds")]
+    #[case::one_byte(b"\x00", "\u{0}")]
+    #[case::textures_folder(b"Textures\\A.DDS", "a.dds")]
+    #[case::absolute_windows_path(b"c:\\x\\Textures\\b.dds", "b.dds")]
+    #[case::textures_folder_twice(b"textures/x/textures/y.dds", "x/textures/y.dds")]
+    #[case::colon_without_textures(b"a:b.dds", "a:b.dds")]
+    #[case::dot_folders(b"/./.\\c.dds", "c.dds")]
+    fn clean_texture_names(#[case] raw: &[u8], #[case] expected: &str) {
+        assert_eq!(clean(raw), expected);
+    }
+
+    #[rstest]
+    #[case::name_at_the_end(b"\x00a/bc.dds", &["a/bc"])]
+    #[case::no_dot(b"\x00abcxdds\x00", &[])]
+    #[case::other_extension(b"\x00abc.txt\x00", &[])]
+    #[case::name_too_short(b"\x00ab.dds\x00", &[])]
+    #[case::shortest_name(b"\x00abc.dds\x00", &["abc"])]
+    #[case::two_names(b"\x00abc.tga\x01def.bmp", &["abc", "def"])]
+    fn texture_names_in_binary_data(#[case] data: &[u8], #[case] expected: &[&str]) {
+        let expected: HashSet<String> = expected.iter().map(ToString::to_string).collect();
+        assert_eq!(texture_refs(data), expected);
     }
 
     #[test]
