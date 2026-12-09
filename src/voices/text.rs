@@ -10,6 +10,11 @@ fn re(pattern: &str) -> Regex {
 }
 
 pub static MACRO: LazyLock<Regex> = LazyLock::new(|| re(r"%(\w+)"));
+/// Return true if the text has the macro `key` (lower case, without `%`).
+pub fn has_macro(text: &str, key: &str) -> bool {
+    MACRO.captures_iter(text).any(|c| c[1].eq_ignore_ascii_case(key))
+}
+
 /// "Ah, %PCName, it is you" -> "Ah, it is you".
 static PCNAME_BETWEEN: LazyLock<Regex> = LazyLock::new(|| re(r"(?i),[ \t]*%pcname\b[ \t]*,"));
 static PCNAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i),?[ \t]*%pcname\b[ \t]*,?"));
@@ -66,6 +71,7 @@ mod tests {
     #[case::pcname_case("Greetings, %pcname.", None, "Greetings.")]
     #[case::race("Another %PCRace, I see.", None, "Another outlander, I see.")]
     #[case::removed("Go, %PCCrimeLevel.", None, "Go.")]
+    #[case::next_rank("You will never be %PCNextRank.", None, "You will never be a higher rank.")]
     #[case::name("I am %Name.", Some(("name", "Fargoth")), "I am Fargoth.")]
     #[case::no_name("I am %Name.", None, "I am.")]
     #[case::faction("Expelled from the %Faction.", Some(("faction", "Fighters Guild")), "Expelled from the Fighters Guild.")]

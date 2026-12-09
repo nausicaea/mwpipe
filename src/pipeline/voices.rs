@@ -63,7 +63,10 @@ impl Workspace {
             "voices: scripts can move {} NPCs and creatures to other cells; they can say lines of all cells",
             moving.len()
         );
-        log::debug!("voices: moved by scripts: {}", moving.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", "));
+        for actor in &moving {
+            let source = order.move_sources.get(*actor).map(String::as_str).unwrap_or("?");
+            log::debug!("voices: {source} can move {actor}");
+        }
         let mut absent: Vec<&String> =
             order.npcs.keys().chain(&order.creatures).filter(|a| !order.in_world(a)).collect();
         absent.sort();

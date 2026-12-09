@@ -17,7 +17,7 @@ pub mod generate;
 pub mod records;
 pub mod text;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -226,7 +226,7 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
         {
             continue;
         }
-        if cfg.lines.skip_macros && text::MACRO.is_match(&info.text) {
+        if cfg.lines.skip_macros.all() && text::MACRO.is_match(&info.text) {
             result.macros_skipped += 1;
             continue;
         }
@@ -282,6 +282,8 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
             result.elsewhere += 1;
             continue;
         }
+        // a line for all factions that names the faction of the speaker
+        let by_faction = info.faction.is_empty() && text::has_macro(&info.text, "faction");
         for ((race, sex), found) in speakers {
             let race_sex = dir(&[race, sex.dir()]);
             if paths.contains(&race_sex) || paths.contains(&fallback) {
@@ -292,7 +294,17 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
                 Speakers::Group(group) if paths.is_empty() => {
                     // the usual case: no file for this line at all
                     let generic = |n: &&Npc| !cfg.actors.contains_key(&n.actor) && can_say(n, info, order);
-                    if group.npcs.iter().any(generic) {
+                    if by_faction {
+                        // VoV row 5: a file for each faction, with the name of the faction in the text
+                        let factions: BTreeSet<&str> =
+                            group.npcs.iter().copied().filter(generic).map(|n| n.faction.as_str()).collect();
+                        for faction in factions {
+                            match faction {
+                                "" => result.add(race_sex.clone(), info),
+                                _ => result.add(dir(&[race, sex.dir(), faction]), info),
+                            }
+                        }
+                    } else if group.npcs.iter().any(generic) {
                         result.add(race_sex, info);
                     }
                     for npc in special.iter().filter(|n| can_say(n, info, order)) {
@@ -335,6 +347,8 @@ pub struct RemovedMacro {
     pub written: String,
     pub texts: usize,
     pub example: String,
+    /// True if `skip_macros` lists the macro: mwpipe makes no file for these texts.
+    pub skipped: bool,
 }
 
 /// Lower-case macro name (without `%`) -> its use.
@@ -351,7 +365,13 @@ fn speaker_macros(info: &Info, directory: &[String], speaker: Option<&Npc>, name
                 [race, _, ..] if race != "creature" => condition(race),
                 _ => condition(&info.race),
             };
-            (race, condition(&info.class), condition(&info.faction))
+            let faction = match directory {
+                [race, _, faction] if race != "creature" && names.factions.contains_key(faction) => {
+                    condition(faction) // a faction directory (VoV row 5)
+                }
+                _ => condition(&info.faction),
+            };
+            (race, condition(&info.class), faction)
         }
     };
     let mut values = BTreeMap::new();
@@ -417,19 +437,23 @@ pub fn make_jobs(
         let text = texts.entry((info.id.clone(), values)).or_insert_with_key(|(_, values)| {
             let prepared = text::prepare_text(&info.text, values, &cfg.macros);
             let mut seen = HashSet::new();
+            let mut skip = false;
             for written in prepared.removed {
                 let key = written.trim_start_matches('%').to_lowercase();
                 if !seen.insert(key.clone()) {
                     continue; // count each macro once for each text
                 }
+                let skipped = cfg.lines.skip_macros.listed(&key);
+                skip |= skipped;
                 let entry = removed.entry(key).or_insert_with(|| RemovedMacro {
                     written: written.clone(),
                     texts: 0,
                     example: info.text.clone(),
+                    skipped,
                 });
                 entry.texts += 1;
             }
-            prepared.text
+            if skip { String::new() } else { prepared.text }
         });
         if text.is_empty() {
             continue;
@@ -451,7 +475,8 @@ pub fn report_macros(removed: &RemovedMacros) {
         removed.values().next().map(|m| m.written.as_str()).unwrap_or_default()
     );
     for m in removed.values() {
-        log::info!("voices:   {:<14} {:>6} texts, for example: {}", m.written, m.texts, m.example);
+        let skipped = if m.skipped { " (skipped, see skip_macros)" } else { "" };
+        log::info!("voices:   {:<14} {:>6} texts{skipped}, for example: {}", m.written, m.texts, m.example);
     }
 }
 
@@ -830,6 +855,24 @@ a = \"hero\"\n"),
         // %Foo twice in one text; the two files of line 3 share one text
         assert_eq!(found, [("foo", "%Foo", 1), ("name", "%Name", 1)]);
         assert_eq!(removed["name"].example, "Hello %Name.");
+    }
+
+    #[rstest]
+    #[case::fill_all("", &[("nord/f/guild/1", "You left the Fighters Guild."), ("nord/m/1", "You left the.")])]
+    #[case::skip_listed("[lines]\nskip_macros = [\"%Faction\"]\n", &[("nord/f/guild/1", "You left the Fighters Guild.")])]
+    fn faction_lines_get_a_file_for_each_faction(#[case] extra: &str, #[case] expected: &[(&str, &str)]) {
+        let infos = vec![line("1", &[("race", "nord"), ("text", "You left the %Faction.")])];
+        let mut order = order(infos, &[]);
+        order.names = names();
+        let cfg = cfg(&format!("[voices]\ndefault = \"n\"\n{extra}"));
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        assert_eq!(targets(&plan), ["nord/f/guild/1", "nord/m/1"]);
+        let (jobs, _, removed) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let mut texts: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.text.as_str())).collect();
+        texts.sort();
+        let expected: Vec<(String, &str)> = expected.iter().map(|(p, t)| (p.to_string(), *t)).collect();
+        assert_eq!(texts, expected);
+        assert_eq!(removed["faction"].skipped, !extra.is_empty());
     }
 
     #[rstest]

@@ -14,7 +14,7 @@ pub const DEFAULT_MACROS: &[(&str, &str)] = &[
     ("pcrace", "outlander"),
     ("pcclass", "traveler"),
     ("pcrank", "friend"),
-    ("nextpcrank", "the next rank"),
+    ("pcnextrank", "a higher rank"),
     ("pccrimelevel", ""),
     ("name", ""),
     ("race", ""),
@@ -86,6 +86,36 @@ pub struct CloningConfig {
 /// The limits of `reference_seconds`.
 pub const REFERENCE_SECONDS: std::ops::RangeInclusive<f32> = 3.0..=60.0;
 
+/// `skip_macros` in `[lines]`: `true` skips all lines with text macros. A list (for example `["%Name"]`) skips
+/// only the texts where a listed macro has no value: mwpipe cannot fill it from the speaker or from `[macros]`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum SkipMacros {
+    All(bool),
+    Listed(Vec<String>),
+}
+
+impl Default for SkipMacros {
+    fn default() -> Self {
+        SkipMacros::All(false)
+    }
+}
+
+impl SkipMacros {
+    /// Return true if the step skips all lines with macros.
+    pub fn all(&self) -> bool {
+        matches!(self, SkipMacros::All(true))
+    }
+
+    /// Return true if the step skips a text where the macro (lower case, without `%`) has no value.
+    pub fn listed(&self, key: &str) -> bool {
+        match self {
+            SkipMacros::Listed(list) => list.iter().any(|m| m.trim_start_matches('%').eq_ignore_ascii_case(key)),
+            SkipMacros::All(_) => false,
+        }
+    }
+}
+
 /// `[lines]`: the lines to generate.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LineConfig {
@@ -94,7 +124,7 @@ pub struct LineConfig {
     #[serde(default)]
     pub greetings_only: bool,
     #[serde(default)]
-    pub skip_macros: bool,
+    pub skip_macros: SkipMacros,
     /// The most texts that one run makes (0: no limit), for a test run.
     #[serde(default)]
     pub limit: usize,
@@ -157,7 +187,7 @@ impl Default for CloningConfig {
 
 impl Default for LineConfig {
     fn default() -> Self {
-        LineConfig { regenerate_changed: true, greetings_only: false, skip_macros: false, limit: 0 }
+        LineConfig { regenerate_changed: true, greetings_only: false, skip_macros: SkipMacros::All(false), limit: 0 }
     }
 }
 
@@ -295,6 +325,21 @@ mod tests {
         assert_eq!(cfg.cloning, CloningConfig::default());
         assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 20.0));
         assert!(cfg.uses_cloning());
+    }
+
+    #[rstest]
+    #[case::not_set("", false, &[])]
+    #[case::all("skip_macros = true", true, &[])]
+    #[case::listed("skip_macros = [\"%Name\", \"rank\"]", false, &["name", "rank"])]
+    fn skip_macros(#[case] lines: &str, #[case] all: bool, #[case] listed: &[&str]) {
+        let skip = VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://tts\"\n[lines]\n{lines}\n"))
+            .unwrap()
+            .lines
+            .skip_macros;
+        assert_eq!(skip.all(), all);
+        for key in ["name", "rank", "class"] {
+            assert_eq!(skip.listed(key), listed.contains(&key), "{key}");
+        }
     }
 
     #[rstest]

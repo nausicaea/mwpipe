@@ -110,6 +110,8 @@ pub struct LoadOrder {
     pub named: HashSet<String>,
     /// The actors that a script or a dialogue result can move to another cell (AiTravel, PositionCell, ...).
     pub moving: HashSet<String>,
+    /// Actor ID -> the first script or dialogue result that moves it (for the debug log).
+    pub move_sources: HashMap<String, String>,
     pub names: Names,
 }
 
@@ -159,34 +161,37 @@ fn names_in(line: &str, out: &mut HashSet<String>) {
 }
 
 /// The actors that the movement commands of a script text move. `runners` are the actors that run the text.
-fn moved_by(text: &str, runners: &[String], out: &mut HashSet<String>) {
+/// `source` names the script or the dialogue result in `out` (actor -> the first source that moves it).
+fn moved_by(text: &str, runners: &[String], source: &str, out: &mut HashMap<String, String>) {
+    let mut add = |actor: String| {
+        out.entry(actor).or_insert_with(|| source.to_string());
+    };
     let text_of = |c: &regex::Captures, a: usize, b: usize| {
         c.get(a).or_else(|| c.get(b)).map(|m| m.as_str().trim().to_lowercase())
     };
     for cmd in MOVE.captures_iter(text) {
         if cmd[3].to_lowercase().starts_with("place") {
-            out.extend(text_of(&cmd, 4, 5)); // the object that the command puts into the world
+            text_of(&cmd, 4, 5).into_iter().for_each(&mut add); // the object that the command puts into the world
             continue;
         }
         match text_of(&cmd, 1, 2) {
-            Some(subject) if subject != "player" => {
-                out.insert(subject);
-            }
+            Some(subject) if subject != "player" => add(subject),
             Some(_) => {} // the player moves
-            None => out.extend(runners.iter().cloned()),
+            None => runners.iter().cloned().for_each(&mut add),
         }
     }
 }
 
 /// The scripts and dialogue results of a load order: which actors they name, and which they can move.
-fn script_names(order: &mut LoadOrder, results: &[(String, String)]) {
+/// `results` holds (speaker, INFO ID, result text) for each dialogue line with a result.
+fn script_names(order: &mut LoadOrder, results: &[(String, String, String)]) {
     // script ID -> the actors that run it: its owners, and the targets of `->StartScript`
     let mut runners: HashMap<String, Vec<String>> = HashMap::new();
     for (actor, script) in &order.actor_scripts {
         runners.entry(script.clone()).or_default().push(actor.clone());
     }
     let mut named = HashSet::new();
-    for text in order.scripts.values().chain(results.iter().map(|(_, t)| t)) {
+    for text in order.scripts.values().chain(results.iter().map(|(_, _, t)| t)) {
         text.lines().for_each(|line| names_in(line, &mut named));
         for start in START.captures_iter(text) {
             if let Some(actor) = start.get(1).or_else(|| start.get(2)) {
@@ -195,18 +200,20 @@ fn script_names(order: &mut LoadOrder, results: &[(String, String)]) {
             }
         }
     }
-    let mut moving = HashSet::new();
+    let mut moving = HashMap::new();
     for (script, text) in &order.scripts {
-        moved_by(text, runners.get(script).map(Vec::as_slice).unwrap_or_default(), &mut moving);
+        let runs = runners.get(script).map(Vec::as_slice).unwrap_or_default();
+        moved_by(text, runs, &format!("script {script}"), &mut moving);
     }
-    for (speaker, text) in results {
+    for (speaker, info, text) in results {
         // the result of a line runs on its speaker; without an actor condition, the speaker is not known
         let speakers: Vec<String> = [speaker.clone()].into_iter().filter(|s| !s.is_empty()).collect();
-        moved_by(text, &speakers, &mut moving);
+        moved_by(text, &speakers, &format!("the result of INFO {info}"), &mut moving);
     }
     moving.remove("player");
     order.named.extend(named);
-    order.moving = moving;
+    order.moving = moving.keys().cloned().collect();
+    order.move_sources = moving;
 }
 
 /// The cell of a reference, before the names of the regions are known.
@@ -239,7 +246,7 @@ fn field(map: &HashMap<&[u8], &[u8]>, tag: &[u8]) -> String {
 /// Read the plugins in load order. A later version of a record replaces the earlier version.
 pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
     let mut order = LoadOrder::default();
-    let mut results: Vec<(String, String)> = Vec::new();
+    let mut results: Vec<(String, String, String)> = Vec::new();
     let mut regions: HashMap<String, String> = HashMap::new();
     // exterior grid position -> (name, region ID); actor -> places
     let mut exteriors: HashMap<(i32, i32), (String, String)> = HashMap::new();
@@ -315,7 +322,7 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                     };
                     let result = field(&map, b"BNAM");
                     if !result.is_empty() {
-                        results.push((info.actor.clone(), result));
+                        results.push((info.actor.clone(), id.clone(), result));
                     }
                     order.infos.insert(id, info);
                 }
@@ -582,9 +589,10 @@ pub(crate) mod tests {
     #[case::place_item_cell("PlaceItemCell, \"x\", \"Balmora\", 0, 0, 0, 0", &["x"])]
     #[case::no_movement("\"king hlaalu helseth\"->Disable\nGetDistance player", &[])]
     fn movement_commands_move_their_subject(#[case] text: &str, #[case] expected: &[&str]) {
-        let mut moved = HashSet::new();
-        moved_by(text, &["runner".to_string()], &mut moved);
-        assert_eq!(moved, expected.iter().map(|e| e.to_string()).collect());
+        let mut moved = HashMap::new();
+        moved_by(text, &["runner".to_string()], "script s", &mut moved);
+        assert_eq!(moved.keys().cloned().collect::<HashSet<_>>(), expected.iter().map(|e| e.to_string()).collect());
+        assert!(moved.values().all(|s| s == "script s"));
     }
 
     #[rstest]
@@ -599,6 +607,7 @@ pub(crate) mod tests {
         ];
         let order = read_load_order(&[plugin(&dir.path().join("a.esp"), &records)]).unwrap();
         assert_eq!(order.moving, HashSet::from(["guard".to_string()]));
+        assert_eq!(order.move_sources["guard"], "script go");
     }
 
     #[rstest]

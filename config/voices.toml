@@ -18,7 +18,8 @@ timeout = 300            # seconds for one line
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed
 greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more)
-skip_macros = false        # skip all lines with text macros (%PCRace, %Name, ...)
+skip_macros = false        # true: skip all lines with text macros (%PCRace, %Name, ...). A list, for example
+                           # ["%Name", "%Class", "%Rank"]: skip the texts where a listed macro has no value
 limit = 0                  # the most texts that one run makes (0: no limit). For a test, for example 50:
                            # one line of each voice first. The next run continues from the cache.
 
@@ -52,6 +53,8 @@ default = "original"
 # "%PCRace" = "outlander"
 # "%PCClass" = "traveler"
 # "%PCRank" = "friend"
+# "%PCNextRank" = "a higher rank"
+# "%PCCrimeLevel" = "the"   # "Pay the court the gold"
 # "%Cell" = "here"
 
 # The voice "original": mwpipe joins voiced lines of the game into one WAV clip (24 kHz, mono) for each voice,

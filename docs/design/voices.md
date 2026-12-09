@@ -147,14 +147,20 @@ VoV plays one file for each info ID. The file cannot know the text of a macro, f
 | Macro | Action |
 | --- | --- |
 | `%PCName` | Remove it, and remove the punctuation around it. "Greetings, %PCName." becomes "Greetings." |
-| `%PCRace`, `%PCClass`, `%PCRank`, `%NextPCRank` | Replace with a neutral word ("outlander", "friend") from a table in `voices.toml`. |
+| `%PCRace`, `%PCClass`, `%PCRank`, `%PCNextRank` | Replace with a neutral word ("outlander", "friend") from a table in `voices.toml`. |
 | `%Name`, `%Race`, `%Class`, `%Faction`, `%Rank` | The display name (FNAM of the NPC, RACE, CLAS, FACT; the rank name of FACT) from the speaker. One speaker (an actor line or an actor directory): its values; `%Rank` is its rank in its faction (NPDT). Else: the race of the file, and the class and faction conditions of the line. Without a value, the word from the `[macros]` table (default: remove). |
 | `%Cell` and other macros | The word from the `[macros]` table (default: remove; `%Cell` becomes "here"). |
 
 The log lists each macro that the step removes, with the number of texts and an example line, so that the user
 can add a value to `[macros]`.
 
-A `skip_macros` option skips all lines with macros instead.
+A line without a faction condition that names `%Faction` gets one file for each faction of the NPCs that can
+say it, in `<race>/<sex>/<faction>/` (row 5 of the lookup order: the first faction of the NPC). The NPCs without
+a faction get the race and sex file. Thus each file has the correct faction name.
+
+`skip_macros = true` skips all lines with macros. A list of macros (`skip_macros = ["%Name"]`) skips only the
+texts where a listed macro has no value: a line of one character with `%Name` is still made. VoV shows the text
+of a skipped line without sound. The log marks the listed macros.
 
 ## TTS backend
 
@@ -259,7 +265,7 @@ concurrency = 2
 [lines]
 regenerate_changed = true
 greetings_only = false
-skip_macros = false
+skip_macros = false   # or a list: ["%Name", "%Class", "%Rank"]
 
 # race/sex -> "original" or a voice name, as the TTS service knows it
 [voices]
