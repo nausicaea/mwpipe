@@ -6,6 +6,7 @@
 //! each name that it cannot resolve. It groups the names by the mod of the mesh.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -102,7 +103,7 @@ pub fn bsa_names(path: &Path) -> Vec<String> {
         if f.read(&mut head)? < 12 {
             return Ok(Vec::new());
         }
-        let word = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]) as u64;
+        let word = |i: usize| u64::from(u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]));
         let (magic, hash_offset, count) = (word(0), word(4), word(8));
         if magic != 0x100 {
             return Ok(Vec::new());
@@ -164,15 +165,12 @@ pub fn scan_missing_textures(data_dirs: &[PathBuf], archives: &[PathBuf], mods_d
 
 /// `<collection>/<mod>[/<sub folder>]` below ModData -> the folder name of the mod. Otherwise, use `<parent>/<folder>`.
 fn mod_name(root: &Path, mods_dir: &Path) -> String {
-    match root.strip_prefix(mods_dir) {
-        Ok(rel) => {
-            let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            parts.get(1).or(parts.first()).cloned().unwrap_or_else(|| file_name(root))
-        }
-        Err(_) => {
-            let parent = root.parent().map(file_name).unwrap_or_default();
-            if parent.is_empty() { file_name(root) } else { format!("{parent}/{}", file_name(root)) }
-        }
+    if let Ok(rel) = root.strip_prefix(mods_dir) {
+        let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        parts.get(1).or(parts.first()).cloned().unwrap_or_else(|| file_name(root))
+    } else {
+        let parent = root.parent().map(file_name).unwrap_or_default();
+        if parent.is_empty() { file_name(root) } else { format!("{parent}/{}", file_name(root)) }
     }
 }
 
@@ -198,7 +196,7 @@ pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize
         let mut text = String::from("texture\tmod\tmesh\n");
         for (texture, users) in &result.missing {
             for user in users {
-                text.push_str(&format!("{texture}\t{}\t{}\n", user.module, user.mesh.display()));
+                let _ = writeln!(text, "{texture}\t{}\t{}", user.module, user.mesh.display());
             }
         }
         if let Some(parent) = out_file.parent() {
@@ -223,7 +221,7 @@ pub(crate) mod tests {
         let mut out = b"NIF\x00".to_vec();
         for t in textures {
             out.extend(b"\x01\x00\x00\x00");
-            out.push(t.len() as u8);
+            out.push(u8::try_from(t.len()).unwrap());
             out.extend(t.as_bytes());
             out.extend(b"\x00\x00\x00");
         }
@@ -232,14 +230,14 @@ pub(crate) mod tests {
 
     pub fn bsa(names: &[&str]) -> Vec<u8> {
         let block: Vec<u8> = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
-        let count = names.len() as u32;
+        let count = u32::try_from(names.len()).unwrap();
         let mut out = Vec::new();
-        for word in [0x100, 12 * count + block.len() as u32, count] {
+        for word in [0x100, 12 * count + u32::try_from(block.len()).unwrap(), count] {
             out.extend(u32::to_le_bytes(word));
         }
-        out.extend(vec![0; 12 * names.len()]); // records, offsets
+        out.extend(vec![b'x'; 12 * names.len()]); // records, offsets: not names, so not zero here
         out.extend(&block);
-        out.extend(vec![0; 8 * names.len()]); // hashes
+        out.extend(vec![b'h'; 8 * names.len()]); // hashes: not names either
         out
     }
 
@@ -249,6 +247,31 @@ pub(crate) mod tests {
             texture_refs(&nif(&["bh\\Bh_Fp_Hair_07.tga", "textures\\tx_a.dds", "(dummy name with len 0x28).bmp"]));
         assert!(refs.contains("bh/bh_fp_hair_07"));
         assert!(refs.contains("tx_a"));
+    }
+
+    #[rstest]
+    #[case::length_prefix(b"\x05a.dds", "a.dds")]
+    #[case::other_first_byte(b"\x06a.dds", "\u{6}a.dds")]
+    #[case::one_byte(b"\x00", "\u{0}")]
+    #[case::textures_folder(b"Textures\\A.DDS", "a.dds")]
+    #[case::absolute_windows_path(b"c:\\x\\Textures\\b.dds", "b.dds")]
+    #[case::textures_folder_twice(b"textures/x/textures/y.dds", "x/textures/y.dds")]
+    #[case::colon_without_textures(b"a:b.dds", "a:b.dds")]
+    #[case::dot_folders(b"/./.\\c.dds", "c.dds")]
+    fn clean_texture_names(#[case] raw: &[u8], #[case] expected: &str) {
+        assert_eq!(clean(raw), expected);
+    }
+
+    #[rstest]
+    #[case::name_at_the_end(b"\x00a/bc.dds", &["a/bc"])]
+    #[case::no_dot(b"\x00abcxdds\x00", &[])]
+    #[case::other_extension(b"\x00abc.txt\x00", &[])]
+    #[case::name_too_short(b"\x00ab.dds\x00", &[])]
+    #[case::shortest_name(b"\x00abc.dds\x00", &["abc"])]
+    #[case::two_names(b"\x00abc.tga\x01def.bmp", &["abc", "def"])]
+    fn texture_names_in_binary_data(#[case] data: &[u8], #[case] expected: &[&str]) {
+        let expected: HashSet<String> = expected.iter().map(ToString::to_string).collect();
+        assert_eq!(texture_refs(data), expected);
     }
 
     #[test]
@@ -275,7 +298,7 @@ pub(crate) mod tests {
     fn bsa_names_are_read(dir: TempDir) {
         let path = touch(&dir.path().join("a.bsa"), &bsa(&["textures\\tx_a.dds", "meshes\\m.nif"]));
         assert_eq!(bsa_names(&path), ["textures\\tx_a.dds", "meshes\\m.nif"]);
-        assert!(bsa_names(&touch(&dir.path().join("junk.bsa"), b"x")).is_empty());
+        assert_eq!(bsa_names(&touch(&dir.path().join("junk.bsa"), b"x")), [] as [String; 0]);
     }
 
     #[rstest]

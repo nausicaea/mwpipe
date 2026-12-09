@@ -4,6 +4,9 @@
 //! The doc comments of the clap types are the `--help` text. They are plain text, not Markdown.
 //! The other modules are the steps and their helpers.
 #![allow(rustdoc::broken_intra_doc_links, rustdoc::invalid_html_tags)]
+// For `cargo clippy -- -W clippy::pedantic`. The doc comments are plain text (see above), the field names
+// are the JSON keys, and the other design lints do not apply here.
+#![allow(clippy::doc_markdown, clippy::struct_excessive_bools, clippy::struct_field_names, clippy::too_many_lines)]
 
 mod archives;
 mod collection;
@@ -58,7 +61,7 @@ fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
             Err(_) => unknown.push(name),
         }
     }
-    unknown.sort();
+    unknown.sort_unstable();
     unknown.dedup();
     if !unknown.is_empty() {
         return Err(format!("unknown steps: {}", unknown.join(", ")));

@@ -90,8 +90,8 @@ impl Pipeline {
                 let client = self.client()?;
                 client.require_premium()?;
                 let ids = (
-                    source.mod_id.as_ref().and_then(|i| i.as_u64()).map(ModId),
-                    source.file_id.as_ref().and_then(|i| i.as_u64()).map(FileId),
+                    source.mod_id.as_ref().and_then(super::super::json::Id::as_u64).map(ModId),
+                    source.file_id.as_ref().and_then(super::super::json::Id::as_u64).map(FileId),
                 );
                 let (Some(mod_id), Some(file_id)) = ids else {
                     bail!("the collection has no numeric mod and file ID");

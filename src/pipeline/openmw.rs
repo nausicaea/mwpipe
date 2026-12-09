@@ -84,7 +84,7 @@ impl Workspace {
         cfg.archives = BASE_ARCHIVES
             .iter()
             .filter(|a| self.settings.morrowind_data.join(a).exists())
-            .map(|a| a.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         for root in &mod_roots {
             cfg.archives.extend(sorted_dir(root).iter().filter(|p| ext_lower(p) == ".bsa").map(|p| file_name(p)));
@@ -100,14 +100,13 @@ impl Workspace {
         let skip: HashSet<String> = groundcover.iter().cloned().chain(disabled.iter().cloned()).collect();
         groundcover.extend(detect_groundcover(&available, &mod_roots, &skip));
         disabled.extend(groundcover.iter().cloned());
-        let order = match collection.as_ref().and_then(Collection::plugin_order) {
-            Some(order) => order,
-            None => {
-                // no author load order: masters first, then data order (plox refines it)
-                let mut paths: Vec<&PathBuf> = available.values().collect();
-                paths.sort_by_key(|p| !matches!(ext_lower(p).as_str(), ".esm" | ".omwgame"));
-                paths.iter().map(|p| file_name(p)).collect()
-            }
+        let order = if let Some(order) = collection.as_ref().and_then(Collection::plugin_order) {
+            order
+        } else {
+            // no author load order: masters first, then data order (plox refines it)
+            let mut paths: Vec<&PathBuf> = available.values().collect();
+            paths.sort_by_key(|p| !matches!(ext_lower(p).as_str(), ".esm" | ".omwgame"));
+            paths.iter().map(|p| file_name(p)).collect()
         };
         // Base masters are first. If the order of the collection puts a plugin before a base master
         // (for example, an .esm that must load before Bloodmoon.esm), keep the positions of the collection.
@@ -120,7 +119,7 @@ impl Workspace {
             .filter(|m| {
                 available.contains_key(&m.to_lowercase()) && !(keep_positions && names.contains(&m.to_lowercase()))
             })
-            .map(|m| m.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         for name in order.iter().chain(&self.overrides.extra_content) {
             match available.get(&name.to_lowercase()) {
@@ -258,11 +257,11 @@ impl Workspace {
             names.sort();
             names
         };
-        if sorted_lower(&before) != sorted_lower(&after) {
+        if sorted_lower(&before) == sorted_lower(&after) {
+            self.save_cfg(&after) // normalise layout back into the managed block
+        } else {
             log::error!("plox changed the set of plugins (not only their order); restoring");
             self.save_cfg(&before)
-        } else {
-            self.save_cfg(&after) // normalise layout back into the managed block
         }
     }
 
@@ -343,8 +342,8 @@ impl Workspace {
             }
         }
         let mut cfg = self.load_cfg()?;
-        cfg.content.extend(content.iter().map(|c| c.to_string()));
-        cfg.groundcover.extend(groundcover.iter().map(|g| g.to_string()));
+        cfg.content.extend(content.iter().map(std::string::ToString::to_string));
+        cfg.groundcover.extend(groundcover.iter().map(std::string::ToString::to_string));
         self.save_cfg(&cfg)
     }
 }

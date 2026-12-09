@@ -1,6 +1,7 @@
 //! Resolve the mod list entries on Nexus and download their archives.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -54,7 +55,7 @@ fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picke
     let primary = files.iter().find(|f| f.file_id == Some(picked)).map_or_else(|| picked.to_string(), label);
     let mut shown = files.iter().take(6).map(label).collect::<Vec<_>>().join(", ");
     if files.len() > 6 {
-        shown.push_str(&format!(", and {} more", files.len() - 6));
+        let _ = write!(shown, ", and {} more", files.len() - 6);
     }
     log::info!(
         "{mod_name} (mod {mod_id}): no file_id given, using the primary file {primary}; the mod offers {} files: {shown}. \
@@ -67,15 +68,14 @@ fn resolve_one(client: &dyn Nexus, entry: &ModEntry) -> Result<ListedMod> {
     let game = entry.game.as_deref().unwrap_or("");
     let page = client.mod_info(game, entry.mod_id.unwrap_or_default())?;
     let name = page.name.clone().unwrap_or_else(|| "None".to_string());
-    let file_id = match entry.file_id {
-        Some(file_id) => file_id,
-        None => {
-            let Some(file_id) = page.main_file_version.as_ref().and_then(|m| m.game_scoped_id) else {
-                bail!("it has no main file that you can download (no file passed the security scan)");
-            };
-            file_choices_hint(client, entry, &name, file_id);
-            file_id
-        }
+    let file_id = if let Some(file_id) = entry.file_id {
+        file_id
+    } else {
+        let Some(file_id) = page.main_file_version.as_ref().and_then(|m| m.game_scoped_id) else {
+            bail!("it has no main file that you can download (no file passed the security scan)");
+        };
+        file_choices_hint(client, entry, &name, file_id);
+        file_id
     };
     let version = client.file_version(game, file_id)?;
     let mut module =
@@ -205,24 +205,21 @@ pub fn fetch_archives(
             let found = direct_candidates(&downloads, &name).first().map(|n| downloads.join(n));
             (url, name, found)
         };
-        let dest = match found {
-            Some(found) => {
-                log::info!("already downloaded: {}", file_name(&found));
-                found
+        let dest = if let Some(found) = found {
+            log::info!("already downloaded: {}", file_name(&found));
+            found
+        } else {
+            let mut dest = downloads.join(&name);
+            client.download(&url, &dest, None)?;
+            if !module.entry.is_nexus() {
+                dest = sniff_suffix(&dest)?;
+                name = file_name(&dest);
             }
-            None => {
-                let mut dest = downloads.join(&name);
-                client.download(&url, &dest, None)?;
-                if !module.entry.is_nexus() {
-                    dest = sniff_suffix(&dest)?;
-                    name = file_name(&dest);
-                }
-                let _ = &name;
-                // same bytes under another name: keep one copy
-                match cache.dedupe(Some(&dest))?.into_iter().next() {
-                    Some(duplicate) => duplicate.kept,
-                    None => dest,
-                }
+            let _ = &name;
+            // same bytes under another name: keep one copy
+            match cache.dedupe(Some(&dest))?.into_iter().next() {
+                Some(duplicate) => duplicate.kept,
+                None => dest,
             }
         };
         let md5 = cache.md5(&dest)?;

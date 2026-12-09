@@ -2,6 +2,7 @@ use super::manifest::make_bundle_with;
 use super::resolve::direct_name;
 use super::*;
 use crate::collection::Collection;
+use crate::nexus::ModId;
 use crate::testutil::dir;
 use crate::testutil::{FakeClient, settings, tmp, touch, zip_bytes};
 use crate::tools::tests::FnRunner;
@@ -103,7 +104,7 @@ fn build_never_touches_the_real_moddata(#[from(env)] e: Env) {
     touch(&e.settings.mods_dir.join("my-test-list/000 Mod/keep.txt"), b"mine"); // what `mwpipe run` installed
     run_build(&e, MOD1, &no_upload("My Test List")).1.unwrap();
     assert_eq!(rglob(&e.settings.mods_dir, None), ["keep.txt"]);
-    assert!(!rglob(&e.settings.state_dir.join("builds/my-test-list/ModData"), Some(".esp")).is_empty());
+    assert_ne!(rglob(&e.settings.state_dir.join("builds/my-test-list/ModData"), Some(".esp")), [] as [String; 0]);
 }
 
 #[rstest]
@@ -217,7 +218,7 @@ fn end_to_end(#[from(env)] e: Env) {
     // The collection.json of the bundle is what `mwpipe run` reads back: ids and load order stay.
     let coll = Collection::load(&out.join("collection.json"), &Overrides::default(), false).unwrap();
     assert_eq!(coll.plugin_order().unwrap(), order);
-    assert_eq!(coll.mods.iter().map(|m| m.key()).collect::<Vec<_>>(), ["1-10", "2-20"]);
+    assert_eq!(coll.mods.iter().map(crate::collection::Mod::key).collect::<Vec<_>>(), ["1-10", "2-20"]);
 }
 
 #[rstest]
@@ -375,7 +376,7 @@ fn direct_mod_and_cached_rerun(#[from(env)] e: Env) {
     let mods = client.sent.borrow()[1].2["collection_manifest"]["mods"].clone();
     assert_eq!(mods[1]["source"]["type"], "direct");
     assert_eq!(mods[1]["name"], "some-tool");
-    assert!(mods[1]["source"]["logical_filename"].as_str().unwrap().ends_with(".zip")); // found from the content
+    assert!(mods[1]["source"]["logical_filename"].as_str().unwrap().to_ascii_lowercase().ends_with(".zip")); // found from the content
     let client = client_with(Box::new(|_: &str, _: &Path| panic!("must use the cache")));
     build_with(&e, &client, quiet(), text, &no_upload("With Direct")).unwrap();
 }
@@ -487,10 +488,10 @@ fn zip_bundle_roundtrip(dir: TempDir) {
 
 #[rstest]
 fn seven_zip_command(dir: TempDir) {
+    use std::os::unix::fs::PermissionsExt;
     let out = dir.path().join("out");
     touch(&out.join("collection.json"), b"{}");
     let script = touch(&dir.path().join("bin/7z"), b"#!/bin/sh\necho \"$PWD $*\" > ../args.txt\n");
-    use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let bundle = make_bundle_with(&out, Some(script)).unwrap();
     assert_eq!(file_name(&bundle), "collection.7z");
@@ -500,4 +501,95 @@ fn seven_zip_command(dir: TempDir) {
         args.trim(),
         format!("{} a -t7z -bso0 -bsp0 collection.7z collection.json", out.canonicalize().unwrap().display())
     );
+}
+
+/// A Nexus mod (mod 1, file 10) or a direct mod for `fetch_archives`.
+fn listed(nexus: bool, size: Option<u64>) -> ListedMod {
+    let entry = if nexus {
+        ModEntry { url: String::new(), game: Some("morrowind".into()), mod_id: Some(ModId(1)), file_id: None }
+    } else {
+        ModEntry {
+            url: "https://gitlab.example/g/proj/-/package_files/77/download".into(),
+            game: None,
+            mod_id: None,
+            file_id: None,
+        }
+    };
+    let mut module = ListedMod::new(entry, "Thing".into(), "1".into());
+    module.file_id = nexus.then_some(FileId(10));
+    module.size = size;
+    module
+}
+
+/// Run `fetch_archives` for one mod with the given archive index. Return the downloaded URLs and the archive.
+fn fetch(e: &Env, module: ListedMod, index: &Value) -> (Vec<String>, PathBuf) {
+    e.settings.ensure_dirs().unwrap();
+    let index_file = e.settings.cache_dir.join("archives.json");
+    crate::testutil::write_json(&index_file, index);
+    let client = FakeClient::default();
+    let mut mods = [module];
+    let mut cache = DownloadCache::new(&e.settings);
+    crate::util::capture_logs(|| resolve::fetch_archives(&mut cache, &client, &mut mods, &index_file, None)).0.unwrap();
+    let [module] = mods;
+    let archive = module.archive.unwrap();
+    assert_eq!(module.md5.unwrap(), crate::util::md5sum(&archive).unwrap());
+    (client.downloads.take(), archive)
+}
+
+const NEXUS_URL: &str = "https://cdn.example/1-10.zip";
+const NEXUS_KEY: &str = "morrowind/1/10";
+
+#[rstest]
+#[case::empty_index(json!({}), true)]
+#[case::valid_entry(json!({NEXUS_KEY: {"file": "old.zip", "md5": "MD5"}}), false)]
+#[case::other_md5(json!({NEXUS_KEY: {"file": "old.zip", "md5": "0123"}}), true)]
+#[case::missing_file(json!({NEXUS_KEY: {"file": "gone.zip", "md5": "MD5"}}), true)]
+#[case::no_file(json!({NEXUS_KEY: {"file": "", "md5": "MD5"}}), true)]
+fn archive_index_is_used(#[from(env)] e: Env, #[case] index: Value, #[case] download: bool) {
+    let old = touch(&e.settings.downloads_dir.join("old.zip"), b"old archive");
+    let md5 = crate::util::md5sum(&old).unwrap();
+    let index: Value = serde_json::from_str(&index.to_string().replace("MD5", &md5)).unwrap();
+    let (downloads, archive) = fetch(&e, listed(true, None), &index);
+    assert_eq!(downloads, if download { vec![NEXUS_URL.to_string()] } else { vec![] });
+    assert_eq!(file_name(&archive), if download { "1-10.zip" } else { "old.zip" });
+}
+
+#[rstest]
+#[case::not_there(&[], None, true, "1-10.zip")]
+#[case::there_without_size(&[("1-10.zip", "x")], None, false, "1-10.zip")]
+#[case::there_with_the_size(&[("1-10.zip", "x")], Some(1), false, "1-10.zip")]
+#[case::older_name(&[("1-10-1-10.zip", "x")], Some(1), false, "1-10-1-10.zip")]
+#[case::same_name_other_size(&[("1-10.zip", "xx")], Some(1), true, "1-10-1-10.zip")]
+fn nexus_archive_in_the_downloads(
+    #[from(env)] e: Env,
+    #[case] files: &[(&str, &str)],
+    #[case] size: Option<u64>,
+    #[case] download: bool,
+    #[case] expected: &str,
+) {
+    for (name, content) in files {
+        touch(&e.settings.downloads_dir.join(name), content.as_bytes());
+    }
+    let (downloads, archive) = fetch(&e, listed(true, size), &json!({}));
+    assert_eq!(downloads, if download { vec![NEXUS_URL.to_string()] } else { vec![] });
+    assert_eq!(file_name(&archive), expected);
+}
+
+#[rstest]
+#[case::not_there(&[], true, "Thing-77.zip")]
+#[case::earlier_download(&["Thing-77.zip"], false, "Thing-77.zip")]
+#[case::unfinished_download(&["Thing-77.part"], true, "Thing-77.zip")]
+#[case::other_files(&["other.zip", "Thing-770.zip"], true, "Thing-77.zip")]
+fn direct_archive_in_the_downloads(
+    #[from(env)] e: Env,
+    #[case] files: &[&str],
+    #[case] download: bool,
+    #[case] expected: &str,
+) {
+    for (i, name) in files.iter().enumerate() {
+        touch(&e.settings.downloads_dir.join(name), &zip_bytes(&[("a.esp", &i.to_string())]));
+    }
+    let (downloads, archive) = fetch(&e, listed(false, None), &json!({}));
+    assert_eq!(downloads.len(), usize::from(download));
+    assert_eq!(file_name(&archive), expected);
 }

@@ -65,7 +65,7 @@ pub fn names_in(dir: &Path) -> Vec<String> {
 }
 
 pub fn strings(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| s.to_string()).collect()
+    items.iter().map(ToString::to_string).collect()
 }
 
 /// Settings below `dir`. They do not use environment variables.
@@ -191,12 +191,11 @@ impl Nexus for FakeClient {
 
     fn download(&self, url: &str, dest: &Path, _md5: Option<&str>) -> Result<PathBuf> {
         self.downloads.borrow_mut().push(url.to_string());
-        match self.download_fn.borrow().as_ref() {
-            Some(f) => f(url, dest),
-            None => {
-                let stem = split_ext(&file_name(Path::new(url))).0.to_string();
-                touch(dest, &plugin_zip(&stem));
-            }
+        if let Some(f) = self.download_fn.borrow().as_ref() {
+            f(url, dest);
+        } else {
+            let stem = split_ext(&file_name(Path::new(url))).0.to_string();
+            touch(dest, &plugin_zip(&stem));
         }
         Ok(dest.to_path_buf())
     }

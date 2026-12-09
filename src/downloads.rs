@@ -80,6 +80,8 @@ impl DownloadCache {
     }
 
     /// MD5 with a (size, mtime) cache.
+    // The cache file stores mtime as a float (the Python format). The same file gives the same float.
+    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
     pub fn md5(&mut self, path: &Path) -> Result<String> {
         let cache = match &mut self.md5_cache {
             Some(cache) => cache,
@@ -150,13 +152,12 @@ impl DownloadCache {
                 if group.len() < 2 || only.is_some_and(|o| !group.iter().any(|f| f == o)) {
                     continue;
                 }
-                let (keep, drop) = match only {
-                    Some(only) => (shortest(&mut group.iter().filter(|f| *f != only)), vec![only.to_path_buf()]),
-                    None => {
-                        let keep = shortest(&mut group.iter());
-                        let drop = group.iter().filter(|f| **f != keep).cloned().collect();
-                        (keep, drop)
-                    }
+                let (keep, drop) = if let Some(only) = only {
+                    (shortest(&mut group.iter().filter(|f| *f != only)), vec![only.to_path_buf()])
+                } else {
+                    let keep = shortest(&mut group.iter());
+                    let drop = group.iter().filter(|f| **f != keep).cloned().collect();
+                    (keep, drop)
                 };
                 for f in drop {
                     let verb = if self.dry_run { "would remove " } else { "removing " };
@@ -220,6 +221,64 @@ mod tests {
         let kept = capture_logs(|| cache.dedupe(Some(&d.join("Mod-1-copy.7z")))).0.unwrap();
         assert_eq!(kept.iter().map(|d| file_name(&d.kept)).collect::<Vec<_>>(), ["Mod-1.7z"]);
         assert!(!d.join("Mod-1-copy.7z").exists());
+    }
+
+    #[rstest]
+    fn dedupe_keeps_the_shortest_of_three(dir: TempDir) {
+        let (mut cache, d) = cache(dir.path());
+        for name in ["bb.7z", "a.7z", "ccc.7z"] {
+            touch(&d.join(name), b"same");
+        }
+        let merged = capture_logs(|| cache.dedupe(None)).0.unwrap();
+        assert_eq!(merged.iter().map(|d| file_name(&d.removed)).collect::<Vec<_>>(), ["bb.7z", "ccc.7z"]);
+        assert_eq!(crate::testutil::names_in(&d), ["a.7z"]);
+    }
+
+    #[rstest]
+    fn dedupe_of_one_file_keeps_other_duplicates(dir: TempDir) {
+        let (mut cache, d) = cache(dir.path());
+        touch(&d.join("x.7z"), b"same");
+        touch(&d.join("y.7z"), b"same");
+        let new = touch(&d.join("new.7z"), b"diff"); // the same size, another MD5
+        assert_eq!(capture_logs(|| cache.dedupe(Some(&new))).0.unwrap(), []);
+        assert_eq!(crate::testutil::names_in(&d), ["new.7z", "x.7z", "y.7z"]);
+    }
+
+    /// Write `content` to the file and set its mtime to the given seconds after the epoch.
+    fn write_at(path: &Path, content: &[u8], seconds: f64) {
+        fs::write(path, content).unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(seconds);
+        fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    }
+
+    #[rstest]
+    #[case::same_size_and_mtime(b"xyz", 1_000_000_000.5, "abc")]
+    #[case::other_mtime(b"xyz", 1_000_000_001.5, "xyz")]
+    #[case::other_size(b"wxyz", 1_000_000_000.5, "wxyz")]
+    fn md5_cache_uses_size_and_mtime(
+        dir: TempDir,
+        #[case] content: &[u8],
+        #[case] seconds: f64,
+        #[case] expected_content: &str,
+    ) {
+        let (mut cache, d) = cache(dir.path());
+        let archive = d.join("a.7z");
+        write_at(&archive, b"abc", 1_000_000_000.5);
+        cache.md5(&archive).unwrap();
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&cache.md5_cache_file).unwrap()).unwrap();
+        assert_eq!(stored["a.7z"][1], serde_json::json!(1_000_000_000.5));
+        write_at(&archive, content, seconds);
+        let expected_file = touch(&dir.path().join("expected"), expected_content.as_bytes());
+        assert_eq!(cache.md5(&archive).unwrap(), md5sum(&expected_file).unwrap());
+    }
+
+    #[rstest]
+    fn added_files_are_found(dir: TempDir) {
+        let (mut cache, d) = cache(dir.path());
+        assert_eq!(cache.find("", "a.7z").unwrap(), None);
+        let archive = touch(&d.join("a.7z"), b"abc");
+        cache.added();
+        assert_eq!(cache.find("", "A.7Z").unwrap(), Some(archive));
     }
 
     #[rstest]

@@ -45,7 +45,7 @@ fn used_modules(text: &str) -> BTreeSet<String> {
 #[case::group("use crate::{json::Id, util};", &["json", "util"])]
 #[case::inline("let x = crate::publish::V3Manifest::default();", &["publish"])]
 fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
-    let expected: BTreeSet<String> = expected.iter().map(|s| s.to_string()).collect();
+    let expected: BTreeSet<String> = expected.iter().map(std::string::ToString::to_string).collect();
     assert_eq!(used_modules(text), expected);
 }
 

@@ -67,6 +67,7 @@ impl Pin {
 }
 
 /// The source of the mlox rules for plox: the pinned rules. Tests get a source that uses no network.
+#[cfg_attr(test, allow(clippy::unnecessary_wraps))]
 pub fn source() -> Result<Box<dyn Source>> {
     #[cfg(test)]
     return Ok(Box::new(tests::NoRules));

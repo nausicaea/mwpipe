@@ -72,7 +72,7 @@ impl Runner for SystemRunner {
 }
 
 fn strings(parts: &[&str]) -> Vec<String> {
-    parts.iter().map(|s| s.to_string()).collect()
+    parts.iter().map(std::string::ToString::to_string).collect()
 }
 
 fn path(p: &Path) -> String {
@@ -316,7 +316,7 @@ pub(crate) mod tests {
             true,
         )
         .unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [PathBuf; 0]);
         assert_eq!(fs::read(&plugin).unwrap(), b"old");
         assert!(!t.join("backup").exists());
     }

@@ -1,5 +1,6 @@
 //! MD5 and SHA-256 values of files, and hex text.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -10,7 +11,10 @@ use sha2::Sha256;
 use super::{Context, Result};
 
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().fold(String::with_capacity(2 * bytes.len()), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 pub fn md5sum(path: &Path) -> Result<String> {

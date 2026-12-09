@@ -1,5 +1,6 @@
 //! JSON files of the state and cache directories, and the JSON text of the spec hash.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ fn write_py_json(value: &Value, out: &mut String) {
                     c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
                         let mut units = [0u16; 2];
                         for unit in c.encode_utf16(&mut units) {
-                            out.push_str(&format!("\\u{unit:04x}"));
+                            let _ = write!(out, "\\u{unit:04x}");
                         }
                     }
                     c => out.push(c),

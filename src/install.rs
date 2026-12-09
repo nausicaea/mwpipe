@@ -369,7 +369,13 @@ mod tests {
 
     #[rstest]
     fn heuristic_single_data_folder(dir: TempDir) {
-        let roots = install(dir.path(), &[("Mod/Data Files/A.esp", "a"), ("Mod/readme.txt", "r")], None, None).unwrap();
+        let mut hints = Vec::new();
+        let (roots, logs) = crate::util::capture_logs(|| {
+            install(dir.path(), &[("Mod/Data Files/A.esp", "a"), ("Mod/readme.txt", "r")], None, Some(&mut hints))
+                .unwrap()
+        });
+        assert_eq!(logs.iter().filter(|(l, _)| *l == log::Level::Warn).count(), 0);
+        assert_eq!(hints, [] as [String; 0]);
         assert_eq!(roots, vec![dir.path().join("mods/m")]);
         assert!(dir.path().join("mods/m/A.esp").exists());
         assert!(!dir.path().join("scratch/extract").exists());
@@ -400,8 +406,30 @@ mod tests {
 
     fn with_data(folders: &[&str]) -> Mod {
         let mut module = Mod::new(0, "Mod");
-        module.overrides.data = Some(folders.iter().map(|f| f.to_string()).collect());
+        module.overrides.data = Some(folders.iter().map(ToString::to_string).collect());
         module
+    }
+
+    #[rstest]
+    #[case::one_candidate(&[("Mod/Data Files/A.esp", "a")], "Mod/Data Files", false)]
+    #[case::two_candidates(&[("00 Core/A.esp", "a"), ("01 Alt/B.esp", "b")], "01 alt", true)]
+    fn override_data_hints_only_for_a_choice(
+        dir: TempDir,
+        #[case] members: &[(&str, &str)],
+        #[case] folder: &str,
+        #[case] hinted: bool,
+    ) {
+        let mut hints = Vec::new();
+        install(dir.path(), members, Some(with_data(&[folder])), Some(&mut hints)).unwrap();
+        assert_eq!(!hints.is_empty(), hinted);
+    }
+
+    #[rstest]
+    #[case::missing_folder("02 Patch")]
+    #[case::file_not_folder("00 Core/A.esp")]
+    fn override_data_must_be_a_folder_of_the_archive(dir: TempDir, #[case] folder: &str) {
+        let err = install(dir.path(), &[("00 Core/A.esp", "a")], Some(with_data(&[folder])), None).unwrap_err();
+        assert!(err.to_string().contains("is not in the archive"), "{err}");
     }
 
     #[rstest]

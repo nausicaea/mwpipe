@@ -32,7 +32,7 @@ fn env(name: &str) -> Option<String> {
 }
 
 fn home() -> PathBuf {
-    env("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    env("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 /// A path from an environment variable: None if it is not set or empty. A leading "~" is the home directory.
@@ -161,6 +161,7 @@ pub fn extract_limit(gib: Option<f64>) -> Result<u64> {
     extract_limit_from(gib, env("MWPIPE_EXTRACT_LIMIT").as_deref())
 }
 
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)] // gib is > 0
 fn extract_limit_from(gib: Option<f64>, env_text: Option<&str>) -> Result<u64> {
     let gib = match gib {
         Some(gib) => gib,
@@ -244,7 +245,7 @@ mod tests {
             ("XDG_STATE_HOME", "relative/ignored"),
             ("XDG_CONFIG_HOME", ""),
         ]);
-        let env = |name: &str| vars.get(name).map(|v| v.to_string());
+        let env = |name: &str| vars.get(name).map(ToString::to_string);
         assert_eq!(
             default_dirs_for(false, Path::new("/home/u"), &env),
             UserDirs {

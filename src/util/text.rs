@@ -45,6 +45,17 @@ pub fn decode_cp1252(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    #[rstest::rstest]
+    #[case::ascii(b"abc", "abc")]
+    #[case::euro(b"\x80", "€")]
+    #[case::quotes(b"\x91\x92\x93\x94", "‘’“”")]
+    #[case::last_high(b"\x9f", "Ÿ")]
+    #[case::undefined(b"\x81\x8d\x8f\x90\x9d", "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}")]
+    #[case::latin1(b"\x7f\xa0\xe9\xff", "\u{7f}\u{a0}éÿ")]
+    fn windows_1252(#[case] bytes: &[u8], #[case] expected: &str) {
+        assert_eq!(decode_cp1252(bytes), expected);
+    }
+
     #[test]
     fn lines_like_python() {
         assert_eq!(split_lines("a\r\nb\rc\u{2028}d\n"), vec!["a", "b", "c", "d"]);

@@ -33,7 +33,7 @@ fn tes3_header(path: &Path) -> Option<(fs::File, Vec<u8>)> {
     if &head[..4] != b"TES3" {
         return None;
     }
-    let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
+    let size = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
     let mut data = Vec::new();
     (&mut f).take(size).read_to_end(&mut data).ok()?;
     Some((f, data))
@@ -90,10 +90,10 @@ pub(super) fn is_groundcover_plugin(path: &Path) -> bool {
             return false;
         }
         let tag = &head[..4];
-        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
+        let size = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
         match tag {
             b"CELL" => {
-                if f.seek(SeekFrom::Current(size as i64)).is_err() {
+                if f.seek(SeekFrom::Current(size.cast_signed())).is_err() {
                     return false;
                 }
             }
@@ -192,7 +192,7 @@ pub(crate) mod tests {
         let mut subs = Vec::new();
         for m in masters {
             subs.extend(b"MAST");
-            subs.extend(((m.len() + 1) as u32).to_le_bytes());
+            subs.extend(u32::try_from(m.len() + 1).unwrap().to_le_bytes());
             subs.extend(m.as_bytes());
             subs.push(0);
             subs.extend(b"DATA");
@@ -200,7 +200,7 @@ pub(crate) mod tests {
             subs.extend([0u8; 8]);
         }
         let mut out = b"TES3".to_vec();
-        for word in [subs.len() as u32, 0, 0] {
+        for word in [u32::try_from(subs.len()).unwrap(), 0, 0] {
             out.extend(word.to_le_bytes());
         }
         out.extend(subs);
@@ -211,11 +211,11 @@ pub(crate) mod tests {
         let mut body = Vec::new();
         for (t, d) in subs {
             body.extend(*t);
-            body.extend((d.len() as u32).to_le_bytes());
+            body.extend(u32::try_from(d.len()).unwrap().to_le_bytes());
             body.extend(*d);
         }
         let mut out = tag.to_vec();
-        for word in [body.len() as u32, 0, 0] {
+        for word in [u32::try_from(body.len()).unwrap(), 0, 0] {
             out.extend(word.to_le_bytes());
         }
         out.extend(body);
@@ -281,7 +281,7 @@ pub(crate) mod tests {
             available.insert(name.to_lowercase(), touch(&dir.path().join(name), data));
         }
         assert_eq!(plugin_masters(&available["b.esp"]), ["Morrowind.esm", "Absent.esm"]);
-        assert!(plugin_masters(&available["junk.esp"]).is_empty());
+        assert_eq!(plugin_masters(&available["junk.esp"]), [] as [String; 0]);
         let names: Vec<String> = files.iter().map(|(n, _)| n.to_string()).collect();
         let (kept, _) = crate::util::capture_logs(|| drop_missing_masters(&names, &available));
         assert_eq!(kept, ["Morrowind.esm", "A.esp", "junk.esp"]);

@@ -129,8 +129,8 @@ fn mod_files_parses_v1_and_tolerates_errors() {
     let file = ModFile { file_id: Some(FileId(1)), name: Some("A".into()), ..ModFile::default() };
     assert_eq!(c.mod_files("morrowind", ModId(5)), vec![file]);
     assert!(http.urls()[0].contains("/v1/games/morrowind/mods/5/files.json"));
-    assert!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", ModId(5)).is_empty());
-    assert!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", ModId(5)).is_empty());
+    assert_eq!(client(vec![Ok((404, json!("nope")))]).0.mod_files("morrowind", ModId(5)), []);
+    assert_eq!(client(vec![Ok((200, json!(["not", "a", "dict"])))]).0.mod_files("morrowind", ModId(5)), []);
 }
 
 #[rstest]
@@ -156,14 +156,43 @@ fn server_error_is_reported() {
     assert!(err.to_string().contains("server broke"));
 }
 
-#[test]
-fn rate_limit_is_retried_and_then_reported() {
-    let (mut c, http) = client(vec![Ok((429, json!(""))), Ok((429, json!(""))), Ok((429, json!("")))]);
-    thread_local!(static SLEEPS: RefCell<usize> = const { RefCell::new(0) });
-    c.sleep = |_| SLEEPS.with(|s| *s.borrow_mut() += 1);
-    assert_eq!(c.api(&format!("{API_ROOT}/v1/x"), None, None).unwrap_err().status(), Some(429));
-    assert_eq!(SLEEPS.with(|s| *s.borrow()), 2);
-    assert_eq!(http.sent.borrow().len(), 3);
+#[rstest]
+#[case::success_after_one_retry(vec![429, 200], Some(200), &[30])]
+#[case::success_after_two_retries(vec![429, 429, 200], Some(200), &[30, 60])]
+#[case::limit_after_three_attempts(vec![429, 429, 429], Some(429), &[30, 60])]
+#[case::no_retry_for_other_errors(vec![500, 200], Some(500), &[])]
+fn rate_limit_is_retried(#[case] statuses: Vec<u16>, #[case] result: Option<u16>, #[case] waits: &[u64]) {
+    thread_local!(static WAITS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) });
+    WAITS.with(|w| w.borrow_mut().clear());
+    let sends = statuses.iter().position(|s| *s != 429).map_or(statuses.len(), |i| i + 1);
+    let (mut c, http) = client(statuses.into_iter().map(|s| Ok((s, json!({"ok": s})))).collect());
+    c.sleep = |d| WAITS.with(|w| w.borrow_mut().push(d.as_secs()));
+    let answer = c.api(&format!("{API_ROOT}/v1/x"), None, None);
+    assert_eq!(
+        answer.as_ref().map_or_else(Error::status, |v| v["ok"].as_u64().and_then(|s| u16::try_from(s).ok())),
+        result
+    );
+    assert_eq!(WAITS.with(|w| w.borrow().clone()), waits);
+    assert_eq!(http.sent.borrow().len(), sends);
+}
+
+#[rstest]
+#[case::success(200, None)]
+#[case::last_success(299, None)]
+#[case::redirect_is_an_error(300, Some("Nexus API error 300"))]
+#[case::bad_key(401, Some("Nexus rejected the API key (401)."))]
+#[case::forbidden(403, Some("Nexus refused the request (403): not Premium"))]
+#[case::not_found(404, Some("Nexus API error 404"))]
+fn api_status(#[case] status: u16, #[case] error: Option<&str>) {
+    let (c, _) = client(vec![Ok((status, json!({"detail": "text"})))]);
+    match (c.api(&format!("{API_ROOT}/v1/x"), None, None), error) {
+        (Ok(value), None) => assert_eq!(value, json!({"detail": "text"})),
+        (Err(err), Some(start)) => {
+            assert_eq!(err.status(), Some(status));
+            assert!(err.to_string().starts_with(start), "{err}");
+        }
+        (other, _) => panic!("unexpected answer {other:?}"),
+    }
 }
 
 #[test]

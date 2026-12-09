@@ -71,7 +71,7 @@ impl OpenMWConfig {
             }
             match partition(line) {
                 Some((key, value)) if key.trim() == "data" => {
-                    cfg.data.push(PathBuf::from(path_str(Path::new(&unquote(value)))))
+                    cfg.data.push(PathBuf::from(path_str(Path::new(&unquote(value)))));
                 }
                 Some((key, value)) if key.trim() == "fallback-archive" => cfg.archives.push(value.trim().to_string()),
                 Some((key, value)) if key.trim() == "content" => cfg.content.push(value.trim().to_string()),
@@ -206,7 +206,7 @@ fn timestamp() -> String {
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
+        libc::localtime_r(&raw const now, &raw mut tm);
         format!(
             "{:04}{:02}{:02}-{:02}{:02}{:02}",
             tm.tm_year + 1900,
