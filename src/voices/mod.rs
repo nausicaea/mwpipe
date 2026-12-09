@@ -140,6 +140,8 @@ pub struct Plan {
     /// The lines whose text is different from the base game.
     pub changed: usize,
     pub macros_skipped: usize,
+    /// The targets for a rank of the player (`player_ranks` in `[lines]`).
+    pub rank_files: usize,
 }
 
 impl Plan {
@@ -282,8 +284,20 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
             result.elsewhere += 1;
             continue;
         }
-        // a line for all factions that names the faction of the speaker
-        let by_faction = info.faction.is_empty() && text::has_macro(&info.text, "faction");
+        // a line that names the rank of the player: a file for each rank (VoV rows 1 and 4)
+        let rank_lines = cfg.lines.player_ranks && RANK_MACROS.iter().any(|m| text::has_macro(&info.text, m));
+        // a line for all factions that names the faction of the speaker, or the rank of the player in it
+        let by_faction = (info.faction.is_empty() && text::has_macro(&info.text, "faction")) || rank_lines;
+        let add_ranks = |result: &mut Plan, base: &[&str], faction: &str| {
+            if !rank_lines || faction.is_empty() {
+                return;
+            }
+            for rank in player_ranks(info, faction, &order.names) {
+                let number = (rank + 1).to_string(); // VoV counts the ranks from 1
+                result.add(dir(&[base, &[faction, number.as_str()]].concat()), info);
+                result.rank_files += 1;
+            }
+        };
         for ((race, sex), found) in speakers {
             let race_sex = dir(&[race, sex.dir()]);
             if paths.contains(&race_sex) || paths.contains(&fallback) {
@@ -299,16 +313,31 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
                         let factions: BTreeSet<&str> =
                             group.npcs.iter().copied().filter(generic).map(|n| n.faction.as_str()).collect();
                         for faction in factions {
-                            match faction {
-                                "" => result.add(race_sex.clone(), info),
-                                _ => result.add(dir(&[race, sex.dir(), faction]), info),
+                            if faction.is_empty() {
+                                if non_members_hear(info, faction) {
+                                    result.add(race_sex.clone(), info);
+                                }
+                                continue;
                             }
+                            if non_members_hear(info, faction) {
+                                // a line for one faction needs no faction directory
+                                let target = if info.faction.is_empty() {
+                                    dir(&[race, sex.dir(), faction])
+                                } else {
+                                    race_sex.clone()
+                                };
+                                result.add(target, info);
+                            }
+                            add_ranks(&mut result, &[race, sex.dir()], faction);
                         }
                     } else if group.npcs.iter().any(generic) {
                         result.add(race_sex, info);
                     }
                     for npc in special.iter().filter(|n| can_say(n, info, order)) {
-                        result.add(dir(&[race, sex.dir(), &npc.actor]), info);
+                        if !rank_lines || non_members_hear(info, &npc.faction) {
+                            result.add(dir(&[race, sex.dir(), &npc.actor]), info);
+                        }
+                        add_ranks(&mut result, &[race, sex.dir(), &npc.actor], &npc.faction);
                     }
                     continue;
                 }
@@ -320,12 +349,49 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
             if missing.iter().any(|n| !cfg.actors.contains_key(&n.actor)) {
                 result.add(race_sex, info);
             }
-            for npc in missing.iter().filter(|n| cfg.actors.contains_key(&n.actor)) {
-                result.add(dir(&[race, sex.dir(), &npc.actor]), info);
+            for npc in &missing {
+                if cfg.actors.contains_key(&npc.actor) {
+                    result.add(dir(&[race, sex.dir(), &npc.actor]), info);
+                    add_ranks(&mut result, &[race, sex.dir(), &npc.actor], &npc.faction);
+                } else {
+                    add_ranks(&mut result, &[race, sex.dir()], &npc.faction);
+                }
             }
         }
     }
     result
+}
+
+/// The macros of the rank of the player in the faction of the speaker. OpenMW knows both forms of the next rank.
+const RANK_MACROS: [&str; 3] = ["pcrank", "pcnextrank", "nextpcrank"];
+
+/// The rank numbers (from 0) of a faction that have a name.
+fn rank_numbers(faction: &str, names: &Names) -> Vec<usize> {
+    let ranks = names.ranks.get(faction).map(Vec::as_slice).unwrap_or_default();
+    ranks.iter().enumerate().filter(|(_, name)| !name.is_empty()).map(|(i, _)| i).collect()
+}
+
+/// The ranks of the player (from 0) in `faction` (the faction of the speaker) that the conditions of the line
+/// allow. As in OpenMW: without a faction condition for the player, the player must have exactly the rank in the
+/// faction of the speaker; with one, at least the rank in that faction.
+fn player_ranks(info: &Info, faction: &str, names: &Names) -> Vec<usize> {
+    let all = rank_numbers(faction, names);
+    match info.pc_rank.map(usize::from) {
+        Some(rank) if info.pc_faction.is_empty() => all.into_iter().filter(|r| *r == rank).collect(),
+        Some(rank) if info.pc_faction == faction => all.into_iter().filter(|r| *r >= rank).collect(),
+        _ => all,
+    }
+}
+
+/// Return true if a player who is not a member of `faction` (the faction of the speaker) can hear the line. VoV
+/// then plays the file without a rank.
+fn non_members_hear(info: &Info, faction: &str) -> bool {
+    if info.pc_faction.is_empty() { info.pc_rank.is_none() } else { info.pc_faction != faction }
+}
+
+/// Return true if the target is in a rank directory of the player: `.../<faction>/<rank>/<info>`.
+fn is_rank_file(target: &[String]) -> bool {
+    target.len() >= 5 && target[target.len() - 2].parse::<u8>().is_ok()
 }
 
 /// The reference of a target directory with the voice `original`: the actor of an actor directory (if voices.toml
@@ -356,7 +422,17 @@ pub type RemovedMacros = BTreeMap<String, RemovedMacro>;
 
 /// The macros that the speaker of a target gives: one NPC (a line for one actor, or an actor directory), or else
 /// the race of the directory and the conditions of the line. The values are the display names of the game.
-fn speaker_macros(info: &Info, directory: &[String], speaker: Option<&Npc>, names: &Names) -> BTreeMap<String, String> {
+///
+/// With `player_ranks`, `%PCRank` and the next rank come from the faction of the speaker and the rank directory
+/// of the player. A file without a rank directory is for a player who is not a member: OpenMW then gives the name
+/// of the first rank for both.
+fn speaker_macros(
+    info: &Info,
+    directory: &[String],
+    speaker: Option<&Npc>,
+    names: &Names,
+    player_ranks: bool,
+) -> BTreeMap<String, String> {
     let condition = |value: &str| Some(value.to_string()).filter(|v| !v.is_empty() && v != "ffff");
     let (race, class, faction) = match speaker {
         Some(npc) => (condition(&npc.race), condition(&npc.class), condition(&npc.faction)),
@@ -366,7 +442,7 @@ fn speaker_macros(info: &Info, directory: &[String], speaker: Option<&Npc>, name
                 _ => condition(&info.race),
             };
             let faction = match directory {
-                [race, _, faction] if race != "creature" && names.factions.contains_key(faction) => {
+                [race, _, faction, ..] if race != "creature" && names.factions.contains_key(faction) => {
                     condition(faction) // a faction directory (VoV row 5)
                 }
                 _ => condition(&info.faction),
@@ -386,6 +462,20 @@ fn speaker_macros(info: &Info, directory: &[String], speaker: Option<&Npc>, name
     put("faction", faction.as_ref().and_then(|f| names.factions.get(f)));
     let rank = speaker.and_then(|n| n.rank).zip(faction.as_ref());
     put("rank", rank.and_then(|(rank, f)| names.ranks.get(f).and_then(|r| r.get(rank as usize))));
+    if player_ranks && let Some(ranks) = faction.as_ref().and_then(|f| names.ranks.get(f)) {
+        // the rank directory of the player: <faction>/<rank from 1> at the end
+        let member = match directory {
+            [.., f, number] if names.factions.contains_key(f) => number.parse::<usize>().ok().filter(|n| *n >= 1),
+            _ => None,
+        };
+        let (rank, next) = match member {
+            Some(number) => (number - 1, number.min(9)),
+            None => (0, 0),
+        };
+        put("pcrank", ranks.get(rank));
+        put("pcnextrank", ranks.get(next));
+        put("nextpcrank", ranks.get(next));
+    }
     values
 }
 
@@ -433,7 +523,7 @@ pub fn make_jobs(
             [first, _, actor, ..] if first != "creature" => order.npcs.get(actor),
             _ => None,
         });
-        let values = speaker_macros(info, directory, speaker, &order.names);
+        let values = speaker_macros(info, directory, speaker, &order.names, cfg.lines.player_ranks);
         let text = texts.entry((info.id.clone(), values)).or_insert_with_key(|(_, values)| {
             let prepared = text::prepare_text(&info.text, values, &cfg.macros);
             let mut seen = HashSet::new();
@@ -506,6 +596,13 @@ pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
     }
     let total: usize = by_voice.values().map(|(_, c)| c).sum();
     log::info!("voices: {} files, {total} characters in total", jobs.len());
+    if plan.rank_files > 0 {
+        let ranks = jobs.keys().filter(|path| is_rank_file(path)).count();
+        log::info!(
+            "voices: {ranks} of these files are for a rank of the player (%PCRank, %NextPCRank). To stop them, set \
+             player_ranks = false in [lines]"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -533,6 +630,8 @@ mod tests {
             sex: None,
             sound: String::new(),
             cell: String::new(),
+            pc_rank: None,
+            pc_faction: String::new(),
         };
         for (name, value) in conditions {
             let value = value.to_string();
@@ -543,6 +642,8 @@ mod tests {
                 "faction" => info.faction = value,
                 "text" => info.text = value,
                 "cell" => info.cell = value,
+                "pc_rank" => info.pc_rank = value.parse().ok(),
+                "pc_faction" => info.pc_faction = value,
                 "sex" => info.sex = Some(if value == "f" { Sex::Female } else { Sex::Male }),
                 "kind" => {
                     info.kind = match value.as_str() {
@@ -822,9 +923,48 @@ a = \"hero\"\n"),
         let mut npc = person("b", "nord", Sex::Female, "guild", "commoner");
         npc.rank = Some(1);
         let directory: Vec<String> = directory.iter().map(|d| d.to_string()).collect();
-        let values = speaker_macros(&line("1", conditions), &directory, actor.map(|_| &npc), &names());
+        let values = speaker_macros(&line("1", conditions), &directory, actor.map(|_| &npc), &names(), false);
         let expected: BTreeMap<String, String> = expected.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         assert_eq!(values, expected);
+    }
+
+    #[rstest]
+    #[case::not_a_member(&["nord", "f", "guild"], None, Some(("Associate", "Associate")))]
+    #[case::first_rank(&["nord", "f", "guild", "1"], None, Some(("Associate", "Apprentice")))]
+    #[case::last_rank(&["nord", "f", "guild", "2"], None, Some(("Apprentice", "")))]
+    #[case::actor_dir(&["nord", "f", "b", "guild", "1"], Some("b"), Some(("Associate", "Apprentice")))]
+    #[case::no_faction(&["nord", "f"], None, None)]
+    fn the_rank_directory_gives_the_rank_of_the_player(
+        #[case] directory: &[&str],
+        #[case] actor: Option<&str>,
+        #[case] expected: Option<(&str, &str)>,
+    ) {
+        let npc = person("b", "nord", Sex::Female, "guild", "commoner");
+        let directory: Vec<String> = directory.iter().map(|d| d.to_string()).collect();
+        let values = speaker_macros(&line("1", &[]), &directory, actor.map(|_| &npc), &names(), true);
+        let get = |key: &str| values.get(key).cloned().unwrap_or_default();
+        let found = (get("pcrank"), get("nextpcrank"));
+        assert_eq!(found.0.is_empty() && found.1.is_empty(), expected.is_none());
+        if let Some((rank, next)) = expected {
+            assert_eq!(found, (rank.to_string(), next.to_string()));
+            assert_eq!(get("pcnextrank"), next);
+        }
+    }
+
+    #[rstest]
+    #[case::all_ranks(&[], &["nord/f/guild/1", "nord/f/guild/1/1", "nord/f/guild/2/1", "nord/m/1"])]
+    #[case::exact_rank(&[("pc_rank", "1")], &["nord/f/guild/2/1"])]
+    #[case::at_least_a_rank(&[("pc_rank", "0"), ("pc_faction", "guild")], &["nord/f/guild/1/1", "nord/f/guild/2/1", "nord/m/1"])]
+    #[case::faction_line(&[("faction", "guild")], &["nord/f/1", "nord/f/guild/1/1", "nord/f/guild/2/1"])]
+    fn rank_lines_get_a_file_for_each_rank(#[case] conditions: &[(&str, &str)], #[case] expected: &[&str]) {
+        let mut conditions = conditions.to_vec();
+        conditions.extend([("race", "nord"), ("text", "You are now a %NextPCRank.")]);
+        let mut order = order(vec![line("1", &conditions)], &[]);
+        order.names = names();
+        let ranked = plan(&order, &VoiceIndex::new(), &cfg(""), &HashMap::new());
+        assert_eq!(targets(&ranked), expected);
+        let off = plan(&order, &VoiceIndex::new(), &cfg("[lines]\nplayer_ranks = false\n"), &HashMap::new());
+        assert!(targets(&off).iter().all(|t| !t.contains("guild/")), "{:?}", targets(&off));
     }
 
     #[test]

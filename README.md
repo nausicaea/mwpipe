@@ -298,7 +298,9 @@ texts and an example line. Add a value for them to `[macros]` if a sentence is n
 for all factions that names `%Faction` gets one file for each faction (VoV finds it in the faction directory). To
 skip the texts where mwpipe cannot fill a macro, list the macro in `skip_macros` in `[lines]`, for example
 `skip_macros = ["%Name", "%Class", "%Rank"]`. VoV then shows only the text of these lines. `skip_macros = true`
-skips all lines with macros.
+skips all lines with macros. A line with `%PCRank` or `%NextPCRank` (for example a promotion) gets one file for
+each rank of the player in the faction of the speaker, with the correct rank names. The log gives the number of
+these files. To stop them, set `player_ranks = false` in `[lines]`.
 
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 The design is in [docs/design/voices.md](docs/design/voices.md).

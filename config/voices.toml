@@ -20,6 +20,7 @@ regenerate_changed = true  # generate again the lines whose text a mod changed
 greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more)
 skip_macros = false        # true: skip all lines with text macros (%PCRace, %Name, ...). A list, for example
                            # ["%Name", "%Class", "%Rank"]: skip the texts where a listed macro has no value
+player_ranks = true        # a file for each rank of the player for lines with %PCRank or %NextPCRank
 limit = 0                  # the most texts that one run makes (0: no limit). For a test, for example 50:
                            # one line of each voice first. The next run continues from the cache.
 

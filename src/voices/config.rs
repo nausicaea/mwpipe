@@ -126,6 +126,9 @@ pub struct LineConfig {
     pub greetings_only: bool,
     #[serde(default)]
     pub skip_macros: SkipMacros,
+    /// Make a file for each rank of the player for the lines with %PCRank or %NextPCRank (VoV rows 1 and 4).
+    #[serde(default = "yes")]
+    pub player_ranks: bool,
     /// The most texts that one run makes (0: no limit), for a test run.
     #[serde(default)]
     pub limit: usize,
@@ -188,7 +191,13 @@ impl Default for CloningConfig {
 
 impl Default for LineConfig {
     fn default() -> Self {
-        LineConfig { regenerate_changed: true, greetings_only: false, skip_macros: SkipMacros::All(false), limit: 0 }
+        LineConfig {
+            regenerate_changed: true,
+            greetings_only: false,
+            skip_macros: SkipMacros::All(false),
+            player_ranks: true,
+            limit: 0,
+        }
     }
 }
 

@@ -55,8 +55,9 @@ Source: `scripts/AIVoices/player.lua` and `global.lua` in the VoV archive.
 Results for the design:
 
 - The lookup uses `vfs.fileExists`. Thus files in BSAs count too (Tamriel Rebuilt Voices ships BSAs).
-- The faction rank in the path is the rank of the player, not of the NPC. It lets one NPC say a line in
-  different voices or text for different player ranks. mwpipe does not need it.
+- The faction rank in the path is the rank of the player, not of the NPC, counted from 1 (OpenMW Lua). It lets
+  one NPC say a line in different voices or text for different player ranks. mwpipe uses it for the lines with
+  `%PCRank` and `%NextPCRank` (see [Text macros](#text-macros)).
 - Greetings-only mode and the persuasion mutes are run-time settings. The step needs no option for them.
   An optional `greetings_only` filter can reduce the generation time.
 - The step never generates lines of the type `voice` or `journal`.
@@ -157,6 +158,15 @@ can add a value to `[macros]`.
 A line without a faction condition that names `%Faction` gets one file for each faction of the NPCs that can
 say it, in `<race>/<sex>/<faction>/` (row 5 of the lookup order: the first faction of the NPC). The NPCs without
 a faction get the race and sex file. Thus each file has the correct faction name.
+
+A line with `%PCRank`, `%PCNextRank` or `%NextPCRank` (`player_ranks = true` in `[lines]`, the default) gets
+one file for each rank of the player in the faction of the speaker: `<race>/<sex>/<faction>/<rank>/` (row 4), or
+`<race>/<sex>/<actor>/<faction>/<rank>/` (row 1) for an NPC with its own voice. The text has the names of the
+rank and of the next rank (the last rank stays the last rank). The rank condition of the line limits the ranks,
+as in OpenMW: the player's rank (INFO DATA byte 10, from 0) without a faction condition for the player (DNAM)
+must be equal; with one, at least that rank in that faction. The file without a rank is for a player who is not
+a member: OpenMW then gives the name of the first rank for both macros. mwpipe makes it only if such a player can
+hear the line.
 
 `skip_macros = true` skips all lines with macros. A list of macros (`skip_macros = ["%Name"]`) skips only the
 texts where a listed macro has no value: a line of one character with `%Name` is still made. VoV shows the text
@@ -266,6 +276,7 @@ concurrency = 2
 regenerate_changed = true
 greetings_only = false
 skip_macros = false   # or a list: ["%Name", "%Class", "%Rank"]
+player_ranks = true   # a file for each rank of the player for %PCRank and %NextPCRank
 
 # race/sex -> "original" or a voice name, as the TTS service knows it
 [voices]

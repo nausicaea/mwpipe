@@ -67,6 +67,11 @@ pub struct Info {
     pub sound: String,
     /// The cell condition (ANAM): the start of the name of the cell, in lower case.
     pub cell: String,
+    /// The condition on the rank of the player (DATA byte 10, from 0). Without `pc_faction`, the player must have
+    /// this rank in the faction of the speaker; with it, at least this rank in that faction.
+    pub pc_rank: Option<u8>,
+    /// The condition on the faction of the player (DNAM), in lower case.
+    pub pc_faction: String,
 }
 
 /// An NPC. IDs are in lower case.
@@ -338,6 +343,12 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                         sex,
                         sound: field(&map, b"SNAM"),
                         cell: field(&map, b"ANAM").to_lowercase(),
+                        pc_rank: map
+                            .get(&b"DATA"[..])
+                            .and_then(|d| d.get(10))
+                            .map(|b| *b as i8)
+                            .and_then(|r| u8::try_from(r).ok()),
+                        pc_faction: field(&map, b"DNAM").to_lowercase(),
                     };
                     let result = field(&map, b"BNAM");
                     if !result.is_empty() {
@@ -483,6 +494,7 @@ pub(crate) mod tests {
     pub fn info(id: &str, text: &str, sex: i8, conditions: &[(&[u8; 4], &str)]) -> Vec<u8> {
         let mut data = [0u8; 12];
         data[9] = sex as u8;
+        data[10] = 0xff; // no condition on the rank of the player
         let id = z(id);
         let values: Vec<(&[u8; 4], Vec<u8>)> = conditions.iter().map(|(t, v)| (*t, z(v))).collect();
         let mut subs: Vec<(&[u8], &[u8])> = vec![(b"INAM", &id), (b"DATA", &data)];
@@ -564,6 +576,29 @@ pub(crate) mod tests {
         );
         assert_eq!(order.actor_scripts["mudcrab_talk"], "crab_script");
         assert!(order.scripts["crab_script"].contains("Click."));
+    }
+
+    #[rstest]
+    #[case::no_condition(0xff, "", None, "")]
+    #[case::rank_in_the_faction_of_the_speaker(3, "", Some(3), "")]
+    #[case::rank_in_a_faction(0, "Mages Guild", Some(0), "mages guild")]
+    fn reads_the_rank_condition_of_the_player(
+        dir: TempDir,
+        #[case] byte: u8,
+        #[case] pc_faction: &str,
+        #[case] rank: Option<u8>,
+        #[case] faction: &str,
+    ) {
+        let mut data = [0u8; 12];
+        data[10] = byte;
+        let (id, dnam) = (z("1"), z(pc_faction));
+        let mut subs: Vec<(&[u8], &[u8])> = vec![(b"INAM", &id), (b"DATA", &data), (b"NAME", b"Hi.")];
+        if !pc_faction.is_empty() {
+            subs.push((b"DNAM", &dnam));
+        }
+        let path = plugin(&dir.path().join("a.esp"), &[dial("t", 0), record(b"INFO", &subs)]);
+        let order = read_load_order(&[path]).unwrap();
+        assert_eq!((order.infos["1"].pc_rank, order.infos["1"].pc_faction.as_str()), (rank, faction));
     }
 
     #[rstest]
