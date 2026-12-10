@@ -289,8 +289,8 @@ model = "omnivoice-cpp-hq"
 concurrency = 1
 
 [[tts.servers]]                   # optional: more servers with the same model
-endpoint = "http://sapporo.local:8080/v1"
-# name = "sapporo.local"          # default: the host of the endpoint (the name of its key)
+endpoint = "http://federated.local:8080/v1"
+# name = "federated.local"          # default: the host of the endpoint (the name of its key)
 # concurrency = 1
 
 # [convert]                       # optional voice conversion stage

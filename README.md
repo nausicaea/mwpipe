@@ -327,8 +327,8 @@ endpoint = "http://host.docker.internal:8080/v1"   # the first server
 model = "omnivoice-cpp-hq"
 
 [[tts.servers]]
-endpoint = "http://sapporo.local:8080/v1"
-# name = "sapporo"   # default: the host name of the endpoint
+endpoint = "http://federated.local:8080/v1"
+# name = "federated"   # default: the host name of the endpoint
 # concurrency = 1
 ```
 
@@ -346,7 +346,7 @@ server, or the host name of its endpoint. A line without a name is the key of th
 Thus an old file with one key stays correct. mwpipe sends each key only to its server.
 
 ```text
-sapporo.local=lai-...
+federated.local=lai-...
 host.docker.internal=lai-...
 ```
 

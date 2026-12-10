@@ -447,8 +447,8 @@ mod tests {
 
     #[rstest]
     #[case::one_key("k1\n", Some("k1"), &[])]
-    #[case::named("# servers\nlocal = k1\n\nsapporo=k2\n", None, &[("local", "k1"), ("sapporo", "k2")])]
-    #[case::both("k1\nsapporo=k2", Some("k1"), &[("sapporo", "k2")])]
+    #[case::named("# servers\nlocal = k1\n\nfederated=k2\n", None, &[("local", "k1"), ("sapporo", "k2")])]
+    #[case::both("k1\nfederated=k2", Some("k1"), &[("sapporo", "k2")])]
     fn tts_key_file_lines(#[case] text: &str, #[case] first: Option<&str>, #[case] named: &[(&str, &str)]) {
         let keys = TtsKeys::parse(text).unwrap();
         assert_eq!(keys.first.as_deref(), first);
@@ -468,10 +468,10 @@ mod tests {
 
     #[test]
     fn tts_keys_go_only_to_their_servers() {
-        let keys = TtsKeys::parse("k1\nsapporo=k2\nold=k3").unwrap();
-        let names = ["localhost".to_string(), "sapporo".to_string(), "third".to_string()];
+        let keys = TtsKeys::parse("k1\nfederated=k2\nold=k3").unwrap();
+        let names = ["localhost".to_string(), "federated".to_string(), "third".to_string()];
         let (map, logs) = crate::util::capture_logs(|| keys.for_servers(&names));
-        let expected = HashMap::from([("localhost".to_string(), "k1".to_string()), ("sapporo".into(), "k2".into())]);
+        let expected = HashMap::from([("localhost".to_string(), "k1".to_string()), ("federated".into(), "k2".into())]);
         assert_eq!(map, expected);
         let logs: String = logs.into_iter().map(|(_, line)| line).collect();
         assert!(logs.contains("old") && !logs.contains("k3"), "{logs}");

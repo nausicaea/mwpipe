@@ -21,10 +21,10 @@ timeout = 300            # seconds for one line
 # More servers with the same model: they share the lines (a fast server makes more). With keys, write one
 # line "name=key" for each server in secrets/tts_api_key. The name is `name`, or the host of the endpoint. A
 # line without a name is the key of the first server ([tts]).
-[[tts.servers]]
-endpoint = "http://host.docker.internal:51437/v1"
-name = "sapporo"
-concurrency = 1
+# [[tts.servers]]
+# endpoint = "http://host.docker.internal:51437/v1"
+# name = "federated"
+# concurrency = 1
 
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed

@@ -449,7 +449,7 @@ mod tests {
             servers,
             [
                 ("host.docker.internal", "http://host.docker.internal:8080/v1", 2),
-                ("sapporo.local", "http://Sapporo.local:8080/v1", 1),
+                ("federated.local", "http://Sapporo.local:8080/v1", 1),
                 ("gpu", "https://user@[::1]:9000/v1", 1),
             ]
         );
