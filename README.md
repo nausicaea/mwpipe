@@ -302,6 +302,8 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 - `model = "omnivoice-cpp-hq"` in `[tts]`: OmniVoice HQ, the model that gave the closest voices in listening
   tests (Dark Elf and Khajiit men). It needs about 13 s for one line on an AMD RX 6600 (Vulkan) and about 32 s on
   an Apple M4. `qwen3-tts-llamacpp` (Qwen3-TTS) needs 3 to 5 s, but its voices are less close.
+- `reference_seconds = 12` in `[cloning]`: the clip of a cloned voice (see below). A shorter clip makes each line
+  faster; in blind tests, 20 seconds did not sound better.
 - `concurrency = 1` in `[tts]`: LocalAI makes the requests for one model one after the other. More requests at
   the same time do not make the step faster there.
 
@@ -339,7 +341,7 @@ actors of the game. The TTS model must clone a voice from a reference clip, for 
    A line for a race and sex gives a clip of that voice. A line for one character, or a `Say` in the script of
    one character, gives a clip of that character.
 2. It joins some of these clips into one WAV clip (24 kHz, mono) of about `reference_seconds` seconds
-   (default 20), with their words as the transcript. The greetings come first, because they have the normal
+   (default 12), with their words as the transcript. The greetings come first, because they have the normal
    speaking voice. Then come the lines of scripts and the other topics, and the attack and flee shouts last.
    mwpipe does not use the cries of pain (Hit) and the quiet mumbling (Idle).
 3. It gives the clip to the TTS service, with the `method` of `[cloning]`:
@@ -355,11 +357,12 @@ gets its own voice and its own actor directory. A clone of a short clip is weak:
 `[actors]` replaces that voice; `"original"` there has no minimum. A race from a
 mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
 
-The automatic clip is not always the best clip. For example, the low-disposition greetings of the Dark Elf men
-repeat "I have no time for you, <race>" many times, and the clone then loses the rough voice of the actor. A
-short clip of three or four different lines that show the voice well (about 10 to 15 seconds) usually gives a
-closer voice. Pick these lines yourself in `[cloning.references]`: the name of the reference ("race/sex", or the
-actor ID of a character) and the sound files of voiced lines of the game, relative to `Sound`:
+In blind listening tests with OmniVoice HQ and eight voices, the automatic clip did well: it was better than
+clips of other lines that rules picked, and 12 seconds of it sounded the same as 20 seconds. Each line takes about
+a third less time with 12 seconds. If a voice sounds wrong to you, pick its lines yourself in
+`[cloning.references]`: the name of the reference ("race/sex", or the actor ID of a character) and the sound
+files of voiced lines of the game, relative to `Sound`. For example, these lines gave a rougher Dark Elf voice
+and a more Khajiit-like voice than the automatic clip, in a listening test that was not blind:
 
 ```toml
 [cloning.references]

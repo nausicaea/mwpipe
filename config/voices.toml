@@ -67,7 +67,7 @@ default = "original"
 # The voice "original": mwpipe joins voiced lines of the game into one WAV clip (24 kHz, mono) for each voice,
 # with the words of the lines, and gives it to the TTS service.
 [cloning]
-reference_seconds = 20   # 3 to 60. Longer clips usually give a closer voice; Qwen3-TTS needs at least 3.
+reference_seconds = 12   # 3 to 60. In blind tests, 20 s sounded the same as 12 s, and 12 s is a third faster.
 unique_actors = true     # clone the voice of each character that has voice files of its own
 unique_min_seconds = 10  # ... if they give at least this many seconds; else the voice of the race and sex
 # How mwpipe gives the clip to the TTS service:
@@ -87,7 +87,7 @@ method = "localai"
 
 # Hand-picked clips: the reference name ("race/sex" or an actor ID) and sound files of voiced lines of the game,
 # relative to Sound. mwpipe uses these files in this order (at most 60 s) instead of the automatic clip, with
-# the words of the lines. Three or four different lines of about 10 to 15 s in total usually give a close voice.
+# the words of the lines. Use it for a voice that sounds wrong to you; the automatic clip is usually good.
 # [cloning.references]
 # "dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
 # "khajiit/m" = ['Vo\k\m\Hlo_KM017.mp3', 'Vo\k\m\Hlo_KM027.mp3', 'Vo\k\m\Hlo_KM011.mp3']

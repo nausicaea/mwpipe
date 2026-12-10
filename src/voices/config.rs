@@ -62,7 +62,8 @@ pub enum Method {
 pub struct CloningConfig {
     #[serde(default)]
     pub method: Method,
-    /// The length of a reference clip in seconds.
+    /// The length of a reference clip in seconds. In blind tests with OmniVoice HQ, 12 s and 20 s of the same
+    /// clips sounded the same, and 12 s made each line about a third faster.
     #[serde(default = "default_reference_seconds")]
     pub reference_seconds: f32,
     /// Clone the voice of each character that has voice files of its own in the game.
@@ -181,7 +182,7 @@ fn yes() -> bool {
     true
 }
 fn default_reference_seconds() -> f32 {
-    20.0
+    12.0
 }
 fn default_unique_min_seconds() -> f32 {
     10.0
@@ -378,7 +379,7 @@ mod tests {
     fn cloning_defaults() {
         let cfg = config();
         assert_eq!(cfg.cloning, CloningConfig::default());
-        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 20.0));
+        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 12.0));
         assert!(cfg.uses_cloning());
     }
 
