@@ -159,7 +159,7 @@ A line without a faction condition that names `%Faction` gets one file for each 
 say it, in `<race>/<sex>/<faction>/` (row 5 of the lookup order: the first faction of the NPC). The NPCs without
 a faction get the race and sex file. Thus each file has the correct faction name.
 
-A line with `%PCRank`, `%PCNextRank` or `%NextPCRank` (`player_ranks = true` in `[lines]`, the default) gets
+A line with `%PCRank`, `%PCNextRank` or `%NextPCRank` (`player_ranks = true` in `[lines]`; the default is `false`) gets
 one file for each rank of the player in the faction of the speaker: `<race>/<sex>/<faction>/<rank>/` (row 4), or
 `<race>/<sex>/<actor>/<faction>/<rank>/` (row 1) for an NPC with its own voice. The text has the names of the
 rank and of the next rank (the last rank stays the last rank). The rank condition of the line limits the ranks,
@@ -267,16 +267,16 @@ A new file `config/voices.toml`, mounted read-only, as `lumenaire.toml`:
 [tts]
 endpoint = "http://localai:8080/v1"
 model = "qwen3-tts-llamacpp"
-concurrency = 2
+concurrency = 1
 
 # [convert]                       # optional voice conversion stage
 # endpoint = "http://rvc:8000/convert"
 
 [lines]
 regenerate_changed = true
-greetings_only = false
+greetings_only = true
 skip_macros = false   # or a list: ["%Name", "%Class", "%Rank"]
-player_ranks = true   # a file for each rank of the player for %PCRank and %NextPCRank
+player_ranks = false  # true: a file for each rank of the player for %PCRank and %NextPCRank
 
 # race/sex -> "original" or a voice name, as the TTS service knows it
 [voices]

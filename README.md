@@ -292,6 +292,19 @@ time that is left. The bar shows only on a terminal. If you also send the output
 `tee`), the file gets the bar updates too. Without the bar, the log gives the count after each 100 texts.
 For a test run, set `limit` in `[lines]` (for example `limit = 50`): the step then makes at most that many
 texts, with one line of each voice first. The next run continues from the cache.
+
+The step takes a long time: a complete Morrowind collection has more than 50,000 texts, and a TTS model that
+clones voices can need many seconds for one text. Thus the defaults of `voices.toml` make a short first run:
+
+- `greetings_only = true` in `[lines]`: only the greetings. VoV's greetings-only mode needs no more. Set `false`
+  to make all lines.
+- `player_ranks = false` in `[lines]`: no files for each rank of the player (see below).
+- `model = "qwen3-tts-llamacpp"` in `[tts]`: a model that clones voices and is fast.
+- `concurrency = 1` in `[tts]`: LocalAI makes the requests for one model one after the other. More requests at
+  the same time do not make the step faster there.
+
+A change of `model` makes all files again, because the model is part of the cache key.
+
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
 removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
 whose speaker it cannot find. It removes `%PCName` from the text. It replaces `%Name`, `%Race`, `%Class`,
@@ -303,8 +316,9 @@ for all factions that names `%Faction` gets one file for each faction (VoV finds
 skip the texts where mwpipe cannot fill a macro, list the macro in `skip_macros` in `[lines]`, for example
 `skip_macros = ["%Name", "%Class", "%Rank"]`. VoV then shows only the text of these lines. `skip_macros = true`
 skips all lines with macros. A line with `%PCRank` or `%NextPCRank` (for example a promotion) gets one file for
-each rank of the player in the faction of the speaker, with the correct rank names. The log gives the number of
-these files. To stop them, set `player_ranks = false` in `[lines]`.
+each rank of the player in the faction of the speaker, with the correct rank names, if you set
+`player_ranks = true` in `[lines]`. The log gives the number of these files. Without it (the default), VoV shows
+only the text of these lines.
 
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 The design is in [docs/design/voices.md](docs/design/voices.md).

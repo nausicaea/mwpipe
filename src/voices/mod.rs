@@ -682,8 +682,13 @@ mod tests {
     use rstest::rstest;
     use tempfile::TempDir;
 
+    /// The settings with `extra`. The tests make all lines: `greetings_only` and `player_ranks` are not the
+    /// defaults if `extra` does not set them.
     fn cfg(extra: &str) -> VoiceConfig {
-        VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://tts\"\nmodel = \"m\"\n{extra}")).unwrap()
+        let mut cfg = VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://tts\"\nmodel = \"m\"\n{extra}")).unwrap();
+        cfg.lines.greetings_only = extra.contains("greetings_only = true");
+        cfg.lines.player_ranks = !extra.contains("player_ranks = false");
+        cfg
     }
 
     fn line(id: &str, conditions: &[(&str, &str)]) -> Info {

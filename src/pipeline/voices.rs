@@ -386,7 +386,9 @@ mod tests {
     use std::path::Path;
     use tempfile::TempDir;
 
-    const CONFIG: &str = "[tts]\nendpoint = \"http://tts/v1\"\n[voices]\ndefault = \"n\"\n";
+    /// The tests make all lines, not only the greetings of the defaults.
+    const LINES: &str = "[lines]\ngreetings_only = false\nplayer_ranks = true\n";
+    const CONFIG: &str = "[lines]\ngreetings_only = false\nplayer_ranks = true\n[tts]\nendpoint = \"http://tts/v1\"\n[voices]\ndefault = \"n\"\n";
 
     /// Morrowind.esm with lines 1 and 2, VoV with files for both, and a mod that changes line 2 and adds line 3.
     fn setup(dir: &Path) -> Settings {
@@ -528,7 +530,7 @@ mod tests {
 
     #[rstest]
     #[case::no_vov("", "Voices of Vvardenfell")]
-    #[case::no_voice("[tts]\nendpoint = \"http://tts/v1\"\n[voices]\n\"nord/f\" = \"x\"\n", "nord/m: 2 files")]
+    #[case::no_voice(&format!("{LINES}[tts]\nendpoint = \"http://tts/v1\"\n[voices]\n\"nord/f\" = \"x\"\n"), "nord/m: 2 files")]
     #[case::no_config("-", "needs")]
     fn stops_before_generation(dir: TempDir, #[case] config: &str, #[case] message: &str) {
         let s = setup(dir.path());
@@ -557,6 +559,12 @@ mod tests {
     /// unique character "a" (a Say in its script). Each clip is one second.
     fn setup_cloning(dir: &Path, voices: &str) -> Settings {
         let s = setup(dir);
+        // a [lines] table of the test gets the settings of LINES too
+        let voices = if voices.contains("[lines]\n") {
+            voices.replace("[lines]\n", LINES)
+        } else {
+            format!("{voices}\n{LINES}")
+        };
         let config = format!("[tts]\nendpoint = \"http://tts/v1\"\n[cloning]\nreference_seconds = 3\n{voices}\n");
         touch(&s.config_dir.join("voices.toml"), config.as_bytes());
         let mut records = vec![
@@ -659,7 +667,7 @@ mod tests {
     ) {
         let s = setup_cloning(dir.path(), voices);
         if !cloning.is_empty() {
-            let config = format!("[tts]\nendpoint = \"http://tts/v1\"\n{cloning}{voices}\n");
+            let config = format!("[tts]\nendpoint = \"http://tts/v1\"\n{cloning}{voices}\n{LINES}");
             touch(&s.config_dir.join("voices.toml"), config.as_bytes());
         }
         let tts = FakeTts::default();
