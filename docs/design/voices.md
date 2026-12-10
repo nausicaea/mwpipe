@@ -274,7 +274,7 @@ A new file `config/voices.toml`, mounted read-only, as `lumenaire.toml`:
 ```toml
 [tts]
 endpoint = "http://localai:8080/v1"
-model = "qwen3-tts-llamacpp"
+model = "omnivoice-cpp-hq"
 concurrency = 1
 
 # [convert]                       # optional voice conversion stage

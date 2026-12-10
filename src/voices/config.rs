@@ -169,7 +169,7 @@ pub struct VoiceConfig {
 }
 
 fn default_model() -> String {
-    "qwen3-tts-llamacpp".into()
+    "omnivoice-cpp-hq".into()
 }
 fn default_concurrency() -> usize {
     1
@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn defaults_make_a_short_first_run() {
         let cfg = VoiceConfig::parse("[tts]\nendpoint = \"http://x\"\n").unwrap();
-        assert_eq!((cfg.tts.model.as_str(), cfg.tts.concurrency), ("qwen3-tts-llamacpp", 1));
+        assert_eq!((cfg.tts.model.as_str(), cfg.tts.concurrency), ("omnivoice-cpp-hq", 1));
         assert!(cfg.lines.greetings_only && !cfg.lines.player_ranks);
         assert_eq!(cfg.lines, LineConfig::default());
     }

@@ -8,8 +8,9 @@
 # http://host.docker.internal:<port>/v1.
 endpoint = "http://host.docker.internal:8080/v1"
 # The voice "original" (below) needs a model that clones a voice from a reference clip. For LocalAI, install
-# one first, for example: local-ai models install qwen3-tts-llamacpp
-model = "qwen3-tts-llamacpp"
+# one first, for example: local-ai models install omnivoice-cpp-hq. OmniVoice HQ gave the closest voices in
+# listening tests. qwen3-tts-llamacpp is 3 to 5 times faster, but the voices are less close.
+model = "omnivoice-cpp-hq"
 concurrency = 1          # requests at the same time. LocalAI makes the requests for one model one after the
                          # other: more than 1 does not make the step faster there.
 timeout = 300            # seconds for one line

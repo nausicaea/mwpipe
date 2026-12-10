@@ -299,11 +299,17 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 - `greetings_only = true` in `[lines]`: only the greetings. VoV's greetings-only mode needs no more. Set `false`
   to make all lines.
 - `player_ranks = false` in `[lines]`: no files for each rank of the player (see below).
-- `model = "qwen3-tts-llamacpp"` in `[tts]`: a model that clones voices and is fast.
+- `model = "omnivoice-cpp-hq"` in `[tts]`: OmniVoice HQ, the model that gave the closest voices in listening
+  tests (Dark Elf and Khajiit men). It needs about 13 s for one line on an AMD RX 6600 (Vulkan) and about 32 s on
+  an Apple M4. `qwen3-tts-llamacpp` (Qwen3-TTS) needs 3 to 5 s, but its voices are less close.
 - `concurrency = 1` in `[tts]`: LocalAI makes the requests for one model one after the other. More requests at
   the same time do not make the step faster there.
 
 A change of `model` makes all files again, because the model is part of the cache key.
+
+On an AMD GPU, LocalAI can choose the ROCm build of a backend, also for a GPU that ROCm does not support (for
+example the RX 6600). If the model does not load, install the Vulkan build (`vulkan-omnivoice-cpp`) in LocalAI
+and set `backend: vulkan-omnivoice-cpp` in the configuration of the model.
 
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
 removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
@@ -326,8 +332,8 @@ The design is in [docs/design/voices.md](docs/design/voices.md).
 ### Original voices
 
 The voice `original` (the default of the example `voices.toml`) makes the new lines sound like the voice
-actors of the game. The TTS model must clone a voice from a reference clip, for example Qwen3-TTS
-(`qwen3-tts-llamacpp` in LocalAI). You do not set up voices on the server. mwpipe does these things:
+actors of the game. The TTS model must clone a voice from a reference clip, for example OmniVoice HQ
+(`omnivoice-cpp-hq` in LocalAI) or Qwen3-TTS (`qwen3-tts-llamacpp`). You do not set up voices on the server. mwpipe does these things:
 
 1. It finds the voiced lines of the game: their sound files (`Sound/Vo/...`, loose or in a BSA) and their words.
    A line for a race and sex gives a clip of that voice. A line for one character, or a `Say` in the script of
