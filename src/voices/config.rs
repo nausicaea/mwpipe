@@ -62,7 +62,8 @@ pub enum Method {
 pub struct CloningConfig {
     #[serde(default)]
     pub method: Method,
-    /// The length of a reference clip in seconds.
+    /// The length of a reference clip in seconds. In blind tests with OmniVoice HQ, 12 s and 20 s of the same
+    /// clips sounded the same, and 12 s made each line about a third faster.
     #[serde(default = "default_reference_seconds")]
     pub reference_seconds: f32,
     /// Clone the voice of each character that has voice files of its own in the game.
@@ -83,6 +84,17 @@ pub struct CloningConfig {
     /// `{name}` the name of the reference.
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
+    /// Hand-picked clips: reference name ("race/sex" or an actor ID) -> sound files of voiced lines of the game,
+    /// relative to `Sound`. The reference is these files in this order; `reference_seconds` does not apply.
+    /// After `parse`: the names in lower case, the files as `game_path` without "sound/".
+    #[serde(default)]
+    pub references: BTreeMap<String, Vec<String>>,
+}
+
+/// A sound file of `[cloning.references]` as the clips name it: relative to `Sound`, `game_path` form.
+fn sound_path(file: &str) -> String {
+    let path = crate::util::game_path(file.trim()).trim_start_matches('/').to_string();
+    path.strip_prefix("sound/").map(str::to_string).unwrap_or(path)
 }
 
 /// The limits of `reference_seconds`.
@@ -158,7 +170,7 @@ pub struct VoiceConfig {
 }
 
 fn default_model() -> String {
-    "qwen3-tts-llamacpp".into()
+    "omnivoice-cpp-hq".into()
 }
 fn default_concurrency() -> usize {
     1
@@ -170,7 +182,7 @@ fn yes() -> bool {
     true
 }
 fn default_reference_seconds() -> f32 {
-    20.0
+    12.0
 }
 fn default_unique_min_seconds() -> f32 {
     10.0
@@ -189,6 +201,7 @@ impl Default for CloningConfig {
             directory: None,
             voice: default_voice_template(),
             fields: BTreeMap::new(),
+            references: BTreeMap::new(),
         }
     }
 }
@@ -250,6 +263,11 @@ impl VoiceConfig {
         if !(0.0..=*REFERENCE_SECONDS.end()).contains(&cloning.unique_min_seconds) {
             bail!("unique_min_seconds in [cloning] must be from 0 to {}", REFERENCE_SECONDS.end());
         }
+        for (name, files) in &cloning.references {
+            if files.is_empty() {
+                bail!("\"{name}\" in [cloning.references] needs one or more sound files");
+            }
+        }
         if cloning.method == Method::Directory && cloning.directory.is_none() {
             bail!("method = \"directory\" in [cloning] needs directory, for example \"/references\"");
         }
@@ -258,6 +276,10 @@ impl VoiceConfig {
                 "method = \"inline\" in [cloning] needs [cloning.fields], for example ref_audio = \"{{audio_base64}}\""
             );
         }
+        cfg.cloning.references = std::mem::take(&mut cfg.cloning.references)
+            .into_iter()
+            .map(|(name, files)| (name.to_lowercase(), files.iter().map(|f| sound_path(f)).collect()))
+            .collect();
         Ok(cfg)
     }
 
@@ -307,9 +329,20 @@ mod tests {
     #[test]
     fn defaults_make_a_short_first_run() {
         let cfg = VoiceConfig::parse("[tts]\nendpoint = \"http://x\"\n").unwrap();
-        assert_eq!((cfg.tts.model.as_str(), cfg.tts.concurrency), ("qwen3-tts-llamacpp", 1));
+        assert_eq!((cfg.tts.model.as_str(), cfg.tts.concurrency), ("omnivoice-cpp-hq", 1));
         assert!(cfg.lines.greetings_only && !cfg.lines.player_ranks);
         assert_eq!(cfg.lines, LineConfig::default());
+    }
+
+    #[rstest]
+    #[case::game_form("Vo\\\\D\\\\m\\\\Hlo_DM043.mp3", "vo/d/m/hlo_dm043.mp3")]
+    #[case::slashes("vo/d/m/hlo_dm043.mp3", "vo/d/m/hlo_dm043.mp3")]
+    #[case::with_sound_dir("Sound/Vo/d/m/Hlo_DM043.mp3", "vo/d/m/hlo_dm043.mp3")]
+    #[case::leading_slash(" /Sound/Vo/d/m/Hlo_DM043.mp3 ", "vo/d/m/hlo_dm043.mp3")]
+    fn references_name_the_sound_files_as_the_clips(#[case] file: &str, #[case] expected: &str) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"Dark Elf/m\" = [\"{file}\"]\n");
+        let cfg = VoiceConfig::parse(&text).unwrap();
+        assert_eq!(cfg.cloning.references["dark elf/m"], [expected]);
     }
 
     #[rstest]
@@ -337,6 +370,7 @@ mod tests {
     #[case::empty_endpoint("[tts]\nendpoint = \"\"\n")]
     #[case::no_scheme("[tts]\nendpoint = \"localai:8080\"\n")]
     #[case::bad_toml("[tts\n")]
+    #[case::empty_reference("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"nord/m\" = []\n")]
     fn invalid(#[case] text: &str) {
         assert!(VoiceConfig::parse(text).is_err());
     }
@@ -345,7 +379,7 @@ mod tests {
     fn cloning_defaults() {
         let cfg = config();
         assert_eq!(cfg.cloning, CloningConfig::default());
-        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 20.0));
+        assert_eq!((cfg.cloning.method, cfg.cloning.reference_seconds), (Method::Localai, 12.0));
         assert!(cfg.uses_cloning());
     }
 

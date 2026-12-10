@@ -299,11 +299,19 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 - `greetings_only = true` in `[lines]`: only the greetings. VoV's greetings-only mode needs no more. Set `false`
   to make all lines.
 - `player_ranks = false` in `[lines]`: no files for each rank of the player (see below).
-- `model = "qwen3-tts-llamacpp"` in `[tts]`: a model that clones voices and is fast.
+- `model = "omnivoice-cpp-hq"` in `[tts]`: OmniVoice HQ, the model that gave the closest voices in listening
+  tests (Dark Elf and Khajiit men). It needs about 13 s for one line on an AMD RX 6600 (Vulkan) and about 32 s on
+  an Apple M4. `qwen3-tts-llamacpp` (Qwen3-TTS) needs 3 to 5 s, but its voices are less close.
+- `reference_seconds = 12` in `[cloning]`: the clip of a cloned voice (see below). A shorter clip makes each line
+  faster; in blind tests, 20 seconds did not sound better.
 - `concurrency = 1` in `[tts]`: LocalAI makes the requests for one model one after the other. More requests at
   the same time do not make the step faster there.
 
 A change of `model` makes all files again, because the model is part of the cache key.
+
+On an AMD GPU, LocalAI can choose the ROCm build of a backend, also for a GPU that ROCm does not support (for
+example the RX 6600). If the model does not load, install the Vulkan build (`vulkan-omnivoice-cpp`) in LocalAI
+and set `backend: vulkan-omnivoice-cpp` in the configuration of the model.
 
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
 removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
@@ -326,14 +334,14 @@ The design is in [docs/design/voices.md](docs/design/voices.md).
 ### Original voices
 
 The voice `original` (the default of the example `voices.toml`) makes the new lines sound like the voice
-actors of the game. The TTS model must clone a voice from a reference clip, for example Qwen3-TTS
-(`qwen3-tts-llamacpp` in LocalAI). You do not set up voices on the server. mwpipe does these things:
+actors of the game. The TTS model must clone a voice from a reference clip, for example OmniVoice HQ
+(`omnivoice-cpp-hq` in LocalAI) or Qwen3-TTS (`qwen3-tts-llamacpp`). You do not set up voices on the server. mwpipe does these things:
 
 1. It finds the voiced lines of the game: their sound files (`Sound/Vo/...`, loose or in a BSA) and their words.
    A line for a race and sex gives a clip of that voice. A line for one character, or a `Say` in the script of
    one character, gives a clip of that character.
 2. It joins some of these clips into one WAV clip (24 kHz, mono) of about `reference_seconds` seconds
-   (default 20), with their words as the transcript. The greetings come first, because they have the normal
+   (default 12), with their words as the transcript. The greetings come first, because they have the normal
    speaking voice. Then come the lines of scripts and the other topics, and the attack and flee shouts last.
    mwpipe does not use the cries of pain (Hit) and the quiet mumbling (Idle).
 3. It gives the clip to the TTS service, with the `method` of `[cloning]`:
@@ -348,6 +356,26 @@ gets its own voice and its own actor directory. A clone of a short clip is weak:
 `unique_min_seconds` (default 10) of usable voice files keeps the voice of its race and sex. An entry in
 `[actors]` replaces that voice; `"original"` there has no minimum. A race from a
 mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
+
+In blind listening tests with OmniVoice HQ and eight voices, the automatic clip did well: it was better than
+clips of other lines that rules picked, and 12 seconds of it sounded the same as 20 seconds. Each line takes about
+a third less time with 12 seconds. If a voice sounds wrong to you, pick its lines yourself in
+`[cloning.references]`: the name of the reference ("race/sex", or the actor ID of a character) and the sound
+files of voiced lines of the game, relative to `Sound`. For example, these lines gave a rougher Dark Elf voice
+and a more Khajiit-like voice than the automatic clip, in a listening test that was not blind:
+
+```toml
+[cloning.references]
+"dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
+"khajiit/m" = ['Vo\k\m\Hlo_KM017.mp3', 'Vo\k\m\Hlo_KM027.mp3', 'Vo\k\m\Hlo_KM011.mp3']
+```
+
+Use single quotes for paths with `\`, or write them with `/`. A file can be a line of any voice of the load
+order, loose or in a BSA. mwpipe takes the words of each line from the game, and uses the files in the given
+order. `reference_seconds` does not apply; the clip can have at most 60 seconds. A character in
+`[cloning.references]` gets its own voice also if its clip is shorter than `unique_min_seconds`. The step stops
+if a file is not a usable voiced line (a greeting, a topic or a `Say` in a script, with 3 or more words and no
+text macros), or if the files give less than 3 seconds of audio. A new clip makes the lines of that voice again.
 
 Some characters have more than one actor ID, for example `svenja snow-song` and `svenja_outside`. NPCs with
 voice files and the same name, race and sex share one voice, and mwpipe makes each of their texts one time.

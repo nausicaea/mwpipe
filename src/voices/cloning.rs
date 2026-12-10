@@ -136,6 +136,17 @@ pub fn find_clips(order: &LoadOrder) -> BTreeMap<String, Vec<Clip>> {
     clips
 }
 
+/// The clips of a hand-picked reference (`[cloning.references]`): the voiced lines with these sound files, in this
+/// order. A file can be a line of any voice. Return the files that are not a usable voiced line of `clips`.
+pub fn pick(clips: &BTreeMap<String, Vec<Clip>>, files: &[String]) -> std::result::Result<Vec<Clip>, Vec<String>> {
+    let by_sound: HashMap<&str, &Clip> = clips.values().flatten().map(|c| (c.sound.as_str(), c)).collect();
+    let (found, unknown): (Vec<_>, Vec<_>) = files.iter().partition(|f| by_sound.contains_key(f.as_str()));
+    if !unknown.is_empty() {
+        return Err(unknown.into_iter().cloned().collect());
+    }
+    Ok(found.into_iter().map(|f| by_sound[f.as_str()].clone()).collect())
+}
+
 /// Join the clips of the copies of one character. A quest can use more than one actor ID for one character (for
 /// example `svenja snow-song` and `svenja_outside`). NPCs with clips and the same name, race and sex are copies:
 /// their clips go to the first ID. Return each other ID with the first ID.
@@ -580,6 +591,29 @@ pub(crate) mod tests {
     }
 
     #[rstest]
+    #[case::given_order(&["vo/d/m/two.mp3", "vo/k/m/one.mp3"], Ok(vec!["Two.", "Khajiit one."]))]
+    #[case::one_voice(&["vo/d/m/one.mp3"], Ok(vec!["One."]))]
+    #[case::unknown(&["vo/d/m/one.mp3", "vo/d/m/x.mp3", "vo/k/m/y.mp3"], Err(vec!["vo/d/m/x.mp3", "vo/k/m/y.mp3"]))]
+    fn pick_finds_the_files_in_the_given_order(
+        #[case] files: &[&str],
+        #[case] expected: std::result::Result<Vec<&str>, Vec<&str>>,
+    ) {
+        let clips = BTreeMap::from([
+            ("dark elf/m".to_string(), vec![clip("one", "One."), clip("two", "Two.")]),
+            (
+                "khajiit/m".to_string(),
+                vec![Clip { rank: 0, sound: "vo/k/m/one.mp3".into(), text: "Khajiit one.".into() }],
+            ),
+        ]);
+        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        let result = pick(&clips, &files).map(|list| list.into_iter().map(|c| c.text).collect::<Vec<_>>());
+        let expected = expected
+            .map(|texts| texts.iter().map(|t| t.to_string()).collect())
+            .map_err(|files| files.iter().map(|f| f.to_string()).collect());
+        assert_eq!(result, expected);
+    }
+
+    #[rstest]
     fn build_joins_clips(dir: TempDir) {
         let sounds = sounds(dir.path());
         let clips = [
@@ -610,11 +644,14 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct FakeCloner {
         pub references: Mutex<Vec<String>>,
+        /// The words of each reference, by name.
+        pub texts: Mutex<BTreeMap<String, String>>,
     }
 
     impl Cloner for FakeCloner {
         fn speaker(&self, _: &VoiceConfig, reference: &Reference) -> Result<Speaker> {
             self.references.lock().unwrap().push(reference.name.clone());
+            self.texts.lock().unwrap().insert(reference.name.clone(), reference.text.clone());
             Ok(Speaker::named(&format!("clone-{}", reference.file_name())))
         }
     }

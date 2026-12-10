@@ -210,8 +210,23 @@ OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selec
    topics Hit (cries of pain) and Idle (quiet mumbling) give no clips, because a clone of them sounds wrong.
 2. **Make one reference.** mwpipe reads the clips from the loose files or the BSAs (loose files have priority),
    decodes them (the crate `symphonia`, MP3 only), makes them mono at 24 kHz, and joins them with 0.25 s of
-   silence until the clip has `reference_seconds` (default 20, from 3 to 60). The words of the clips are the
+   silence until the clip has `reference_seconds` (default 12, from 3 to 60). The words of the clips are the
    transcript. A voice with less than 3 s of usable clips has no reference.
+
+   `[cloning.references]` replaces the automatic choice for a reference name: a list of sound files (relative to
+   `Sound/`, case and `\` or `/` do not matter). `cloning::pick` finds them in the usable clips of all voices of
+   the load order and keeps the given order; `reference_seconds` does not apply (at most 60 s). The step stops
+   if a file is not a usable clip, if a name is not "race/sex" or an actor ID, or if the files give less than 3 s.
+
+   Listening tests with OmniVoice HQ (December 2026) set the defaults:
+   - Hand-picked lines for the Dark Elf and Khajiit men sounded closer than the automatic clip, in a test that
+     was not blind. Thus `[cloning.references]` is for single voices that sound wrong.
+   - Blind tests, six other voices: rules that pick other lines (low-disposition greetings without race-name
+     variants, the longest first or at random) were not better than the automatic clip. It was best in 20 of 40
+     lines; each rule in 10. Thus the automatic choice stays.
+   - Blind test, six voices: the first 12 s of the automatic clip against all 20 s gave 10 against 14 lines, and
+     12 lines with no difference. 12 s made each line about a third faster (12 s against 18 s on an RX 6600),
+     thus the default is 12.
 3. **Give the reference to the service.** The trait `Cloner` returns the voice of the speech requests. The
    settings of `[cloning]` select the method:
 
@@ -266,7 +281,7 @@ A new file `config/voices.toml`, mounted read-only, as `lumenaire.toml`:
 ```toml
 [tts]
 endpoint = "http://localai:8080/v1"
-model = "qwen3-tts-llamacpp"
+model = "omnivoice-cpp-hq"
 concurrency = 1
 
 # [convert]                       # optional voice conversion stage
@@ -289,10 +304,13 @@ default = "original"
 "caius cosades" = "caius"
 
 [cloning]
-reference_seconds = 20
+reference_seconds = 12
 unique_actors = true
 unique_min_seconds = 10
 method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
+
+[cloning.references]          # optional: hand-picked clips instead of the automatic choice
+"dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
 ```
 
 An optional API key comes from the file in `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
