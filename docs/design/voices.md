@@ -13,7 +13,10 @@ the TTS service, the voices and the game.
 
 ## Scope
 
-- The step is optional. It is not in `DEFAULT_STEPS`. The `--voices` flag adds it, as `--clean` adds `clean`.
+- The step is optional, and it is a command of its own: `mwpipe voices` (`generate`, `export`, `import`).
+  It runs for hours and again and again, with its own configuration and servers, and needs only the installed
+  collection. Thus it is not a part of `run`. The old forms (`run --voices`, `run --steps voices`,
+  `export-voices`, `import-voices`) still work for old scripts, but they log a warning.
 - The step runs after `install` and `configure`. It reads the final `openmw.cfg`.
 - The step requires VoV only when it runs. If VoV is not in a `data=` directory, the step stops with an error.
 - Target: OpenMW 0.51 or later. VoV includes an OpenMW 0.51 Lua script (`Voices of Vvardenfell.omwscripts`).
@@ -70,7 +73,8 @@ fetch -> download -> install -> configure -> clean -> sort -> delta -> groundcov
 ```
 
 The step reads plugins and writes loose files and one `data=` line. It does not change `content=`.
-Thus it can run after the post-processing steps, and `./mwpipe.sh run --steps voices` runs it alone.
+Thus it can run after the post-processing steps: `./mwpipe.sh voices` runs it alone, with the checks of
+`run` (the directories and the installation).
 
 ## Procedure
 
@@ -355,7 +359,7 @@ do not get.
 - A manifest in `<state>/voices.json` connects each output path to its key.
   When the step runs again, it removes the output files that are no longer in the manifest.
 - Thus a second run generates only new or changed lines. A different voice or model makes new keys.
-- `export-voices` writes the cache files of the manifest and `voices.toml` to a ZIP file. `import-voices`
+- `voices export` writes the cache files of the manifest and `voices.toml` to a ZIP file. `voices import`
   puts them into the cache of another computer, then does the step without a TTS service: it places only
   the files that are in the cache. Thus one computer makes the voices and another computer plays them.
 

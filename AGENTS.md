@@ -34,7 +34,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `src/mlox.rs` | The pinned mlox rules for plox (ADR 0010): download and SHA-256 check. |
 | `src/tes3.rs` | The reader for TES3 plugins (the header record, the records and the sub-records). |
 | `src/bsa.rs` | The reader for TES3 BSA archives (the file names and the file contents). |
-| `src/voices/` | The voices step: dialogue records, the plan, the text, the TTS client, the output, the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`), and `export-voices`/`import-voices` (`transfer.rs`) (ADR 0011). |
+| `src/voices/` | The voices step: dialogue records, the plan, the text, the TTS client, the output, the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`), and `voices export`/`voices import` (`transfer.rs`) (ADR 0011). |
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util/`, `src/settings.rs` | Errors, logging, paths, files, JSON files, URLs (one file for each; `util/mod.rs` re-exports all items); the settings and their defaults. |
 | `tests/architecture.rs` | The rules for the dependencies between the modules (ADR 0009). Add a rule when you add a boundary. |

@@ -130,9 +130,8 @@ struct InstallArgs {
     /// also report textures that meshes use and nothing provides (the textures step)
     #[arg(long)]
     check_textures: bool,
-    /// also make Voices of Vvardenfell files for the lines that have none, with the TTS service in voices.toml (the
-    /// voices step; it needs VoV in the collection)
-    #[arg(long)]
+    /// deprecated: use the command 'voices' after the run
+    #[arg(long, hide = true)]
     voices: bool,
     /// change *.DDS texture names to lower case
     #[arg(long)]
@@ -184,7 +183,7 @@ enum Command {
         /// collection URL, nxm://.../collections/... link, or slug[@revision] (default: $MWPIPE_COLLECTION, or the
         /// last fetched collection)
         collection: Option<String>,
-        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,voices,textures
+        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,textures
         #[arg(long, value_parser = parse_steps)]
         steps: Option<Steps>,
         /// steps to omit
@@ -208,14 +207,24 @@ enum Command {
     },
     /// remove identical archives from the downloads directory (this command obeys --dry-run)
     DedupeDownloads,
-    /// write the files of the voices step to a ZIP file, for import-voices on a computer without a TTS service
+    /// make Voices of Vvardenfell files for the dialogue lines that have none, with the TTS servers in voices.toml
+    #[command(
+        long_about = "Make Voices of Vvardenfell files for the dialogue lines that have none, with the TTS servers \
+                      in voices.toml. Run it after 'run': it needs the installed collection with VoV. Without a \
+                      subcommand, it makes the files (generate)."
+    )]
+    Voices {
+        #[command(subcommand)]
+        command: Option<VoicesCommand>,
+    },
+    /// deprecated: use 'voices export'
+    #[command(hide = true)]
     ExportVoices {
         /// the ZIP file to write, or - for stdout
         file: String,
     },
-    /// put the voices of a ZIP file of export-voices into the cache, then put them into GeneratedVoices/ as the
-    /// voices step does. This command does not use a TTS service. It needs the same collection and voices.toml
-    /// as the computer that made the files
+    /// deprecated: use 'voices import'
+    #[command(hide = true)]
     ImportVoices {
         /// the ZIP file to read, or - for stdin
         file: String,
@@ -226,6 +235,26 @@ enum Command {
                       on the account of the API key."
     )]
     BuildCollection(BuildArgs),
+}
+
+/// The subcommands of `voices`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum VoicesCommand {
+    /// make the files that are not in the cache, then put the files into GeneratedVoices/ (the default)
+    Generate,
+    /// write the files of the last 'voices generate' to a ZIP file, for 'voices import' on a computer without a
+    /// TTS service
+    Export {
+        /// the ZIP file to write, or - for stdout
+        file: String,
+    },
+    /// put the voices of a ZIP file of 'voices export' into the cache, then put them into GeneratedVoices/ as
+    /// 'voices generate' does. This command does not use a TTS service. It needs the same collection and
+    /// voices.toml as the computer that made the files
+    Import {
+        /// the ZIP file to read, or - for stdin
+        file: String,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -293,6 +322,24 @@ impl BuildArgs {
     }
 }
 
+/// The deprecated forms in a command line: (old form, new form). Users run old scripts: these forms still work.
+fn deprecations(command: &Command) -> Vec<(&'static str, &'static str)> {
+    let voices_step = |steps: &Option<Steps>, install: &InstallArgs| {
+        install.voices || steps.as_ref().is_some_and(|s| s.0.contains(&Step::Voices))
+    };
+    match command {
+        Command::ExportVoices { .. } => vec![("export-voices", "voices export")],
+        Command::ImportVoices { .. } => vec![("import-voices", "voices import")],
+        Command::Run { steps, install, .. } if voices_step(steps, install) => {
+            vec![("run --voices / --steps voices", "voices (after run)")]
+        }
+        Command::BuildCollection(build) if build.install && build.options.voices => {
+            vec![("build-collection --install --voices", "voices (after build-collection --install)")]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Run the command. A usage error stops clap with exit code 2; an error from `run` gives exit code 1.
 fn main() -> std::result::Result<(), Report> {
     let cli = Cli::parse();
@@ -311,6 +358,9 @@ impl fmt::Debug for Report {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    for (old, new) in deprecations(&cli.command) {
+        log::warn!("'{old}' is deprecated. Use '{new}'. A later version of mwpipe removes the old form.");
+    }
     let settings = Settings::from_options(&PathOptions {
         data_dir: cli.data_dir.clone(),
         openmw_cfg: cli.openmw_cfg.clone(),
@@ -355,8 +405,15 @@ fn run(cli: Cli) -> Result<()> {
             log::info!("{} duplicate(s) {}", merged.len(), if dry_run { "found" } else { "removed" });
             Ok(())
         }
-        Command::ExportVoices { file } => Workspace::new(settings, Options::default())?.export_voices(&file),
-        Command::ImportVoices { file } => Workspace::new(settings, Options::default())?.import_voices(&file),
+        Command::Voices { command: None | Some(VoicesCommand::Generate) } => {
+            Pipeline::new(settings, Options::default())?.run(&[Step::Voices], None)
+        }
+        Command::Voices { command: Some(VoicesCommand::Export { file }) } | Command::ExportVoices { file } => {
+            Workspace::new(settings, Options::default())?.export_voices(&file)
+        }
+        Command::Voices { command: Some(VoicesCommand::Import { file }) } | Command::ImportVoices { file } => {
+            Workspace::new(settings, Options::default())?.import_voices(&file)
+        }
         Command::BuildCollection(build) => {
             let text = if build.modlist == "-" {
                 let mut text = String::new();
@@ -452,14 +509,50 @@ mod tests {
     }
 
     #[rstest]
-    #[case::export(&["export-voices", "-"], "-")]
-    #[case::import(&["--dry-run", "import-voices", "voices.zip"], "voices.zip")]
+    #[case::export(&["voices", "export", "-"], "-")]
+    #[case::import(&["--dry-run", "voices", "import", "voices.zip"], "voices.zip")]
+    #[case::old_export(&["export-voices", "-"], "-")]
+    #[case::old_import(&["--dry-run", "import-voices", "voices.zip"], "voices.zip")]
     fn voices_transfer_commands_take_a_file(#[case] args: &[&str], #[case] expected: &str) {
         match parse(args).unwrap().command {
-            Command::ExportVoices { file } | Command::ImportVoices { file } => assert_eq!(file, expected),
+            Command::Voices { command: Some(VoicesCommand::Export { file } | VoicesCommand::Import { file }) }
+            | Command::ExportVoices { file }
+            | Command::ImportVoices { file } => assert_eq!(file, expected),
             _ => panic!("not a voices command"),
         }
         assert_eq!(parse(&args[..args.len() - 1]).unwrap_err().exit_code(), 2);
+    }
+
+    #[rstest]
+    #[case::alone(&["voices"], None)]
+    #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate))]
+    fn voices_generates_by_default(#[case] args: &[&str], #[case] expected: Option<VoicesCommand>) {
+        let Command::Voices { command } = parse(args).unwrap().command else { panic!("not voices") };
+        assert_eq!(command, expected);
+    }
+
+    #[rstest]
+    #[case::voices(&["voices"], &[])]
+    #[case::run(&["run"], &[])]
+    #[case::run_flag(&["run", "--voices"], &["run --voices / --steps voices"])]
+    #[case::run_steps(&["run", "--steps", "sort,voices"], &["run --voices / --steps voices"])]
+    #[case::build_install(&["build-collection", "l.txt", "--install", "--voices"], &["build-collection --install --voices"])]
+    #[case::build_no_install(&["build-collection", "l.txt", "--voices"], &[])]
+    #[case::export(&["export-voices", "-"], &["export-voices"])]
+    #[case::import(&["import-voices", "-"], &["import-voices"])]
+    fn old_voices_forms_are_deprecated(#[case] args: &[&str], #[case] expected: &[&str]) {
+        let old: Vec<&str> = deprecations(&parse(args).unwrap().command).into_iter().map(|(old, _)| old).collect();
+        assert_eq!(old, expected);
+    }
+
+    #[test]
+    fn help_shows_only_the_new_voices_forms() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let help = cli.render_long_help().to_string();
+        assert!(help.contains("voices") && !help.contains("export-voices") && !help.contains("import-voices"));
+        let run = cli.find_subcommand_mut("run").unwrap().render_long_help().to_string();
+        assert!(!run.contains("--voices") && !run.contains("lightfix,voices"), "{run}");
     }
 
     #[test]

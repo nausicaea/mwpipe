@@ -33,7 +33,7 @@ impl Workspace {
         self.make_voices(Some(Services { tts, cloner, consent }))
     }
 
-    /// Write the generated voices to a ZIP file (`-`: stdout), for `import-voices` on another computer.
+    /// Write the generated voices to a ZIP file (`-`: stdout), for `voices import` on another computer.
     pub fn export_voices(&self, dest: &str) -> Result<()> {
         let (manifest, cache) = (self.settings.state_dir.join("voices.json"), self.settings.cache_dir.join("voices"));
         let config = self.settings.config_dir.join("voices.toml");
@@ -64,7 +64,7 @@ impl Workspace {
         Ok(())
     }
 
-    /// Put the voices of a ZIP file of `export-voices` (`-`: stdin) into the cache. Then put the files of the
+    /// Put the voices of a ZIP file of `voices export` (`-`: stdin) into the cache. Then put the files of the
     /// cache into the voices directory, as the voices step does, but make no new files.
     pub fn import_voices(&self, source: &str) -> Result<()> {
         self.settings.ensure_dirs()?;
@@ -109,7 +109,7 @@ impl Workspace {
         if voices::find_vov(&data_dirs).is_none() {
             bail!(
                 "The voices step needs Kezyma's Voices of Vvardenfell, but no data= directory has {VOV_SCRIPT}. \
-                 Add VoV to the collection, or run without --voices."
+                 Add VoV to the collection, or do not run the voices step."
             );
         }
         if !cfg.content.iter().any(|c| c.eq_ignore_ascii_case(VOV_CONTENT)) {
