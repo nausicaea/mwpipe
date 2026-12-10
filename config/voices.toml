@@ -9,19 +9,22 @@
 endpoint = "http://host.docker.internal:8080/v1"
 # The voice "original" (below) needs a model that clones a voice from a reference clip. For LocalAI, install
 # one first, for example: local-ai models install qwen3-tts-llamacpp
-model = "audio-cpp-indextts-2.5"
-concurrency = 4          # requests at the same time
+model = "qwen3-tts-llamacpp"
+concurrency = 1          # requests at the same time. LocalAI makes the requests for one model one after the
+                         # other: more than 1 does not make the step faster there.
 timeout = 300            # seconds for one line
 # An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
 # Never put it in this file.
 
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed
-greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more)
+greetings_only = true      # generate only greetings (VoV's greetings-only mode needs no more). All lines take
+                           # much more time: set false for them
 skip_macros = ["%Name", "%Class", "%Rank", "%Faction", "%NextPCRank"]
                            # true: skip all lines with text macros (%PCRace, %Name, ...). A list, for example
                            # ["%Name", "%Class", "%Rank"]: skip the texts where a listed macro has no value
-player_ranks = true        # a file for each rank of the player for lines with %PCRank or %NextPCRank
+player_ranks = false       # true: a file for each rank of the player for lines with %PCRank or %NextPCRank
+                           # (many files)
 limit = 50                 # the most texts that one run makes (0: no limit). For a test, for example 50:
                            # one line of each voice first. The next run continues from the cache.
 

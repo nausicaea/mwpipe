@@ -32,7 +32,8 @@ pub struct TtsConfig {
     pub endpoint: String,
     #[serde(default = "default_model")]
     pub model: String,
-    /// The number of requests at the same time.
+    /// The number of requests at the same time. LocalAI makes the requests for one model one after the other,
+    /// thus more than 1 does not make the step faster there.
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
     /// Seconds for one line.
@@ -122,12 +123,15 @@ impl SkipMacros {
 pub struct LineConfig {
     #[serde(default = "yes")]
     pub regenerate_changed: bool,
-    #[serde(default)]
+    /// Make only greetings. VoV's greetings-only mode needs no more, and a TTS model makes them in a much
+    /// shorter time than all lines.
+    #[serde(default = "yes")]
     pub greetings_only: bool,
     #[serde(default)]
     pub skip_macros: SkipMacros,
     /// Make a file for each rank of the player for the lines with %PCRank or %NextPCRank (VoV rows 1 and 4).
-    #[serde(default = "yes")]
+    /// Off by default: these files are many (about a fifth of all files), and each one takes TTS time.
+    #[serde(default)]
     pub player_ranks: bool,
     /// The most texts that one run makes (0: no limit), for a test run.
     #[serde(default)]
@@ -154,10 +158,10 @@ pub struct VoiceConfig {
 }
 
 fn default_model() -> String {
-    "tts-1".into()
+    "qwen3-tts-llamacpp".into()
 }
 fn default_concurrency() -> usize {
-    2
+    1
 }
 fn default_timeout() -> u64 {
     300
@@ -193,9 +197,9 @@ impl Default for LineConfig {
     fn default() -> Self {
         LineConfig {
             regenerate_changed: true,
-            greetings_only: false,
+            greetings_only: true,
             skip_macros: SkipMacros::All(false),
-            player_ranks: true,
+            player_ranks: false,
             limit: 0,
         }
     }
@@ -295,9 +299,17 @@ mod tests {
     fn parse_normalises_the_keys() {
         let cfg = config();
         assert_eq!((cfg.tts.endpoint.as_str(), cfg.tts.model.as_str()), ("http://x:8080/v1", "kokoro"));
-        assert_eq!(cfg.tts.concurrency, 2);
+        assert_eq!(cfg.tts.concurrency, 1);
         assert_eq!((cfg.macros["pcrace"].as_str(), cfg.macros["cell"].as_str()), ("stranger", "here"));
         assert!(cfg.lines.regenerate_changed);
+    }
+
+    #[test]
+    fn defaults_make_a_short_first_run() {
+        let cfg = VoiceConfig::parse("[tts]\nendpoint = \"http://x\"\n").unwrap();
+        assert_eq!((cfg.tts.model.as_str(), cfg.tts.concurrency), ("qwen3-tts-llamacpp", 1));
+        assert!(cfg.lines.greetings_only && !cfg.lines.player_ranks);
+        assert_eq!(cfg.lines, LineConfig::default());
     }
 
     #[rstest]
