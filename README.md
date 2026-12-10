@@ -264,7 +264,8 @@ Requirements:
   line alone first (an error of the server then stops the step at once), then one line for each voice. If the server rejects a voice, the step stops and shows the entries of
   `voices.toml` that use it.
 - If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
-  [Input and secrets](#input-and-secrets)). Do not put the key in `voices.toml`. LocalAI reads its own keys
+  [Input and secrets](#input-and-secrets)). Do not put the key in `voices.toml`. For more servers, see
+  [More TTS servers](#more-tts-servers). LocalAI reads its own keys
   only from `LOCALAI_API_KEY` (or `--api-keys`). The example `localai` service has no key and publishes no
   port: only the containers of the compose project can reach it.
 
@@ -308,6 +309,45 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
   the same time do not make the step faster there.
 
 A change of `model` makes all files again, because the model is part of the cache key.
+
+### More TTS servers
+
+The step can use more than one TTS server at the same time, for example LocalAI on this computer and LocalAI on
+a second computer of your network. Each server needs the same `model`. Add each other server to
+`config/voices.toml`:
+
+```toml
+[tts]
+endpoint = "http://host.docker.internal:8080/v1"   # the first server
+model = "omnivoice-cpp-hq"
+
+[[tts.servers]]
+endpoint = "http://sapporo.local:8080/v1"
+# name = "sapporo"   # default: the host name of the endpoint
+# concurrency = 1
+```
+
+All servers take their lines from one queue: when a server is free, it takes the next line. Thus a fast server
+makes more lines than a slow one, and you do not set a share. Each server gets its own LocalAI voice profiles
+(`method = "localai"`): mwpipe makes them on each server and keeps them in `state/voice-profiles.json`, for
+each endpoint.
+
+If a server does not answer at the start, the step logs a warning and uses the other servers. If a server stops
+during the step, its line goes back to the queue and the other servers make it. The step stops only if no
+server answers.
+
+The keys go in `secrets/tts_api_key`, one line for each server, as `name=key`. The name is the `name` of the
+server, or the host name of its endpoint. A line without a name is the key of the first server (`[tts]`).
+Thus an old file with one key stays correct. mwpipe sends each key only to its server.
+
+```text
+sapporo.local=lai-...
+host.docker.internal=lai-...
+```
+
+The second computer must accept connections from your network: start LocalAI there with an address such as
+`0.0.0.0:8080`, not `127.0.0.1:8080`, and give it an API key. If the mwpipe container cannot find a `.local`
+host name, use the IP address of the computer in `endpoint`, and set `name` to the name of its key.
 
 On an AMD GPU, LocalAI can choose the ROCm build of a backend, also for a GPU that ROCm does not support (for
 example the RX 6600). If the model does not load, install the Vulkan build (`vulkan-omnivoice-cpp`) in LocalAI

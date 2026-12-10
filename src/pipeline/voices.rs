@@ -6,11 +6,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::bail;
-use crate::settings::read_tts_key;
+use crate::settings::read_tts_keys;
 use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Clip, Cloner, HttpCloner, Reference, Sounds};
-use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, VoiceConfig};
-use crate::voices::generate::{HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
+use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, Server, VoiceConfig};
+use crate::voices::generate::{Backend, HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
@@ -20,10 +20,12 @@ use super::plugins::plugins_by_name;
 
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
-        let key = read_tts_key()?;
-        let cloner = HttpCloner::new(key.clone(), self.settings.state_dir.join("voice-profiles.json"));
+        let vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
+        let names: Vec<String> = vcfg.tts.servers.iter().map(|s| s.name.clone()).collect();
+        let keys = read_tts_keys()?.for_servers(&names);
+        let cloner = HttpCloner::new(keys.clone(), self.settings.state_dir.join("voice-profiles.json"));
         let consent = cloning::consent_given(std::env::var(CONSENT_VAR).ok().as_deref());
-        self.voices_with(&HttpTts::new(key), &cloner, consent)
+        self.voices_with(&HttpTts::new(keys), &cloner, consent)
     }
 
     /// `consent`: the user allows mwpipe to give clips of the game voices to the TTS service, to clone them.
@@ -149,11 +151,13 @@ impl Workspace {
         let cache = self.settings.cache_dir.join("voices");
         let failed = match services {
             Some(Services { tts, cloner, consent }) => {
-                if needs_generation(&jobs, &cache) {
-                    tts.check(&vcfg.tts)?;
+                let servers = if needs_generation(&jobs, &cache) { live_servers(tts, &vcfg)? } else { Vec::new() };
+                let mut backends = Vec::new();
+                for server in servers {
+                    let speakers = speakers(&jobs, &cache, &references, &vcfg, cloner, consent, &server)?;
+                    backends.push(Backend { server, speakers });
                 }
-                let speakers = speakers(&jobs, &cache, &references, &vcfg, cloner, consent)?;
-                run_jobs(&jobs, &vcfg, &cache, tts, &speakers)?
+                run_jobs(&jobs, &vcfg, &cache, tts, &backends)?
             }
             None => Vec::new(),
         };
@@ -188,6 +192,28 @@ struct Services<'a> {
     cloner: &'a dyn Cloner,
     /// The user allows mwpipe to give clips of the game voices to the TTS service, to clone them.
     consent: bool,
+}
+
+/// The servers of voices.toml that answer. Stop if no server answers.
+fn live_servers(tts: &dyn Tts, vcfg: &VoiceConfig) -> Result<Vec<Server>> {
+    let mut live = Vec::new();
+    let mut errors = Vec::new();
+    for server in &vcfg.tts.servers {
+        match tts.check(server) {
+            Ok(()) => live.push(server.clone()),
+            Err(err) => errors.push(err.to_string()),
+        }
+    }
+    match (live.is_empty(), errors.len()) {
+        (true, 1) => bail!("{}", errors[0]),
+        (true, _) => bail!("No TTS server answers:\n  {}", errors.join("\n  ")),
+        (false, _) => {
+            for err in &errors {
+                log::warn!("voices: {err}. The other servers make the lines.");
+            }
+            Ok(live)
+        }
+    }
 }
 
 /// The BSAs of `archives` (fallback-archive= of openmw.cfg) in the data directories.
@@ -402,6 +428,7 @@ fn speakers(
     vcfg: &VoiceConfig,
     cloner: &dyn Cloner,
     consent: bool,
+    server: &Server,
 ) -> Result<Speakers> {
     let prefix = format!("{ORIGINAL}:");
     let selection = voices::generate::select(jobs, vcfg, cache);
@@ -424,7 +451,7 @@ fn speakers(
     }
     for (voice, name) in todo {
         let Some(reference) = references.get(&name) else { continue };
-        speakers.insert(voice, cloner.speaker(vcfg, reference)?);
+        speakers.insert(voice, cloner.speaker(vcfg, server, reference)?);
     }
     Ok(speakers)
 }
@@ -445,6 +472,27 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
+
+    #[rstest]
+    #[case::all_answer(&[], Ok(&["tts", "b"][..]))]
+    #[case::one_down(&["b"], Ok(&["tts"][..]))]
+    #[case::only_server_down_keeps_the_message(&["tts"], Ok(&["b"][..]))]
+    #[case::all_down(&["tts", "b"], Err("No TTS server answers"))]
+    fn only_servers_that_answer_make_lines(
+        #[case] down: &[&str],
+        #[case] expected: std::result::Result<&[&str], &str>,
+    ) {
+        let vcfg =
+            VoiceConfig::parse("[tts]\nendpoint = \"http://tts/v1\"\n[[tts.servers]]\nendpoint = \"http://b/v1\"\n")
+                .unwrap();
+        let tts = FakeTts { down: down.iter().map(ToString::to_string).collect(), ..FakeTts::default() };
+        let (result, _) = crate::util::capture_logs(|| live_servers(&tts, &vcfg));
+        match (result, expected) {
+            (Ok(live), Ok(names)) => assert_eq!(live.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), names),
+            (Err(err), Err(text)) => assert!(err.to_string().contains(text), "{err}"),
+            (got, _) => panic!("{got:?}"),
+        }
+    }
 
     /// The tests make all lines, not only the greetings of the defaults.
     const LINES: &str = "[lines]\ngreetings_only = false\nplayer_ranks = true\n";

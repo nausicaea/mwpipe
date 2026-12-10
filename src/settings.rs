@@ -16,6 +16,7 @@
 //! image sets MWPIPE_{CACHE,STATE,CONFIG}_DIR to /cache, /state (named volumes) and /config (read-only
 //! files from compose.yaml's `configs:`).
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -238,20 +239,75 @@ fn key_from(files: &[Option<PathBuf>], env: &dyn Fn(&str) -> Option<String>, var
     Ok(env(var).map(|k| k.trim().to_string()).filter(|k| !k.is_empty()))
 }
 
-/// Read the optional key of the TTS service (voices step). The key does not appear on a command line.
-///
-/// Order: TTS_API_KEY_FILE, Docker secret, TTS_API_KEY. No key is not an error: many servers need none.
-pub fn read_tts_key() -> Result<Option<String>> {
-    read_tts_key_from(&env, Path::new(TTS_SECRET_FILE))
+/// The keys of the TTS servers (voices step). `Debug` does not show them.
+#[derive(Default, PartialEq, Eq)]
+pub struct TtsKeys {
+    /// The key without a name: the key of the first server (`[tts]` in voices.toml).
+    pub first: Option<String>,
+    /// Server name -> key (lines `name=key`).
+    pub named: BTreeMap<String, String>,
 }
 
-fn read_tts_key_from(env: &dyn Fn(&str) -> Option<String>, secret_file: &Path) -> Result<Option<String>> {
-    let files = [env_file(env, "TTS_API_KEY_FILE"), Some(secret_file.to_path_buf())];
-    let key = key_from(&files, env, "TTS_API_KEY")?;
-    if key.as_ref().is_some_and(|k| k.chars().any(char::is_whitespace)) {
-        bail!("The TTS API key has whitespace.");
+impl std::fmt::Debug for TtsKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&String> = self.named.keys().collect();
+        write!(f, "TtsKeys {{ first: {}, named: {names:?} }}", self.first.is_some())
     }
-    Ok(key)
+}
+
+impl TtsKeys {
+    /// Parse the text of a key file: one key (the key of the first server), or lines `name=key`, or both. Empty
+    /// lines and lines that start with `#` are not keys.
+    fn parse(text: &str) -> Result<TtsKeys> {
+        let mut keys = TtsKeys::default();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let (name, key) = match line.split_once('=') {
+                Some((name, key)) => (Some(name.trim()), key.trim()),
+                None => (None, line),
+            };
+            if key.is_empty() || key.chars().any(char::is_whitespace) {
+                bail!("A TTS API key is empty or has whitespace.");
+            }
+            let old = match name {
+                Some("") => bail!("A line 'name=key' of the TTS API keys has no name."),
+                Some(name) => keys.named.insert(name.to_string(), key.to_string()),
+                None => keys.first.replace(key.to_string()),
+            };
+            if old.is_some() {
+                bail!("The TTS API keys have two keys for one server. Write each server on one line.");
+            }
+        }
+        Ok(keys)
+    }
+
+    /// The key of each server: server name -> key. The first name is the first server. A server without a
+    /// key gets none. Log the names that are not servers: the key goes to no server.
+    pub fn for_servers(&self, names: &[String]) -> HashMap<String, String> {
+        let mut keys: HashMap<String, String> =
+            self.named.iter().filter(|(n, _)| names.contains(n)).map(|(n, k)| (n.clone(), k.clone())).collect();
+        if let (Some(first), Some(key)) = (names.first(), &self.first) {
+            keys.entry(first.clone()).or_insert_with(|| key.clone());
+        }
+        for name in self.named.keys().filter(|n| !names.contains(n)) {
+            log::warn!("voices: the TTS API keys have a key for {name}, but voices.toml has no server with that name");
+        }
+        keys
+    }
+}
+
+/// Read the optional keys of the TTS servers (voices step). The keys do not appear on a command line.
+///
+/// Order: TTS_API_KEY_FILE, Docker secret, TTS_API_KEY. No key is not an error: many servers need none.
+pub fn read_tts_keys() -> Result<TtsKeys> {
+    read_tts_keys_from(&env, Path::new(TTS_SECRET_FILE))
+}
+
+fn read_tts_keys_from(env: &dyn Fn(&str) -> Option<String>, secret_file: &Path) -> Result<TtsKeys> {
+    let files = [env_file(env, "TTS_API_KEY_FILE"), Some(secret_file.to_path_buf())];
+    match key_from(&files, env, "TTS_API_KEY")? {
+        Some(text) => TtsKeys::parse(&text),
+        None => Ok(TtsKeys::default()),
+    }
 }
 
 fn check_key(key: &str) -> Result<String> {
@@ -380,12 +436,48 @@ mod tests {
             })
             .collect();
         let env = move |name: &str| vars.get(name).cloned();
-        assert_eq!(read_tts_key_from(&env, &secret).unwrap().as_deref(), expected);
+        assert_eq!(read_tts_keys_from(&env, &secret).unwrap().first.as_deref(), expected);
     }
 
     #[rstest]
     fn tts_key_with_whitespace_is_an_error(dir: TempDir) {
         let secret = touch(&dir.path().join("secret"), b"two words");
-        assert!(read_tts_key_from(&|_: &str| None, &secret).is_err());
+        assert!(read_tts_keys_from(&|_: &str| None, &secret).is_err());
+    }
+
+    #[rstest]
+    #[case::one_key("k1\n", Some("k1"), &[])]
+    #[case::named("# servers\nlocal = k1\n\nsapporo=k2\n", None, &[("local", "k1"), ("sapporo", "k2")])]
+    #[case::both("k1\nsapporo=k2", Some("k1"), &[("sapporo", "k2")])]
+    fn tts_key_file_lines(#[case] text: &str, #[case] first: Option<&str>, #[case] named: &[(&str, &str)]) {
+        let keys = TtsKeys::parse(text).unwrap();
+        assert_eq!(keys.first.as_deref(), first);
+        let named: BTreeMap<String, String> = named.iter().map(|(n, k)| (n.to_string(), k.to_string())).collect();
+        assert_eq!(keys.named, named);
+    }
+
+    #[rstest]
+    #[case::two_first("k1\nk2")]
+    #[case::two_named("a=k1\na=k2")]
+    #[case::no_name("=k1")]
+    #[case::no_key("a=")]
+    #[case::space("a=k 1")]
+    fn invalid_tts_key_files(#[case] text: &str) {
+        assert!(TtsKeys::parse(text).is_err());
+    }
+
+    #[test]
+    fn tts_keys_go_only_to_their_servers() {
+        let keys = TtsKeys::parse("k1\nsapporo=k2\nold=k3").unwrap();
+        let names = ["localhost".to_string(), "sapporo".to_string(), "third".to_string()];
+        let (map, logs) = crate::util::capture_logs(|| keys.for_servers(&names));
+        let expected = HashMap::from([("localhost".to_string(), "k1".to_string()), ("sapporo".into(), "k2".into())]);
+        assert_eq!(map, expected);
+        let logs: String = logs.into_iter().map(|(_, line)| line).collect();
+        assert!(logs.contains("old") && !logs.contains("k3"), "{logs}");
+        assert!(!format!("{keys:?}").contains("k1"));
+        // a named key of the first server is stronger than the key without a name
+        let keys = TtsKeys::parse("k1\nlocalhost=k0").unwrap();
+        assert_eq!(keys.for_servers(&names[..1])["localhost"], "k0");
     }
 }

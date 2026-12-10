@@ -1,11 +1,11 @@
 //! Generation: the TTS service, the cache and the output directory.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::mpsc;
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -17,7 +17,7 @@ use crate::util::{Context, Result, hex, load_json_or_default, safe_join, save_js
 
 use super::Dir;
 use super::cloning::Speaker;
-use super::config::{TtsConfig, VoiceConfig};
+use super::config::{Server, TtsConfig, VoiceConfig};
 
 /// The largest audio answer for one line.
 pub const MAX_AUDIO: u64 = 64 << 20;
@@ -39,41 +39,43 @@ pub fn cache_key(cfg: &VoiceConfig, voice: &str, text: &str) -> String {
     hex(&Sha256::digest(raw.as_bytes()))
 }
 
-/// A TTS service. Workers call it from more than one thread. Tests replace it.
+/// The TTS servers. Workers call it from more than one thread. Tests replace it.
 pub trait Tts: Sync {
-    /// The audio of one line, as MP3.
-    fn speak(&self, cfg: &TtsConfig, speaker: &Speaker, text: &str) -> Result<Vec<u8>>;
-    /// Stop before the generation if the service does not answer.
-    fn check(&self, cfg: &TtsConfig) -> Result<()>;
+    /// The audio of one line from one server, as MP3.
+    fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>>;
+    /// An error if the server does not answer.
+    fn check(&self, server: &Server) -> Result<()>;
 }
+
+/// The API keys of the TTS servers: server name -> key. A server that is not in the map gets no key.
+pub type Keys = HashMap<String, String>;
 
 /// Return true if the data starts as an MP3 file: an ID3 tag or the sync bits of an MPEG audio frame.
 pub fn is_mp3(data: &[u8]) -> bool {
     data.starts_with(b"ID3") || matches!(data, [0xff, second, ..] if second & 0xe0 == 0xe0)
 }
 
-/// A server with the OpenAI-compatible speech endpoint (LocalAI, Kokoro-FastAPI, openedai-speech, ...).
+/// The headers that give the key of a server to that server.
+pub fn auth_headers(keys: &Keys, server: &Server) -> Vec<(String, String)> {
+    // `redirect` sends this header again only to the same host
+    keys.get(&server.name).map(|key| ("authorization".to_string(), format!("Bearer {key}"))).into_iter().collect()
+}
+
+/// Servers with the OpenAI-compatible speech endpoint (LocalAI, Kokoro-FastAPI, openedai-speech, ...).
 pub struct HttpTts<H: Http + Sync = UreqHttp> {
     http: H,
-    key: Option<String>,
+    keys: Keys,
 }
 
 impl HttpTts {
-    /// `key` is the optional API key (`settings::read_tts_key`).
-    pub fn new(key: Option<String>) -> Self {
-        HttpTts { http: UreqHttp::new(), key }
-    }
-}
-
-impl<H: Http + Sync> HttpTts<H> {
-    fn headers(&self) -> Vec<(String, String)> {
-        // `redirect` sends this header again only to the same host
-        self.key.iter().map(|key| ("authorization".to_string(), format!("Bearer {key}"))).collect()
+    /// `keys`: the optional API key of each server (`settings::read_tts_keys`).
+    pub fn new(keys: Keys) -> Self {
+        HttpTts { http: UreqHttp::new(), keys }
     }
 }
 
 impl<H: Http + Sync> Tts for HttpTts<H> {
-    fn speak(&self, cfg: &TtsConfig, speaker: &Speaker, text: &str) -> Result<Vec<u8>> {
+    fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>> {
         // the fields of the speaker first: they cannot replace the fields of the OpenAI request
         let mut body = speaker.fields.clone();
         for (field, value) in [("model", &cfg.model), ("voice", &speaker.voice), ("input", &text.to_string())] {
@@ -81,11 +83,11 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
         }
         body.insert("response_format".into(), "mp3".into());
         let body = serde_json::Value::Object(body);
-        let mut headers = self.headers();
+        let mut headers = auth_headers(&self.keys, server);
         headers.push(("content-type".into(), "application/json".into()));
         let response = self.http.send(Request {
             method: "POST".into(),
-            url: format!("{}/audio/speech", cfg.endpoint),
+            url: format!("{}/audio/speech", server.endpoint),
             headers,
             body: Body::Bytes(body.to_string().into_bytes()),
             timeout: Duration::from_secs(cfg.timeout),
@@ -106,18 +108,18 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
         Ok(audio)
     }
 
-    fn check(&self, cfg: &TtsConfig) -> Result<()> {
+    fn check(&self, server: &Server) -> Result<()> {
         let request = Request {
             method: "GET".into(),
-            url: format!("{}/models", cfg.endpoint),
-            headers: self.headers(),
+            url: format!("{}/models", server.endpoint),
+            headers: auth_headers(&self.keys, server),
             body: Body::Empty,
             timeout: Duration::from_secs(30),
         };
         // Any HTTP answer is good: the server runs. Not every server has /models.
         match self.http.send(request) {
             Ok(_) => Ok(()),
-            Err(err) => bail!("The TTS service at {} does not answer: {err}", cfg.endpoint),
+            Err(err) => bail!("The TTS server {} at {} does not answer: {err}", server.name, server.endpoint),
         }
     }
 }
@@ -147,54 +149,125 @@ pub fn write_cached(target: &Path, audio: &[u8]) -> Result<()> {
 /// the server.
 pub type Speakers = HashMap<String, Speaker>;
 
-/// Ask the TTS service for each job, with `cfg.tts.concurrency` workers. This thread writes the answers to the
-/// cache. Return the jobs that failed, with the error text.
+/// A server that answered, with its speakers (each server has its own voice profiles).
+#[derive(Debug, Clone)]
+pub struct Backend {
+    pub server: Server,
+    pub speakers: Speakers,
+}
+
+/// The error of a job that no server made, because all servers stopped answering.
+const NO_SERVER: &str = "no TTS server answers";
+
+/// The jobs of `speak_all` that no worker took, and the number of jobs that workers make now.
+struct Queue<'a> {
+    state: Mutex<(VecDeque<&'a Job>, usize)>,
+    changed: Condvar,
+}
+
+impl<'a> Queue<'a> {
+    /// The next job. Wait while the queue is empty and other workers make jobs: a job can come back. `None`
+    /// when no jobs are left.
+    fn take(&self) -> Option<&'a Job> {
+        let mut state = self.state.lock().ok()?;
+        loop {
+            if let Some(job) = state.0.pop_front() {
+                state.1 += 1;
+                return Some(job);
+            }
+            if state.1 == 0 {
+                return None;
+            }
+            state = self.changed.wait(state).ok()?;
+        }
+    }
+
+    /// A worker stopped with a job: `back` puts the job into the queue again.
+    fn finish(&self, back: Option<&'a Job>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.1 -= 1;
+            state.0.extend(back);
+        }
+        self.changed.notify_all();
+    }
+}
+
+/// Ask the TTS servers for each job, with `concurrency` workers for each server. The workers take the jobs from
+/// one queue, thus a fast server makes more jobs. If a job fails and its server then does not answer, the job goes
+/// back to the queue and the workers of that server stop. This thread writes the answers to the cache. Return the
+/// jobs that failed, with the error text.
 fn speak_all<'a>(
     jobs: &[&'a Job],
     cfg: &VoiceConfig,
     cache: &Path,
     tts: &dyn Tts,
-    speakers: &Speakers,
+    backends: &[Backend],
 ) -> Vec<(&'a Job, String)> {
-    let queue = Mutex::new(jobs.iter().copied());
+    let queue = Queue { state: Mutex::new((jobs.iter().copied().collect(), 0)), changed: Condvar::new() };
     let (sender, answers) = mpsc::channel::<(&Job, Result<Vec<u8>>)>();
     let mut failed = Vec::new();
     let mut progress = if jobs.len() > 1 { crate::util::Progress::new("voices", jobs.len()) } else { None };
+    let mut done = 0;
     std::thread::scope(|scope| {
-        for _ in 0..cfg.tts.concurrency.min(jobs.len()) {
-            let (sender, queue) = (sender.clone(), &queue);
-            scope.spawn(move || {
-                loop {
-                    let next = queue.lock().map(|mut q| q.next()).unwrap_or(None);
-                    let Some(job) = next else { break };
-                    let named;
-                    let speaker = match speakers.get(&job.voice) {
-                        Some(speaker) => speaker,
-                        None => {
-                            named = Speaker::named(&job.voice);
-                            &named
-                        }
-                    };
-                    if sender.send((job, tts.speak(&cfg.tts, speaker, &job.text))).is_err() {
-                        break;
-                    }
-                }
-            });
+        for backend in backends {
+            for _ in 0..backend.server.concurrency.min(jobs.len()) {
+                let (sender, queue) = (sender.clone(), &queue);
+                scope.spawn(move || work(queue, &sender, cfg, tts, backend));
+            }
         }
         drop(sender);
-        for (done, (job, audio)) in answers.into_iter().enumerate() {
+        for (job, audio) in answers {
+            done += 1;
             if let Err(err) = audio.and_then(|audio| write_cached(&cached(cache, job), &audio)) {
                 log::debug!("voices: {} failed: {err}", job.path.join("/"));
                 failed.push((job, err.to_string()));
             }
             match progress.as_mut() {
-                Some(bar) => bar.set(done + 1),
-                None if (done + 1) % 100 == 0 => log::info!("voices: {}/{}", done + 1, jobs.len()),
+                Some(bar) => bar.set(done),
+                None if done % 100 == 0 => log::info!("voices: {done}/{}", jobs.len()),
                 None => {}
             }
         }
     });
+    // the jobs that are in the queue now: all servers stopped
+    let left = queue.state.into_inner().map(|state| state.0).unwrap_or_default();
+    failed.extend(left.into_iter().map(|job| (job, NO_SERVER.to_string())));
     failed
+}
+
+/// One worker of `speak_all`: make the jobs of the queue on one server.
+fn work<'a>(
+    queue: &Queue<'a>,
+    sender: &mpsc::Sender<(&'a Job, Result<Vec<u8>>)>,
+    cfg: &VoiceConfig,
+    tts: &dyn Tts,
+    backend: &Backend,
+) {
+    let server = &backend.server;
+    while let Some(job) = queue.take() {
+        let named;
+        let speaker = match backend.speakers.get(&job.voice) {
+            Some(speaker) => speaker,
+            None => {
+                named = Speaker::named(&job.voice);
+                &named
+            }
+        };
+        let audio = tts.speak(&cfg.tts, server, speaker, &job.text);
+        if audio.is_err()
+            && let Err(down) = tts.check(server)
+        {
+            // the server failed, not the line: another server makes it
+            log::warn!("voices: mwpipe stops using the TTS server {}: {down}", server.name);
+            queue.finish(Some(job));
+            break;
+        }
+        let sent = sender.send((job, audio));
+        queue.finish(None);
+        if sent.is_err() {
+            break;
+        }
+    }
 }
 
 /// The texts that a run makes. Each text is one job (the first job with its cache key).
@@ -246,6 +319,11 @@ fn config_entry(path: &[String]) -> String {
     }
 }
 
+/// The servers for the log: "name (endpoint)", joined.
+fn names(backends: &[Backend]) -> String {
+    backends.iter().map(|b| format!("{} ({})", b.server.name, b.server.endpoint)).collect::<Vec<_>>().join(", ")
+}
+
 /// Make the files that are not in the cache. A failed line does not stop the others. Return the targets that
 /// failed.
 ///
@@ -256,7 +334,7 @@ pub fn run_jobs(
     cfg: &VoiceConfig,
     cache: &Path,
     tts: &dyn Tts,
-    speakers: &Speakers,
+    backends: &[Backend],
 ) -> Result<Vec<String>> {
     fs::create_dir_all(cache).ctx(cache)?;
     let Selection { texts, probes, rest } = select(jobs, cfg, cache);
@@ -269,15 +347,15 @@ pub fn run_jobs(
         log::info!(
             "voices: making {} of {texts} texts ({files} files) with {} (limit in [lines])",
             chosen.len(),
-            cfg.tts.endpoint
+            names(backends)
         );
     } else {
-        log::info!("voices: making {texts} texts ({files} files) with {}", cfg.tts.endpoint);
+        log::info!("voices: making {texts} texts ({files} files) with {}", names(backends));
     }
     if let Some(job) = probes.first() {
         // one line alone first: an error of the service (not of a voice) then stops the step at once
         log::info!("voices: trying one line for each of {} voices that have no file in the cache", probes.len());
-        if let Some((_, err)) = speak_all(&[job], cfg, cache, tts, speakers).pop() {
+        if let Some((_, err)) = speak_all(&[job], cfg, cache, tts, backends).pop() {
             bail!(
                 "The TTS service did not make the first line ({}, voice {:?}): {err}\nLook at the log of the TTS \
                  service, then run the step again.",
@@ -286,7 +364,7 @@ pub fn run_jobs(
             );
         }
     }
-    let rejected = speak_all(probes.get(1..).unwrap_or_default(), cfg, cache, tts, speakers);
+    let rejected = speak_all(probes.get(1..).unwrap_or_default(), cfg, cache, tts, backends);
     if !rejected.is_empty() {
         let lines: Vec<String> = rejected
             .iter()
@@ -308,7 +386,7 @@ pub fn run_jobs(
             lines.join("\n")
         );
     }
-    let failed = speak_all(&rest, cfg, cache, tts, speakers);
+    let failed = speak_all(&rest, cfg, cache, tts, backends);
     let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
     for (job, err) in &failed {
         by_error.entry(err.as_str()).or_default().push(job);
@@ -385,12 +463,23 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct FakeTts {
         pub calls: Mutex<Vec<(String, String)>>,
+        /// The server of each call.
+        pub servers: Mutex<Vec<String>>,
+        /// The servers that do not answer.
+        pub down: std::collections::HashSet<String>,
     }
 
     impl Tts for FakeTts {
-        fn speak(&self, _: &TtsConfig, speaker: &Speaker, text: &str) -> Result<Vec<u8>> {
+        fn speak(&self, _: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>> {
+            if self.down.contains(&server.name) {
+                bail!("connection refused");
+            }
             let voice = &speaker.voice;
-            self.calls.lock().unwrap().push((voice.to_string(), text.to_string()));
+            // one lock for both lists: the entries of one call have the same index
+            let mut calls = self.calls.lock().unwrap();
+            self.servers.lock().unwrap().push(server.name.clone());
+            calls.push((voice.to_string(), text.to_string()));
+            drop(calls);
             if text.contains("fail") {
                 bail!("boom");
             }
@@ -400,7 +489,10 @@ pub(crate) mod tests {
             Ok(text.as_bytes().to_vec())
         }
 
-        fn check(&self, _: &TtsConfig) -> Result<()> {
+        fn check(&self, server: &Server) -> Result<()> {
+            if self.down.contains(&server.name) {
+                bail!("The TTS server {} does not answer", server.name);
+            }
             Ok(())
         }
     }
@@ -428,17 +520,27 @@ pub(crate) mod tests {
 
     fn http_tts(answer: Option<(u16, &[u8])>, key: Option<&str>) -> HttpTts<FakeHttp> {
         let http = FakeHttp { answer: answer.map(|(s, b)| (s, b.to_vec())), sent: Mutex::new(Vec::new()) };
-        HttpTts { http, key: key.map(String::from) }
+        HttpTts { http, keys: key.map(|k| ("tts".to_string(), k.to_string())).into_iter().collect() }
     }
 
     fn cfg() -> VoiceConfig {
         VoiceConfig::parse("[tts]\nendpoint = \"http://tts/v1\"\nmodel = \"m\"\n").unwrap()
     }
 
+    /// The first server of `cfg`.
+    fn first() -> Server {
+        cfg().tts.servers[0].clone()
+    }
+
+    /// The first server of `cfg`, with no speakers.
+    fn one() -> Vec<Backend> {
+        vec![Backend { server: first(), speakers: Speakers::new() }]
+    }
+
     #[test]
     fn speak_posts_the_openai_request() {
         let tts = http_tts(Some((200, b"ID3-audio")), Some("secret"));
-        assert_eq!(tts.speak(&cfg().tts, &Speaker::named("dunmer-m"), "Hello.").unwrap(), b"ID3-audio");
+        assert_eq!(tts.speak(&cfg().tts, &first(), &Speaker::named("dunmer-m"), "Hello.").unwrap(), b"ID3-audio");
         let sent = tts.http.sent.lock().unwrap();
         let (method, url, headers, body) = &sent[0];
         assert_eq!((method.as_str(), url.as_str()), ("POST", "http://tts/v1/audio/speech"));
@@ -454,7 +556,7 @@ pub(crate) mod tests {
         let mut speaker = Speaker::named("ref");
         speaker.fields.insert("ref_text".into(), "Hello there.".into());
         speaker.fields.insert("model".into(), "not this".into());
-        tts.speak(&cfg().tts, &speaker, "Hi.").unwrap();
+        tts.speak(&cfg().tts, &first(), &speaker, "Hi.").unwrap();
         let sent = tts.http.sent.lock().unwrap();
         let expected = serde_json::json!(
             {"model": "m", "voice": "ref", "input": "Hi.", "response_format": "mp3", "ref_text": "Hello there."}
@@ -469,8 +571,73 @@ pub(crate) mod tests {
         job_voice[0].voice = "original:nord/m".into();
         let speakers = Speakers::from([("original:nord/m".to_string(), Speaker::named("localai://voice-profiles/1"))]);
         let tts = FakeTts::default();
-        run_jobs(&job_voice, &cfg(), dir.path(), &tts, &speakers).unwrap();
+        let backends = [Backend { server: first(), speakers }];
+        run_jobs(&job_voice, &cfg(), dir.path(), &tts, &backends).unwrap();
         assert_eq!(tts.calls.lock().unwrap()[0].0, "localai://voice-profiles/1");
+    }
+
+    /// Two servers: "tts" (the first server of `cfg`) and "b". Each server has its own profile of the voice "v".
+    fn two(concurrency: usize) -> Vec<Backend> {
+        ["tts", "b"]
+            .iter()
+            .map(|name| Backend {
+                server: Server { name: name.to_string(), endpoint: format!("http://{name}/v1"), concurrency },
+                speakers: Speakers::from([("v".to_string(), Speaker::named(&format!("{name}-profile")))]),
+            })
+            .collect()
+    }
+
+    #[rstest]
+    #[case::one_worker_each(1)]
+    #[case::two_workers_each(2)]
+    fn servers_share_the_jobs_with_their_own_speakers(dir: TempDir, #[case] concurrency: usize) {
+        let list: Vec<Job> = (0..20).map(|i| job(&i.to_string(), &format!("t{i}"))).collect();
+        let tts = FakeTts::default();
+        let failed = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(concurrency)).unwrap();
+        assert!(failed.is_empty());
+        assert_eq!(sorted_dir(dir.path()).len(), 20);
+        let servers = tts.servers.lock().unwrap().clone();
+        let calls = tts.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 20);
+        for (server, (voice, _)) in servers.iter().zip(&calls) {
+            assert_eq!(voice, &format!("{server}-profile"));
+        }
+    }
+
+    #[rstest]
+    #[case::first_down(&["tts"], "b")]
+    #[case::second_down(&["b"], "tts")]
+    fn a_server_that_stops_gives_its_jobs_to_the_others(dir: TempDir, #[case] down: &[&str], #[case] working: &str) {
+        let list: Vec<Job> = (0..6).map(|i| job(&i.to_string(), &format!("t{i}"))).collect();
+        let tts = FakeTts { down: down.iter().map(ToString::to_string).collect(), ..FakeTts::default() };
+        let (failed, _) =
+            crate::util::capture_logs(|| run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(1)).unwrap());
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(sorted_dir(dir.path()).len(), 6);
+        assert!(tts.servers.lock().unwrap().iter().all(|s| s == working));
+    }
+
+    #[rstest]
+    fn no_server_left_stops_the_step(dir: TempDir) {
+        let list = [job("0", "t0"), job("1", "t1")];
+        let tts = FakeTts { down: ["tts", "b"].iter().map(ToString::to_string).collect(), ..FakeTts::default() };
+        let (result, _) = crate::util::capture_logs(|| run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(1)));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains(NO_SERVER), "{err}");
+        assert!(sorted_dir(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn each_server_gets_only_its_own_key() {
+        let http = FakeHttp { answer: Some((200, b"ID3".to_vec())), sent: Mutex::new(Vec::new()) };
+        let tts = HttpTts { http, keys: Keys::from([("b".to_string(), "key-b".to_string())]) };
+        for backend in two(1) {
+            tts.speak(&cfg().tts, &backend.server, &Speaker::named("v"), "t").unwrap();
+        }
+        let sent = tts.http.sent.lock().unwrap();
+        let auth = |i: usize| sent[i].2.iter().find(|(n, _)| n == "authorization").map(|(_, v)| v.clone());
+        assert_eq!((sent[0].1.as_str(), auth(0)), ("http://tts/v1/audio/speech", None));
+        assert_eq!((sent[1].1.as_str(), auth(1)), ("http://b/v1/audio/speech", Some("Bearer key-b".to_string())));
     }
 
     #[rstest]
@@ -478,16 +645,16 @@ pub(crate) mod tests {
     #[case::no_models_endpoint(Some((404, &b""[..])), None, true)]
     #[case::down(None, None, false)]
     fn check_needs_an_answer(#[case] answer: Option<(u16, &[u8])>, #[case] key: Option<&str>, #[case] ok: bool) {
-        assert_eq!(http_tts(answer, key).check(&cfg().tts).is_ok(), ok);
+        assert_eq!(http_tts(answer, key).check(&first()).is_ok(), ok);
     }
 
     #[test]
     fn an_error_status_is_an_error_without_the_key() {
         let tts = http_tts(Some((500, b"model not loaded")), Some("secret"));
-        let err = tts.speak(&cfg().tts, &Speaker::named("v"), "t").unwrap_err().to_string();
+        let err = tts.speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap_err().to_string();
         assert!(err.contains("HTTP 500: model not loaded") && !err.contains("secret"), "{err}");
         let without_key = http_tts(Some((200, b"ID3")), None);
-        without_key.speak(&cfg().tts, &Speaker::named("v"), "t").unwrap();
+        without_key.speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap();
         assert!(without_key.http.sent.lock().unwrap()[0].2.iter().all(|(name, _)| name != "authorization"));
     }
 
@@ -508,14 +675,13 @@ pub(crate) mod tests {
     fn failures_are_reported_and_the_others_continue(dir: TempDir) {
         let jobs = jobs(&[job("0", "t0"), job("1", "fail"), job("2", "t2")]);
         let tts = FakeTts::default();
-        let (failed, _) =
-            crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &tts, &Speakers::new()).unwrap());
+        let (failed, _) = crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &tts, &one()).unwrap());
         assert_eq!(failed, ["nord/m/1"]);
         let names: Vec<String> = sorted_dir(dir.path()).iter().map(|p| crate::util::file_name(p)).collect();
         assert_eq!(names, ["k0.mp3", "k2.mp3"]);
         assert!(needs_generation(&jobs, dir.path()));
         tts.calls.lock().unwrap().clear();
-        run_jobs(&jobs, &cfg(), dir.path(), &tts, &Speakers::new()).unwrap();
+        run_jobs(&jobs, &cfg(), dir.path(), &tts, &one()).unwrap();
         assert_eq!(tts.calls.lock().unwrap().len(), 1); // the cache has the others
     }
 
@@ -528,7 +694,7 @@ pub(crate) mod tests {
         }
         let jobs = jobs(&[vec![job("0", "t0"), job("1", "t1"), job("2", "t2")], bad].concat());
         let tts = FakeTts::default();
-        let err = run_jobs(&jobs, &cfg(), dir.path(), &tts, &Speakers::new()).unwrap_err().to_string();
+        let err = run_jobs(&jobs, &cfg(), dir.path(), &tts, &one()).unwrap_err().to_string();
         assert!(err.contains("\"bad\" (for argonian/m): failed to read speaker reference audio: bad"), "{err}");
         // one line for each voice, and nothing more
         let mut calls = tts.calls.lock().unwrap().clone();
@@ -542,7 +708,7 @@ pub(crate) mod tests {
         let mut list: Vec<Job> = (0..4).map(|n| job(&n.to_string(), &format!("fail {n}"))).collect();
         list[1].voice = "w".into();
         let tts = FakeTts::default();
-        let err = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &Speakers::new()).unwrap_err().to_string();
+        let err = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &one()).unwrap_err().to_string();
         assert!(err.contains("did not make the first line (nord/m/0, voice \"v\"): boom"), "{err}");
         assert_eq!(tts.calls.lock().unwrap().len(), 1);
     }
@@ -558,7 +724,7 @@ pub(crate) mod tests {
         let mut cfg = cfg();
         cfg.lines.limit = limit;
         let tts = FakeTts::default();
-        run_jobs(&jobs(&list), &cfg, dir.path(), &tts, &Speakers::new()).unwrap();
+        run_jobs(&jobs(&list), &cfg, dir.path(), &tts, &one()).unwrap();
         let made: Vec<(String, String)> = tts.calls.lock().unwrap().clone();
         assert_eq!(made.len(), calls);
         let voices: std::collections::BTreeSet<&str> = made.iter().map(|(v, _)| v.as_str()).collect();
@@ -568,9 +734,8 @@ pub(crate) mod tests {
     #[rstest]
     fn the_same_error_gives_one_warning(dir: TempDir) {
         let jobs = jobs(&[job("0", "t0"), job("1", "fail 1"), job("2", "fail 2"), job("3", "fail 3")]);
-        let (failed, logs) = crate::util::capture_logs(|| {
-            run_jobs(&jobs, &cfg(), dir.path(), &FakeTts::default(), &Speakers::new()).unwrap()
-        });
+        let (failed, logs) =
+            crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &FakeTts::default(), &one()).unwrap());
         assert_eq!(failed.len(), 3);
         let warnings: Vec<&String> =
             logs.iter().filter(|(level, _)| *level == log::Level::Warn).map(|(_, l)| l).collect();
@@ -622,8 +787,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_wav_answer_is_an_error() {
-        let err =
-            http_tts(Some((200, b"RIFF....WAVE")), None).speak(&cfg().tts, &Speaker::named("v"), "t").unwrap_err();
+        let err = http_tts(Some((200, b"RIFF....WAVE")), None)
+            .speak(&cfg().tts, &first(), &Speaker::named("v"), "t")
+            .unwrap_err();
         assert!(err.to_string().contains("did not send MP3"), "{err}");
     }
 

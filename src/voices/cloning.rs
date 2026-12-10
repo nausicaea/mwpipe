@@ -23,10 +23,11 @@ use sha2::{Digest, Sha256};
 use crate::bail;
 use crate::bsa;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Context, Result, game_path, hex, load_json_or_default, resolve_ci, save_json};
+use crate::util::{Context, Result, game_path, hex, load_json, resolve_ci, save_json};
 
 use super::audio::{self, Pcm, RATE};
-use super::config::{Method, VoiceConfig};
+use super::config::{Method, Server, VoiceConfig};
+use super::generate::{Keys, auth_headers};
 use super::norm;
 use super::records::{Kind, LoadOrder, Sex};
 
@@ -279,7 +280,8 @@ impl Speaker {
 
 /// Gives references to the TTS service. Tests replace it.
 pub trait Cloner {
-    fn speaker(&self, cfg: &VoiceConfig, reference: &Reference) -> Result<Speaker>;
+    /// The speaker of a reference on one server.
+    fn speaker(&self, cfg: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker>;
 }
 
 /// A LocalAI profile that mwpipe made (state/voice-profiles.json).
@@ -289,19 +291,32 @@ struct Profile {
     voice: String,
 }
 
+/// The profiles of one server: file name -> profile.
+type Profiles = BTreeMap<String, Profile>;
+
+/// state/voice-profiles.json. Up to mwpipe 1.6, the file had the profiles of the one server of `[tts]`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProfileState {
+    /// Server endpoint -> its profiles.
+    Servers(BTreeMap<String, Profiles>),
+    /// The profiles of the first server of `[tts]` (the old file).
+    Single(Profiles),
+}
+
 /// The `Cloner` of mwpipe: the three methods of `[cloning]`.
 pub struct HttpCloner<H: Http = UreqHttp> {
     http: H,
-    key: Option<String>,
-    /// The LocalAI profiles that mwpipe made: file name -> profile.
+    keys: Keys,
+    /// The LocalAI profiles that mwpipe made: server endpoint -> file name -> profile.
     state_file: PathBuf,
-    /// The voices of the profiles on the server (read once).
-    known: Mutex<Option<HashSet<String>>>,
+    /// The voices of the profiles on each server (read once): server endpoint -> voices.
+    known: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl HttpCloner {
-    pub fn new(key: Option<String>, state_file: PathBuf) -> Self {
-        HttpCloner::with(UreqHttp::new(), key, state_file)
+    pub fn new(keys: Keys, state_file: PathBuf) -> Self {
+        HttpCloner::with(UreqHttp::new(), keys, state_file)
     }
 }
 
@@ -325,13 +340,21 @@ fn write_if_changed(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 impl<H: Http> HttpCloner<H> {
-    pub fn with(http: H, key: Option<String>, state_file: PathBuf) -> Self {
-        HttpCloner { http, key, state_file, known: Mutex::new(None) }
+    pub fn with(http: H, keys: Keys, state_file: PathBuf) -> Self {
+        HttpCloner { http, keys, state_file, known: Mutex::new(HashMap::new()) }
     }
 
-    fn request(&self, method: &str, url: String, body: Option<Value>) -> Result<(u16, Vec<u8>)> {
-        let mut headers: Vec<(String, String)> =
-            self.key.iter().map(|key| ("authorization".to_string(), format!("Bearer {key}"))).collect();
+    /// The profiles of all servers. The old file (one server) belongs to the first server of `[tts]`.
+    fn load_state(&self, cfg: &VoiceConfig) -> Result<BTreeMap<String, Profiles>> {
+        Ok(match load_json::<ProfileState>(&self.state_file)? {
+            None => BTreeMap::new(),
+            Some(ProfileState::Servers(servers)) => servers,
+            Some(ProfileState::Single(profiles)) => BTreeMap::from([(cfg.tts.endpoint.clone(), profiles)]),
+        })
+    }
+
+    fn request(&self, server: &Server, method: &str, url: String, body: Option<Value>) -> Result<(u16, Vec<u8>)> {
+        let mut headers = auth_headers(&self.keys, server);
         if body.is_some() {
             headers.push(("content-type".into(), "application/json".into()));
         }
@@ -343,14 +366,14 @@ impl<H: Http> HttpCloner<H> {
     }
 
     /// The voices of the profiles on the server.
-    fn server_profiles(&self, base: &str) -> Result<HashSet<String>> {
+    fn server_profiles(&self, server: &Server, base: &str) -> Result<HashSet<String>> {
         let mut known = self.known.lock().map_err(|_| crate::util::Error::new("lock failed"))?;
-        if let Some(found) = known.as_ref() {
+        if let Some(found) = known.get(&server.endpoint) {
             return Ok(found.clone());
         }
-        let (status, body) = self.request("GET", format!("{base}/api/voice-profiles"), None)?;
+        let (status, body) = self.request(server, "GET", format!("{base}/api/voice-profiles"), None)?;
         if status >= 400 {
-            bail!("LocalAI did not list its voice profiles (HTTP {status}). {}", answer(&body));
+            bail!("LocalAI on {} did not list its voice profiles (HTTP {status}). {}", server.name, answer(&body));
         }
         #[derive(Deserialize)]
         struct List {
@@ -365,16 +388,17 @@ impl<H: Http> HttpCloner<H> {
         let list: List = serde_json::from_slice(&body)
             .map_err(|err| crate::util::Error::new(format!("the list of LocalAI voice profiles: {err}")))?;
         let found: HashSet<String> = list.data.into_iter().map(|p| p.voice).collect();
-        *known = Some(found.clone());
+        known.insert(server.endpoint.clone(), found.clone());
         Ok(found)
     }
 
-    fn localai(&self, cfg: &VoiceConfig, reference: &Reference) -> Result<Speaker> {
-        let base = cfg.tts.endpoint.strip_suffix("/v1").unwrap_or(&cfg.tts.endpoint);
+    fn localai(&self, cfg: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker> {
+        let base = server.endpoint.strip_suffix("/v1").unwrap_or(&server.endpoint);
         let name = reference.file_name();
-        let mut state: BTreeMap<String, Profile> = load_json_or_default(&self.state_file)?;
-        if let Some(profile) = state.get(&name).filter(|p| p.hash == reference.hash)
-            && self.server_profiles(base)?.contains(&profile.voice)
+        let mut state = self.load_state(cfg)?;
+        if let Some(profile) =
+            state.get(&server.endpoint).and_then(|p| p.get(&name)).filter(|p| p.hash == reference.hash)
+            && self.server_profiles(server, base)?.contains(&profile.voice)
         {
             return Ok(Speaker::named(&profile.voice));
         }
@@ -385,9 +409,13 @@ impl<H: Http> HttpCloner<H> {
             "audio_base64": base64::engine::general_purpose::STANDARD.encode(&reference.wav),
             "consent_confirmed": true,
         });
-        let (status, answer_body) = self.request("POST", format!("{base}/api/voice-profiles"), Some(body))?;
+        let (status, answer_body) = self.request(server, "POST", format!("{base}/api/voice-profiles"), Some(body))?;
         if status >= 400 {
-            bail!("LocalAI did not make the voice profile {name} (HTTP {status}). {}", answer(&answer_body));
+            bail!(
+                "LocalAI on {} did not make the voice profile {name} (HTTP {status}). {}",
+                server.name,
+                answer(&answer_body)
+            );
         }
         #[derive(Deserialize)]
         struct Made {
@@ -395,8 +423,9 @@ impl<H: Http> HttpCloner<H> {
         }
         let made: Made = serde_json::from_slice(&answer_body)
             .map_err(|err| crate::util::Error::new(format!("the answer of LocalAI for {name}: {err}")))?;
-        log::info!("voices: made the LocalAI voice profile {name} ({:.1} s)", reference.seconds);
-        state.insert(name, Profile { hash: reference.hash.clone(), voice: made.voice.clone() });
+        log::info!("voices: made the LocalAI voice profile {name} on {} ({:.1} s)", server.name, reference.seconds);
+        let profile = Profile { hash: reference.hash.clone(), voice: made.voice.clone() };
+        state.entry(server.endpoint.clone()).or_default().insert(name, profile);
         save_json(&self.state_file, &state)?;
         Ok(Speaker::named(&made.voice))
     }
@@ -408,10 +437,10 @@ fn answer(body: &[u8]) -> String {
 }
 
 impl<H: Http> Cloner for HttpCloner<H> {
-    fn speaker(&self, cfg: &VoiceConfig, reference: &Reference) -> Result<Speaker> {
+    fn speaker(&self, cfg: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker> {
         let cloning = &cfg.cloning;
         match cloning.method {
-            Method::Localai => self.localai(cfg, reference),
+            Method::Localai => self.localai(cfg, server, reference),
             Method::Directory => {
                 let Some(dir) = &cloning.directory else { bail!("set directory in [cloning]") };
                 fs::create_dir_all(dir).ctx(dir)?;
@@ -649,10 +678,13 @@ pub(crate) mod tests {
     }
 
     impl Cloner for FakeCloner {
-        fn speaker(&self, _: &VoiceConfig, reference: &Reference) -> Result<Speaker> {
+        fn speaker(&self, _: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker> {
             self.references.lock().unwrap().push(reference.name.clone());
             self.texts.lock().unwrap().insert(reference.name.clone(), reference.text.clone());
-            Ok(Speaker::named(&format!("clone-{}", reference.file_name())))
+            // the first server gives the names of the tests; each other server has voices of its own
+            let first = server.name == "tts";
+            let prefix = if first { String::new() } else { format!("{}:", server.name) };
+            Ok(Speaker::named(&format!("{prefix}clone-{}", reference.file_name())))
         }
     }
 
@@ -691,19 +723,35 @@ pub(crate) mod tests {
     }
 
     fn server(listed: &str) -> FakeServer {
-        let mut answers = HashMap::new();
-        let url = "http://tts:8080/api/voice-profiles".to_string();
-        answers.insert(("GET".into(), url.clone()), (200, format!("{{\"data\": [{listed}]}}")));
-        answers
-            .insert(("POST".into(), url), (201, "{\"id\": \"9\", \"voice\": \"localai://voice-profiles/9\"}".into()));
-        FakeServer { answers, sent: Mutex::new(Vec::new()) }
+        let mut fake = FakeServer::default();
+        fake.add("http://tts:8080", listed, "9");
+        fake
+    }
+
+    impl FakeServer {
+        /// A LocalAI at `base` that lists the voices `listed` and makes the profile `made`.
+        fn add(&mut self, base: &str, listed: &str, made: &str) {
+            let url = format!("{base}/api/voice-profiles");
+            self.answers.insert(("GET".into(), url.clone()), (200, format!("{{\"data\": [{listed}]}}")));
+            let answer = format!("{{\"id\": \"{made}\", \"voice\": \"localai://voice-profiles/{made}\"}}");
+            self.answers.insert(("POST".into(), url), (201, answer));
+        }
+    }
+
+    /// The first server of `cfg`.
+    fn first() -> Server {
+        cfg("").tts.servers[0].clone()
+    }
+
+    fn keys() -> Keys {
+        Keys::from([("tts".to_string(), "k".to_string())])
     }
 
     #[rstest]
     fn localai_makes_a_profile_once(dir: TempDir) {
         let state = dir.path().join("voice-profiles.json");
-        let cloner = HttpCloner::with(server(""), Some("k".into()), state.clone());
-        let speaker = cloner.speaker(&cfg(""), &reference()).unwrap();
+        let cloner = HttpCloner::with(server(""), keys(), state.clone());
+        let speaker = cloner.speaker(&cfg(""), &first(), &reference()).unwrap();
         assert_eq!(speaker, Speaker::named("localai://voice-profiles/9"));
         let sent = cloner.http.sent.lock().unwrap().clone();
         let (method, url, body) = &sent[0];
@@ -716,17 +764,45 @@ pub(crate) mod tests {
         assert_eq!(body["audio_base64"], "UklGRi1kYXRh");
 
         // the next run finds the profile on the server, and makes no new one
-        let cloner = HttpCloner::with(server("{\"voice\": \"localai://voice-profiles/9\"}"), None, state.clone());
-        assert_eq!(cloner.speaker(&cfg(""), &reference()).unwrap().voice, "localai://voice-profiles/9");
+        let cloner =
+            HttpCloner::with(server("{\"voice\": \"localai://voice-profiles/9\"}"), Keys::new(), state.clone());
+        assert_eq!(cloner.speaker(&cfg(""), &first(), &reference()).unwrap().voice, "localai://voice-profiles/9");
         assert!(cloner.http.sent.lock().unwrap().iter().all(|(method, _, _)| method == "GET"));
 
         // a profile that is not on the server now, or a changed clip, gives a new profile
         for (listed, hash) in [("", "h1"), ("{\"voice\": \"localai://voice-profiles/9\"}", "h2")] {
-            let cloner = HttpCloner::with(server(listed), None, state.clone());
+            let cloner = HttpCloner::with(server(listed), Keys::new(), state.clone());
             let changed = Reference { hash: hash.into(), ..reference() };
-            cloner.speaker(&cfg(""), &changed).unwrap();
+            cloner.speaker(&cfg(""), &first(), &changed).unwrap();
             assert!(cloner.http.sent.lock().unwrap().iter().any(|(method, _, _)| method == "POST"));
         }
+    }
+
+    #[rstest]
+    fn each_server_gets_its_own_profile(dir: TempDir) {
+        let state = dir.path().join("voice-profiles.json");
+        let cfg = VoiceConfig::parse(
+            "[tts]\nendpoint = \"http://tts:8080/v1\"\n[[tts.servers]]\nendpoint = \"http://b:8080/v1\"\n",
+        )
+        .unwrap();
+        let mut fake = server("");
+        fake.add("http://b:8080", "", "4");
+        let cloner = HttpCloner::with(fake, keys(), state.clone());
+        let voices: Vec<String> =
+            cfg.tts.servers.iter().map(|s| cloner.speaker(&cfg, s, &reference()).unwrap().voice).collect();
+        assert_eq!(voices, ["localai://voice-profiles/9", "localai://voice-profiles/4"]);
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(saved["http://b:8080/v1"]["dark-elf-m"]["voice"], "localai://voice-profiles/4");
+        assert_eq!(saved["http://tts:8080/v1"]["dark-elf-m"]["voice"], "localai://voice-profiles/9");
+    }
+
+    #[rstest]
+    fn the_old_profile_file_belongs_to_the_first_server(dir: TempDir) {
+        let state = dir.path().join("voice-profiles.json");
+        touch(&state, br#"{"dark-elf-m": {"hash": "h1", "voice": "localai://voice-profiles/7"}}"#);
+        let cloner = HttpCloner::with(server(r#"{"voice": "localai://voice-profiles/7"}"#), keys(), state);
+        assert_eq!(cloner.speaker(&cfg(""), &first(), &reference()).unwrap().voice, "localai://voice-profiles/7");
+        assert!(cloner.http.sent.lock().unwrap().iter().all(|(method, _, _)| method == "GET"));
     }
 
     #[rstest]
@@ -736,8 +812,8 @@ pub(crate) mod tests {
             ("POST".into(), "http://tts:8080/api/voice-profiles".into()),
             (400, "voice reference must be a PCM WAV file".into()),
         );
-        let cloner = HttpCloner::with(fake, None, dir.path().join("s.json"));
-        let err = cloner.speaker(&cfg(""), &reference()).unwrap_err().to_string();
+        let cloner = HttpCloner::with(fake, Keys::new(), dir.path().join("s.json"));
+        let err = cloner.speaker(&cfg(""), &first(), &reference()).unwrap_err().to_string();
         assert!(err.contains("HTTP 400") && err.contains("PCM WAV"), "{err}");
     }
 
@@ -745,8 +821,8 @@ pub(crate) mod tests {
     fn directory_writes_the_clip(dir: TempDir) {
         let refs = dir.path().join("refs");
         let cfg = cfg(&format!("method = \"directory\"\ndirectory = {:?}\nvoice = \"voices/{{name}}.wav\"", refs));
-        let cloner = HttpCloner::with(FakeServer::default(), None, dir.path().join("s.json"));
-        assert_eq!(cloner.speaker(&cfg, &reference()).unwrap(), Speaker::named("voices/dark-elf-m.wav"));
+        let cloner = HttpCloner::with(FakeServer::default(), Keys::new(), dir.path().join("s.json"));
+        assert_eq!(cloner.speaker(&cfg, &first(), &reference()).unwrap(), Speaker::named("voices/dark-elf-m.wav"));
         assert_eq!(fs::read(refs.join("dark-elf-m.wav")).unwrap(), b"RIFF-data");
         assert_eq!(fs::read_to_string(refs.join("dark-elf-m.txt")).unwrap(), "Hello there.");
         assert!(cloner.http.sent.lock().unwrap().is_empty());
@@ -757,8 +833,8 @@ pub(crate) mod tests {
         let cfg = cfg(
             "method = \"inline\"\n[cloning.fields]\nref_audio = \"data:audio/wav;base64,{audio_base64}\"\nref_text = \"{text}\"",
         );
-        let cloner = HttpCloner::with(FakeServer::default(), None, PathBuf::from("unused"));
-        let speaker = cloner.speaker(&cfg, &reference()).unwrap();
+        let cloner = HttpCloner::with(FakeServer::default(), Keys::new(), PathBuf::from("unused"));
+        let speaker = cloner.speaker(&cfg, &first(), &reference()).unwrap();
         assert_eq!(speaker.voice, "dark-elf-m");
         assert_eq!(speaker.fields["ref_audio"], "data:audio/wav;base64,UklGRi1kYXRh");
         assert_eq!(speaker.fields["ref_text"], "Hello there.");
