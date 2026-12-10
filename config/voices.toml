@@ -17,6 +17,14 @@ timeout = 300            # seconds for one line
 # An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
 # Never put it in this file.
 
+# More servers with the same model: they share the lines (a fast server makes more). With keys, write one
+# line "name=key" for each server in secrets/tts_api_key. The name is `name`, or the host of the endpoint. A
+# line without a name is the key of the first server ([tts]).
+# [[tts.servers]]
+# endpoint = "http://sapporo.local:8080/v1"
+# name = "sapporo"
+# concurrency = 1
+
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed
 greetings_only = true      # generate only greetings (VoV's greetings-only mode needs no more). All lines take

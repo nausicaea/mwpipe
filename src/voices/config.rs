@@ -25,11 +25,15 @@ pub const DEFAULT_MACROS: &[(&str, &str)] = &[
     ("cell", "here"),
 ];
 
-/// `[tts]`: the TTS service.
+/// `[tts]`: the TTS service. `endpoint`, `name` and `concurrency` are the first server; `[[tts.servers]]` adds
+/// more servers with the same model.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct TtsConfig {
     /// The base URL of an OpenAI-compatible server, for example http://localai:8080/v1.
     pub endpoint: String,
+    /// The name of the first server, for its key in the key file (default: the host of `endpoint`).
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default = "default_model")]
     pub model: String,
     /// The number of requests at the same time. LocalAI makes the requests for one model one after the other,
@@ -39,6 +43,52 @@ pub struct TtsConfig {
     /// Seconds for one line.
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    /// `[[tts.servers]]`: the other servers.
+    #[serde(default, rename = "servers")]
+    more: Vec<ServerEntry>,
+    /// After `parse`: all servers, the server of `endpoint` first.
+    #[serde(skip)]
+    pub servers: Vec<Server>,
+}
+
+/// An entry of `[[tts.servers]]`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerEntry {
+    endpoint: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default = "default_concurrency")]
+    concurrency: usize,
+}
+
+/// One TTS server. The servers share the jobs: each worker takes the next job when it is free, thus a fast
+/// server makes more lines than a slow one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    /// The name in the log and in the key file: `name`, or the host of the endpoint.
+    pub name: String,
+    /// The base URL, without a slash at the end.
+    pub endpoint: String,
+    /// The number of requests at the same time on this server.
+    pub concurrency: usize,
+}
+
+/// Check an endpoint and make the server. `table` names the entry in an error message.
+fn server(endpoint: &str, name: Option<&str>, concurrency: usize, table: &str) -> Result<Server> {
+    let endpoint = endpoint.trim().trim_end_matches('/');
+    if endpoint.is_empty() {
+        bail!("set endpoint in {table}, for example http://localai:8080/v1");
+    }
+    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+        bail!("endpoint in {table} must start with http:// or https://");
+    }
+    let host = crate::util::UrlParts::split(endpoint).hostname();
+    let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&host).to_string();
+    if name.is_empty() || name.contains(['=', '#']) || name.chars().any(char::is_whitespace) {
+        bail!("the name of the server in {table} must not be empty or have '=', '#' or spaces");
+    }
+    Ok(Server { name, endpoint: endpoint.to_string(), concurrency: concurrency.max(1) })
 }
 
 /// The voice value that clones the voice of the original game: from its voice files (see `crate::voices::cloning`).
@@ -236,14 +286,24 @@ impl VoiceConfig {
             Ok(cfg) => cfg,
             Err(err) => bail!("{}", err.message()),
         };
-        if cfg.tts.endpoint.trim().is_empty() {
-            bail!("set endpoint in [tts], for example http://localai:8080/v1");
+        let tts = &mut cfg.tts;
+        let first = server(&tts.endpoint, tts.name.as_deref(), tts.concurrency, "[tts]")?;
+        tts.endpoint = first.endpoint.clone();
+        tts.concurrency = first.concurrency;
+        tts.servers = vec![first];
+        for (i, entry) in tts.more.iter().enumerate() {
+            let table = format!("[[tts.servers]] number {}", i + 1);
+            let added = server(&entry.endpoint, entry.name.as_deref(), entry.concurrency, &table)?;
+            if let Some(same) = tts.servers.iter().find(|s| s.name == added.name || s.endpoint == added.endpoint) {
+                bail!(
+                    "two TTS servers have the name {} or the endpoint {}. Give each server its own name and \
+                     endpoint",
+                    same.name,
+                    same.endpoint
+                );
+            }
+            tts.servers.push(added);
         }
-        if !cfg.tts.endpoint.starts_with("http://") && !cfg.tts.endpoint.starts_with("https://") {
-            bail!("endpoint in [tts] must start with http:// or https://");
-        }
-        cfg.tts.endpoint = cfg.tts.endpoint.trim_end_matches('/').to_string();
-        cfg.tts.concurrency = cfg.tts.concurrency.max(1);
         let lower = |map: &BTreeMap<String, String>| -> BTreeMap<String, String> {
             map.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
         };
@@ -373,6 +433,39 @@ mod tests {
     #[case::empty_reference("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"nord/m\" = []\n")]
     fn invalid(#[case] text: &str) {
         assert!(VoiceConfig::parse(text).is_err());
+    }
+
+    #[test]
+    fn servers_follow_the_first_server() {
+        let cfg = VoiceConfig::parse(
+            "[tts]\nendpoint = \"http://host.docker.internal:8080/v1/\"\nconcurrency = 2\n\
+             [[tts.servers]]\nendpoint = \"http://Sapporo.local:8080/v1\"\n\
+             [[tts.servers]]\nendpoint = \"https://user@[::1]:9000/v1\"\nname = \"gpu\"\nconcurrency = 0\n",
+        )
+        .unwrap();
+        let servers: Vec<(&str, &str, usize)> =
+            cfg.tts.servers.iter().map(|s| (s.name.as_str(), s.endpoint.as_str(), s.concurrency)).collect();
+        assert_eq!(
+            servers,
+            [
+                ("host.docker.internal", "http://host.docker.internal:8080/v1", 2),
+                ("sapporo.local", "http://Sapporo.local:8080/v1", 1),
+                ("gpu", "https://user@[::1]:9000/v1", 1),
+            ]
+        );
+        assert_eq!(cfg.tts.endpoint, "http://host.docker.internal:8080/v1");
+    }
+
+    #[rstest]
+    #[case::same_name("[[tts.servers]]\nendpoint = \"http://x:9000/v1\"\n")]
+    #[case::same_endpoint("[[tts.servers]]\nendpoint = \"http://x/v1\"\nname = \"other\"\n")]
+    #[case::no_endpoint("[[tts.servers]]\nname = \"other\"\n")]
+    #[case::no_scheme("[[tts.servers]]\nendpoint = \"y:8080\"\n")]
+    #[case::unknown_key("[[tts.servers]]\nendpoint = \"http://y\"\nmodel = \"m\"\n")]
+    #[case::name_with_equals("[[tts.servers]]\nendpoint = \"http://y\"\nname = \"a=b\"\n")]
+    fn invalid_servers(#[case] servers: &str) {
+        let text = format!("[tts]\nendpoint = \"http://x/v1\"\n{servers}");
+        assert!(VoiceConfig::parse(&text).is_err(), "{text}");
     }
 
     #[test]

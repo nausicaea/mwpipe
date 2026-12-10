@@ -284,6 +284,11 @@ endpoint = "http://localai:8080/v1"
 model = "omnivoice-cpp-hq"
 concurrency = 1
 
+[[tts.servers]]                   # optional: more servers with the same model
+endpoint = "http://sapporo.local:8080/v1"
+# name = "sapporo.local"          # default: the host of the endpoint (the name of its key)
+# concurrency = 1
+
 # [convert]                       # optional voice conversion stage
 # endpoint = "http://rvc:8000/convert"
 
@@ -315,7 +320,22 @@ method = "localai"            # or "directory" (directory, voice) or "inline" (v
 
 An optional API key comes from the file in `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
 (`/run/secrets/tts_api_key`, `secrets/tts_api_key` on the host), or `TTS_API_KEY`, in this order, as the Nexus key. It is never in `voices.toml`. mwpipe sends it as `Authorization: Bearer`, and sends it again
-after a redirect only to the same host.
+after a redirect only to the same host. With more servers, the file has lines `name=key`; a line without a
+name is the key of the first server. mwpipe sends each key only to the server with that name.
+
+### More servers
+
+The servers share one queue of jobs. Each server gets `concurrency` workers; a free worker takes the next job.
+Thus the work follows the speed of each server, and mwpipe needs no scheduler. Before the generation, mwpipe
+asks each server for `/models`. A server that does not answer gets no workers (a warning). If a job fails, the
+worker asks its server again: if the server does not answer now, the job goes back to the queue and the workers
+of that server stop. A worker with an empty queue waits until the other workers finish, because a job can come
+back. Each server has its own LocalAI voice profiles: `state/voice-profiles.json` maps the endpoint to the
+profiles. An old file (one server, no endpoint) belongs to the first server.
+
+LocalAI's own distributed modes do not replace this: P2P model split is only for llama.cpp and MLX, distributed
+mode needs PostgreSQL and authentication, and the voice profiles are files of one instance, which other nodes
+do not get.
 
 ## Docker
 

@@ -20,7 +20,8 @@ controls (the details are in [README.md](README.md), "Input and secrets"):
   redirect to a different host, and it follows redirects only to HTTPS.
 - The optional key of a TTS service (voices step) comes from `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
   or `TTS_API_KEY`, never from `voices.toml` or a flag. mwpipe sends it only to the configured endpoint, and not again after a redirect to
-  a different host. The step keeps each output file inside `GeneratedVoices/`, also for IDs from plugins.
+  a different host. With more servers (`[[tts.servers]]`), each key has the name of one server (`name=key`),
+  and mwpipe sends it only to that server. A key without a name goes only to the first server. The step keeps each output file inside `GeneratedVoices/`, also for IDs from plugins.
 - The voice `original` gives clips of the game voices to the TTS service only with `VOICE_CLONING_CONSENT=yes`.
   The names of the reference files have only letters, digits, `_` and `-`, also for IDs from plugins. mwpipe
   reads at most 64 MiB for one file of a BSA, and decodes at most 120 s of one clip.
