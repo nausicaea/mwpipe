@@ -83,3 +83,10 @@ method = "localai"
 # [cloning.fields]
 # ref_audio = "data:audio/wav;base64,{audio_base64}"
 # ref_text = "{text}"
+
+# Hand-picked clips: the reference name ("race/sex" or an actor ID) and sound files of voiced lines of the game,
+# relative to Sound. mwpipe uses these files in this order (at most 60 s) instead of the automatic clip, with
+# the words of the lines. Three or four different lines of about 10 to 15 s in total usually give a close voice.
+# [cloning.references]
+# "dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
+# "khajiit/m" = ['Vo\k\m\Hlo_KM017.mp3', 'Vo\k\m\Hlo_KM027.mp3', 'Vo\k\m\Hlo_KM011.mp3']

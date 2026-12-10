@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::bail;
 use crate::settings::read_tts_key;
 use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
-use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference, Sounds};
-use crate::voices::config::{ORIGINAL, VoiceConfig};
+use crate::voices::cloning::{self, CONSENT_VAR, Clip, Cloner, HttpCloner, Reference, Sounds};
+use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, VoiceConfig};
 use crate::voices::generate::{HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
@@ -127,7 +127,7 @@ impl Workspace {
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
         report_actors(&order);
-        let (references, copies) = references(&order, &mut vcfg, &data_dirs, &archives);
+        let (references, copies) = references(&order, &mut vcfg, &data_dirs, &archives)?;
         let hashes = reference_hashes(&references, &copies);
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
@@ -262,20 +262,22 @@ fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
 
 /// The reference clips for the voice `original`, by reference name, and the copies of characters (each other ID
 /// with the first ID, see `cloning::merge_copies`). With `unique_actors`, each character with a reference of its
-/// own gets the voice `original` in `[actors]` (if voices.toml does not set it).
+/// own gets the voice `original` in `[actors]` (if voices.toml does not set it). A reference in
+/// `[cloning.references]` uses the hand-picked files.
 fn references(
     order: &LoadOrder,
     vcfg: &mut VoiceConfig,
     data_dirs: &[PathBuf],
     archives: &[PathBuf],
-) -> (BTreeMap<String, Reference>, BTreeMap<String, String>) {
+) -> Result<(BTreeMap<String, Reference>, BTreeMap<String, String>)> {
     let mut found = BTreeMap::new();
     if !vcfg.uses_cloning() {
-        return (found, BTreeMap::new());
+        return Ok((found, BTreeMap::new()));
     }
     let groups = vcfg.voices.values().any(|v| v == ORIGINAL);
     let sounds = Sounds::new(data_dirs, archives);
-    let mut clips = cloning::find_clips(order);
+    let all = cloning::find_clips(order);
+    let mut clips = all.clone();
     clips.retain(|name, _| name.contains('/') || order.in_world(name));
     let copies = cloning::merge_copies(order, &mut clips);
     if !copies.is_empty() {
@@ -284,19 +286,47 @@ fn references(
             log::debug!("voices: {copy} has the voice of {first}");
         }
     }
+    let picked = picked_clips(order, vcfg, &all, &copies)?;
+    for name in picked.keys() {
+        clips.entry(name.clone()).or_default();
+    }
     let original = |name: &str| vcfg.actors.get(name).is_some_and(|v| v == ORIGINAL);
     let min_unique = vcfg.cloning.unique_min_seconds.min(vcfg.cloning.reference_seconds);
     let mut short = 0;
     for (name, clips) in clips {
         let is_group = name.contains('/');
         // a character that voices.toml sets to "original"; the others come from unique_actors
-        let explicit =
-            !is_group && (original(&name) || copies.iter().any(|(copy, first)| *first == name && original(copy)));
+        let hand = picked.get(&name);
+        let explicit = !is_group
+            && (hand.is_some()
+                || original(&name)
+                || copies.iter().any(|(copy, first)| *first == name && original(copy)));
         let wanted = if is_group { groups } else { vcfg.cloning.unique_actors || explicit };
         if !wanted {
             continue;
         }
-        match cloning::build(&name, &clips, &sounds, vcfg.cloning.reference_seconds) {
+        let (list, seconds) = match hand {
+            Some(list) => (list, *REFERENCE_SECONDS.end()),
+            None => (&clips, vcfg.cloning.reference_seconds),
+        };
+        match cloning::build(&name, list, &sounds, seconds) {
+            Some(reference) if hand.is_some() => {
+                let texts: Vec<&str> = list.iter().map(|c| c.text.as_str()).collect();
+                if reference.text != texts.join(" ") {
+                    log::warn!(
+                        "voices: reference {name}: mwpipe cannot use some hand-picked files (missing, cannot be \
+                         decoded, shorter than 0.8 s, or more than 60 s in total). Run with --verbose for the details."
+                    );
+                }
+                log::info!("voices: reference {name}: {:.1} s of hand-picked files", reference.seconds);
+                found.insert(name, reference);
+            }
+            None if hand.is_some() => {
+                bail!(
+                    "The hand-picked files of \"{name}\" in [cloning.references] give less than {} s of usable audio",
+                    cloning::MIN_SECONDS
+                )
+            }
             Some(reference) if !is_group && !explicit && reference.seconds < min_unique => {
                 log::debug!("voices: reference {name}: only {:.1} s, thus the voice of its race", reference.seconds);
                 short += 1;
@@ -330,7 +360,37 @@ fn references(
              thus they get the voice of their race and sex"
         );
     }
-    (found, copies)
+    Ok((found, copies))
+}
+
+/// The clips of `[cloning.references]` by reference name. A copy of a character gets the name of its first ID.
+/// Stop if a name is not a race and sex or an actor, or a file is not a usable voiced line of the load order.
+fn picked_clips(
+    order: &LoadOrder,
+    vcfg: &VoiceConfig,
+    all: &BTreeMap<String, Vec<Clip>>,
+    copies: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, Vec<Clip>>> {
+    let mut picked = BTreeMap::new();
+    for (name, files) in &vcfg.cloning.references {
+        if !name.contains('/') && !order.npcs.contains_key(name) && !order.creatures.contains(name) {
+            bail!(
+                "\"{name}\" in [cloning.references] is not a race and sex (for example \"dark elf/m\") or the ID of \
+                 an NPC or creature"
+            );
+        }
+        match cloning::pick(all, files) {
+            Ok(list) => {
+                picked.insert(copies.get(name).cloned().unwrap_or_else(|| name.clone()), list);
+            }
+            Err(unknown) => bail!(
+                "These files of \"{name}\" in [cloning.references] are not voiced lines of the load order that mwpipe \
+                 can use (a greeting, a topic or a Say in a script, with 3 or more words and no text macros):\n  {}",
+                unknown.join("\n  ")
+            ),
+        }
+    }
+    Ok(picked)
 }
 
 /// The speakers of the cloned voices that have lines to make: give their references to the TTS service. Stop if
@@ -624,6 +684,30 @@ mod tests {
         let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
         run_with(&s, &tts, &cloner, false).unwrap();
         assert!(tts.calls.lock().unwrap().is_empty() && cloner.references.lock().unwrap().is_empty());
+    }
+
+    #[rstest]
+    fn hand_picked_references_use_the_files_in_the_given_order(dir: TempDir) {
+        // the Say lines of "a" for the voice of the nord men; the files in the forms of the game and of mwpipe
+        let picked = "[cloning.references]\n\"Nord/m\" = ['Vo\\a\\2.mp3', 'Sound/Vo/a/0.mp3', 'vo/a/1.mp3']";
+        let s = setup_cloning(dir.path(), &format!("[voices]\ndefault = \"original\"\n{picked}"));
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        capture_logs(|| run_with(&s, &tts, &cloner, true)).0.unwrap();
+        let texts = cloner.texts.lock().unwrap().clone();
+        assert_eq!(texts["nord/m"], ["I am the one and only."; 3].join(" "));
+    }
+
+    #[rstest]
+    #[case::unknown_file("\"nord/m\" = ['Vo/n/m/Hlo_0.mp3', 'Vo/n/m/none.mp3']", "  vo/n/m/none.mp3")]
+    #[case::not_an_actor("nobody = ['Vo/a/0.mp3']", "\"nobody\" in [cloning.references] is not a race and sex")]
+    #[case::too_short("\"nord/m\" = ['Vo/a/0.mp3']", "give less than 3 s of usable audio")]
+    fn hand_picked_references_stop_the_step_on_errors(dir: TempDir, #[case] entry: &str, #[case] message: &str) {
+        let config = format!("[voices]\ndefault = \"original\"\n[cloning.references]\n{entry}");
+        let s = setup_cloning(dir.path(), &config);
+        let tts = FakeTts::default();
+        let err = run_with(&s, &tts, &FakeCloner::default(), true).unwrap_err().to_string();
+        assert!(err.contains(message), "{err}");
+        assert!(tts.calls.lock().unwrap().is_empty());
     }
 
     #[rstest]

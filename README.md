@@ -349,6 +349,25 @@ gets its own voice and its own actor directory. A clone of a short clip is weak:
 `[actors]` replaces that voice; `"original"` there has no minimum. A race from a
 mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
 
+The automatic clip is not always the best clip. For example, the low-disposition greetings of the Dark Elf men
+repeat "I have no time for you, <race>" many times, and the clone then loses the rough voice of the actor. A
+short clip of three or four different lines that show the voice well (about 10 to 15 seconds) usually gives a
+closer voice. Pick these lines yourself in `[cloning.references]`: the name of the reference ("race/sex", or the
+actor ID of a character) and the sound files of voiced lines of the game, relative to `Sound`:
+
+```toml
+[cloning.references]
+"dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
+"khajiit/m" = ['Vo\k\m\Hlo_KM017.mp3', 'Vo\k\m\Hlo_KM027.mp3', 'Vo\k\m\Hlo_KM011.mp3']
+```
+
+Use single quotes for paths with `\`, or write them with `/`. A file can be a line of any voice of the load
+order, loose or in a BSA. mwpipe takes the words of each line from the game, and uses the files in the given
+order. `reference_seconds` does not apply; the clip can have at most 60 seconds. A character in
+`[cloning.references]` gets its own voice also if its clip is shorter than `unique_min_seconds`. The step stops
+if a file is not a usable voiced line (a greeting, a topic or a `Say` in a script, with 3 or more words and no
+text macros), or if the files give less than 3 seconds of audio. A new clip makes the lines of that voice again.
+
 Some characters have more than one actor ID, for example `svenja snow-song` and `svenja_outside`. NPCs with
 voice files and the same name, race and sex share one voice, and mwpipe makes each of their texts one time.
 
