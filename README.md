@@ -22,9 +22,11 @@ collection URL / nxm link
   -> delta        run delta_plugin merge  -> Generated/delta-merged.omwaddon
   -> groundcover  run GOCoverify          -> Generated/
   -> lightfix     run Lumenaire           -> Generated/Lumenaire.omwaddon
-  -> voices       make Voices of Vvardenfell files -> GeneratedVoices/ (optional: --voices)
   -> textures     report textures that meshes use and nothing provides (optional: --check-textures)
 ```
+
+After `run`, the separate command `voices` makes Voices of Vvardenfell files -> `GeneratedVoices/` (optional,
+see [Voices](#voices-optional)).
 
 You can safely run every step again:
 
@@ -248,7 +250,7 @@ the paths in `openmw.cfg` are correct for OpenMW and for the tools.
 
 ## Voices (optional)
 
-The `voices` step makes voice files for the dialogue lines that have none. Kezyma's
+The command `voices` makes voice files for the dialogue lines that have none. Kezyma's
 [Voices of Vvardenfell](https://www.nexusmods.com/morrowind/mods/52279) (VoV) plays them.
 mwpipe distributes no audio and no voices: your own TTS service makes the files on your computer.
 
@@ -271,11 +273,14 @@ Requirements:
 
 ```sh
 docker compose --profile tts up -d localai       # optional: the example LocalAI service
-./mwpipe.sh --dry-run run --steps voices         # count the lines and characters, make nothing
-./mwpipe.sh run --steps voices                   # make the files
-./mwpipe.sh run --steps voices --progress        # ... with a progress bar
-./mwpipe.sh run <collection> --voices            # or as part of a complete run
+./mwpipe.sh --dry-run voices                     # count the lines and characters, make nothing
+./mwpipe.sh voices                               # make the files (the same as 'voices generate')
+./mwpipe.sh voices --progress                    # ... with a progress bar
 ```
+
+Up to mwpipe 1.6, the step was a part of `run` (`run --voices`, `run --steps voices`), and the transfer
+commands were `export-voices` and `import-voices`. These forms still work, but they log a warning. A later
+version removes them.
 
 The step does these things:
 
@@ -428,24 +433,24 @@ does not change the cache, and a different clip makes the lines again.
 ### Move the voices to another computer
 
 You can make the voices on one computer (for example, a computer with a GPU for the TTS model) and play on
-a different computer. `export-voices` writes the audio of the last voices step to a ZIP file.
-`import-voices` puts that audio into the cache of the other computer, then puts the files into
+a different computer. `voices export` writes the audio of the last `voices` run to a ZIP file.
+`voices import` puts that audio into the cache of the other computer, then puts the files into
 `GeneratedVoices/` and adds it to `openmw.cfg`, as the voices step does. The import does not use a TTS
 service and does not need `VOICE_CLONING_CONSENT`.
 
 1. On the computer with the TTS service, run the voices step, then export the files:
 
    ```sh
-   ./mwpipe.sh run --steps voices
-   ./mwpipe.sh export-voices - > voices.zip
+   ./mwpipe.sh voices
+   ./mwpipe.sh voices export - > voices.zip
    ```
 
 2. Copy `voices.zip` and `config/voices.toml` to the other computer.
 3. On the other computer, install the same collection, then import the files:
 
    ```sh
-   ./mwpipe.sh --dry-run import-voices - < voices.zip   # count the files, write nothing
-   ./mwpipe.sh import-voices - < voices.zip
+   ./mwpipe.sh --dry-run voices import - < voices.zip   # count the files, write nothing
+   ./mwpipe.sh voices import - < voices.zip
    ```
 
 `-` is stdout for the export and stdin for the import. Outside Docker, you can also give a file path.

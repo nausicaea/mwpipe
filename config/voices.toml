@@ -1,4 +1,4 @@
-# Settings of the voices step (./mwpipe.sh run --voices). See docs/design/voices.md.
+# Settings of the voices step (./mwpipe.sh voices). See docs/design/voices.md.
 # mwpipe reads this file only when the voices step runs.
 
 [tts]

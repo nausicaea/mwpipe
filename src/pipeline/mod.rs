@@ -11,7 +11,7 @@
 //!   delta       delta_plugin merge  -> Generated/delta-merged.omwaddon
 //!   groundcover GOCoverify          -> Generated/deleted_groundcover.omwaddon, groundcover.omwaddon, meshes/
 //!   lightfix    Lumenaire           -> Generated/Lumenaire.omwaddon
-//!   voices      (optional: --voices) Voices of Vvardenfell files from a TTS service -> GeneratedVoices/
+//!   voices      (the command `voices`) Voices of Vvardenfell files from a TTS service -> GeneratedVoices/
 //!   textures    report textures that meshes use and no data folder or BSA provides (read-only, optional: --check-textures)
 //! ```
 

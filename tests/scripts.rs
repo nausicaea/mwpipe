@@ -192,7 +192,7 @@ fn ids_from_the_environment_are_kept() {
 
 #[test]
 fn wrapper_uses_no_terminal_for_a_redirected_stdin_or_stdout() {
-    // a terminal changes the line ends of binary output, for example `export-voices - > voices.zip`
+    // a terminal changes the line ends of binary output, for example `voices export - > voices.zip`
     assert!(read("mwpipe.sh").contains(r#"[ -t 0 ] && [ -t 1 ] || tty="-T""#));
 }
 

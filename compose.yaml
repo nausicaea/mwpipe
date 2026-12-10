@@ -48,7 +48,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-  # Optional TTS service for the voices step (./mwpipe.sh run --voices). Start it before mwpipe:
+  # Optional TTS service for the voices step (./mwpipe.sh voices). Start it before mwpipe:
   #   docker compose --profile tts up -d localai
   # mwpipe reaches it at http://localai:8080/v1 (config/voices.toml). Any other server with the
   # OpenAI-compatible /v1/audio/speech endpoint also works; then you do not need this service.

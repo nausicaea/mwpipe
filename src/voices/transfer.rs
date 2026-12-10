@@ -1,5 +1,5 @@
-//! Move the generated voices to another computer: `export-voices` writes the audio of the cache to a ZIP file,
-//! and `import-voices` puts it into the cache of the other computer. The voices step there finds the audio in
+//! Move the generated voices to another computer: `voices export` writes the audio of the cache to a ZIP file,
+//! and `voices import` puts it into the cache of the other computer. The voices step there finds the audio in
 //! the cache and does not need a TTS service.
 //!
 //! The ZIP file has one `<cache key>.mp3` for each file of the last run (voices.json), and `voices.toml`. The
