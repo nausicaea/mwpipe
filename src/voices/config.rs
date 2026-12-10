@@ -83,6 +83,17 @@ pub struct CloningConfig {
     /// `{name}` the name of the reference.
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
+    /// Hand-picked clips: reference name ("race/sex" or an actor ID) -> sound files of voiced lines of the game,
+    /// relative to `Sound`. The reference is these files in this order; `reference_seconds` does not apply.
+    /// After `parse`: the names in lower case, the files as `game_path` without "sound/".
+    #[serde(default)]
+    pub references: BTreeMap<String, Vec<String>>,
+}
+
+/// A sound file of `[cloning.references]` as the clips name it: relative to `Sound`, `game_path` form.
+fn sound_path(file: &str) -> String {
+    let path = crate::util::game_path(file.trim()).trim_start_matches('/').to_string();
+    path.strip_prefix("sound/").map(str::to_string).unwrap_or(path)
 }
 
 /// The limits of `reference_seconds`.
@@ -189,6 +200,7 @@ impl Default for CloningConfig {
             directory: None,
             voice: default_voice_template(),
             fields: BTreeMap::new(),
+            references: BTreeMap::new(),
         }
     }
 }
@@ -250,6 +262,11 @@ impl VoiceConfig {
         if !(0.0..=*REFERENCE_SECONDS.end()).contains(&cloning.unique_min_seconds) {
             bail!("unique_min_seconds in [cloning] must be from 0 to {}", REFERENCE_SECONDS.end());
         }
+        for (name, files) in &cloning.references {
+            if files.is_empty() {
+                bail!("\"{name}\" in [cloning.references] needs one or more sound files");
+            }
+        }
         if cloning.method == Method::Directory && cloning.directory.is_none() {
             bail!("method = \"directory\" in [cloning] needs directory, for example \"/references\"");
         }
@@ -258,6 +275,10 @@ impl VoiceConfig {
                 "method = \"inline\" in [cloning] needs [cloning.fields], for example ref_audio = \"{{audio_base64}}\""
             );
         }
+        cfg.cloning.references = std::mem::take(&mut cfg.cloning.references)
+            .into_iter()
+            .map(|(name, files)| (name.to_lowercase(), files.iter().map(|f| sound_path(f)).collect()))
+            .collect();
         Ok(cfg)
     }
 
@@ -313,6 +334,17 @@ mod tests {
     }
 
     #[rstest]
+    #[case::game_form("Vo\\\\D\\\\m\\\\Hlo_DM043.mp3", "vo/d/m/hlo_dm043.mp3")]
+    #[case::slashes("vo/d/m/hlo_dm043.mp3", "vo/d/m/hlo_dm043.mp3")]
+    #[case::with_sound_dir("Sound/Vo/d/m/Hlo_DM043.mp3", "vo/d/m/hlo_dm043.mp3")]
+    #[case::leading_slash(" /Sound/Vo/d/m/Hlo_DM043.mp3 ", "vo/d/m/hlo_dm043.mp3")]
+    fn references_name_the_sound_files_as_the_clips(#[case] file: &str, #[case] expected: &str) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"Dark Elf/m\" = [\"{file}\"]\n");
+        let cfg = VoiceConfig::parse(&text).unwrap();
+        assert_eq!(cfg.cloning.references["dark elf/m"], [expected]);
+    }
+
+    #[rstest]
     #[case::race_and_sex(&["dark elf", "m"], Some("dm"))]
     #[case::default(&["nord", "f"], Some("n"))]
     #[case::actor(&["wood elf", "m", "fargoth"], Some("f"))]
@@ -337,6 +369,7 @@ mod tests {
     #[case::empty_endpoint("[tts]\nendpoint = \"\"\n")]
     #[case::no_scheme("[tts]\nendpoint = \"localai:8080\"\n")]
     #[case::bad_toml("[tts\n")]
+    #[case::empty_reference("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"nord/m\" = []\n")]
     fn invalid(#[case] text: &str) {
         assert!(VoiceConfig::parse(text).is_err());
     }

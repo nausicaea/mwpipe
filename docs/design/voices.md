@@ -212,6 +212,14 @@ OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selec
    decodes them (the crate `symphonia`, MP3 only), makes them mono at 24 kHz, and joins them with 0.25 s of
    silence until the clip has `reference_seconds` (default 20, from 3 to 60). The words of the clips are the
    transcript. A voice with less than 3 s of usable clips has no reference.
+
+   `[cloning.references]` replaces the automatic choice for a reference name: a list of sound files (relative to
+   `Sound/`, case and `\` or `/` do not matter). `cloning::pick` finds them in the usable clips of all voices of
+   the load order and keeps the given order; `reference_seconds` does not apply (at most 60 s). Listening tests
+   showed that the automatic choice can be weak: the low-disposition greetings of a voice often repeat one
+   sentence with a different race name. Three or four different lines (10 to 15 s) gave a closer voice with
+   Qwen3-TTS, IndexTTS 2.5 and OmniVoice than the automatic 20 s. The step stops if a file is not a usable clip,
+   if a name is not "race/sex" or an actor ID, or if the files give less than 3 s.
 3. **Give the reference to the service.** The trait `Cloner` returns the voice of the speech requests. The
    settings of `[cloning]` select the method:
 
@@ -293,6 +301,9 @@ reference_seconds = 20
 unique_actors = true
 unique_min_seconds = 10
 method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
+
+[cloning.references]          # optional: hand-picked clips instead of the automatic choice
+"dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
 ```
 
 An optional API key comes from the file in `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
