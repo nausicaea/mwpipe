@@ -39,7 +39,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::downloads::DownloadCache;
 use crate::nexus::{Nexus, NexusClient, parse_collection_ref};
-use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, default_steps};
+use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, Workspace, default_steps};
 use crate::publish::{BuildOptions, build_collection};
 use crate::settings::{PathOptions, Settings, read_api_key};
 use crate::tools::SystemRunner;
@@ -208,6 +208,18 @@ enum Command {
     },
     /// remove identical archives from the downloads directory (this command obeys --dry-run)
     DedupeDownloads,
+    /// write the files of the voices step to a ZIP file, for import-voices on a computer without a TTS service
+    ExportVoices {
+        /// the ZIP file to write, or - for stdout
+        file: String,
+    },
+    /// put the voices of a ZIP file of export-voices into the cache, then put them into GeneratedVoices/ as the
+    /// voices step does. This command does not use a TTS service. It needs the same collection and voices.toml
+    /// as the computer that made the files
+    ImportVoices {
+        /// the ZIP file to read, or - for stdin
+        file: String,
+    },
     /// change a list of mod URLs into a Nexus collection and upload it
     #[command(
         long_about = "Download the mods and sort their plugins with plox. Then upload the result as a draft collection \
@@ -343,6 +355,8 @@ fn run(cli: Cli) -> Result<()> {
             log::info!("{} duplicate(s) {}", merged.len(), if dry_run { "found" } else { "removed" });
             Ok(())
         }
+        Command::ExportVoices { file } => Workspace::new(settings, Options::default())?.export_voices(&file),
+        Command::ImportVoices { file } => Workspace::new(settings, Options::default())?.import_voices(&file),
         Command::BuildCollection(build) => {
             let text = if build.modlist == "-" {
                 let mut text = String::new();
@@ -435,6 +449,17 @@ mod tests {
         let second = build(&["build-collection", "list.txt", "--collection-id", "42"]);
         assert_eq!((second.install_steps, second.name, second.collection_id.as_deref()), (None, None, Some("42")));
         assert_eq!(build(&["build-collection", "-"]).name.as_deref(), Some("collection"));
+    }
+
+    #[rstest]
+    #[case::export(&["export-voices", "-"], "-")]
+    #[case::import(&["--dry-run", "import-voices", "voices.zip"], "voices.zip")]
+    fn voices_transfer_commands_take_a_file(#[case] args: &[&str], #[case] expected: &str) {
+        match parse(args).unwrap().command {
+            Command::ExportVoices { file } | Command::ImportVoices { file } => assert_eq!(file, expected),
+            _ => panic!("not a voices command"),
+        }
+        assert_eq!(parse(&args[..args.len() - 1]).unwrap_err().exit_code(), 2);
     }
 
     #[test]

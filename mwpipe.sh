@@ -3,6 +3,7 @@
 #   ./mwpipe.sh run https://www.nexusmods.com/games/morrowind/collections/8euesh
 #   ./mwpipe.sh postprocess
 #   ./mwpipe.sh build-collection - --name "My list" < modlist.txt
+#   ./mwpipe.sh export-voices - > voices.zip        ./mwpipe.sh import-voices - < voices.zip
 set -eu
 cd "$(dirname "$0")"
 
@@ -32,7 +33,9 @@ if [ -z "${PUID:-}" ] || [ -z "${PGID:-}" ]; then
     if rootless; then PUID=0 PGID=0; else PUID="$(id -u)" PGID="$(id -g)"; fi
 fi
 export PUID PGID
-tty=""; [ -t 0 ] || tty="-T"   # stdin is a pipe or file (for example, `build-collection - < list.txt`)
+# No pseudo-terminal if stdin or stdout is a pipe or file (for example, `build-collection - < list.txt` or
+# `export-voices - > voices.zip`): a terminal would change the bytes of the output.
+tty=""; [ -t 0 ] && [ -t 1 ] || tty="-T"
 if [ -n "${MWPIPE_IMAGE:-}" ]; then   # published image: pull it, do not build it
     docker compose pull --quiet mwpipe
     exec docker compose run --rm $tty mwpipe "$@"

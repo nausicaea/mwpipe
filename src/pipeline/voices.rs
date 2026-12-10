@@ -1,15 +1,18 @@
 //! The voices step: generate Voices of Vvardenfell files for the lines that have none (see `crate::voices`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 use crate::bail;
 use crate::settings::read_tts_key;
-use crate::util::{Result, ext_lower, file_name, sorted_dir};
+use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference, Sounds};
 use crate::voices::config::{ORIGINAL, VoiceConfig};
 use crate::voices::generate::{HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
 use crate::voices::records::{LoadOrder, read_load_order};
+use crate::voices::transfer::{self, STDIO};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
@@ -25,6 +28,79 @@ impl Workspace {
 
     /// `consent`: the user allows mwpipe to give clips of the game voices to the TTS service, to clone them.
     pub(super) fn voices_with(&self, tts: &dyn Tts, cloner: &dyn Cloner, consent: bool) -> Result<()> {
+        self.make_voices(Some(Services { tts, cloner, consent }))
+    }
+
+    /// Write the generated voices to a ZIP file (`-`: stdout), for `import-voices` on another computer.
+    pub fn export_voices(&self, dest: &str) -> Result<()> {
+        let (manifest, cache) = (self.settings.state_dir.join("voices.json"), self.settings.cache_dir.join("voices"));
+        let config = self.settings.config_dir.join("voices.toml");
+        if self.settings.dry_run {
+            let count = transfer::export(&manifest, &cache, &config, std::io::Cursor::new(Vec::new()))?;
+            log::info!("[dry-run] voices: {count} files to export");
+            return Ok(());
+        }
+        let count = if dest == STDIO {
+            // a ZIP file needs a seekable output: write it to a temporary file first
+            fs::create_dir_all(&self.settings.cache_dir).ctx(&self.settings.cache_dir)?;
+            let mut tmp = tempfile::tempfile_in(&self.settings.cache_dir).ctx(&self.settings.cache_dir)?;
+            let count = transfer::export(&manifest, &cache, &config, &mut tmp)?;
+            tmp.seek(SeekFrom::Start(0))?;
+            let mut stdout = std::io::stdout().lock();
+            std::io::copy(&mut tmp, &mut stdout)?;
+            stdout.flush()?;
+            count
+        } else {
+            let path = Path::new(dest);
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let tmp = tempfile::NamedTempFile::new_in(parent).ctx(parent)?;
+            let count = transfer::export(&manifest, &cache, &config, tmp.as_file())?;
+            tmp.persist(path).map_err(|err| crate::util::Error::new(format!("{}: {}", path.display(), err.error)))?;
+            count
+        };
+        log::info!("voices: {count} files exported");
+        Ok(())
+    }
+
+    /// Put the voices of a ZIP file of `export-voices` (`-`: stdin) into the cache. Then put the files of the
+    /// cache into the voices directory, as the voices step does, but make no new files.
+    pub fn import_voices(&self, source: &str) -> Result<()> {
+        self.settings.ensure_dirs()?;
+        let limit = self.settings.extract_limit;
+        let file = if source == STDIO {
+            // a ZIP file needs a seekable input: read stdin into a temporary file first
+            let mut tmp = tempfile::tempfile_in(&self.settings.cache_dir).ctx(&self.settings.cache_dir)?;
+            let size = std::io::copy(&mut std::io::stdin().lock().take(limit + 1), &mut tmp)?;
+            if size > limit {
+                bail!("The import is larger than the limit (--extract-limit).");
+            }
+            tmp.seek(SeekFrom::Start(0))?;
+            tmp
+        } else {
+            fs::File::open(source).ctx(Path::new(source))?
+        };
+        let cache = self.settings.cache_dir.join("voices");
+        let imported = transfer::import(file, &cache, limit, self.settings.dry_run)?;
+        let verb = if self.settings.dry_run { "[dry-run] voices: would import" } else { "voices: imported" };
+        log::info!("{verb} {} files, {} files were in the cache already", imported.added, imported.known);
+        if imported.skipped > 0 {
+            log::warn!("voices: {} entries of the import are not voice files of mwpipe", imported.skipped);
+        }
+        let config = self.settings.config_dir.join("voices.toml");
+        if let Some(exported) = imported.config
+            && fs::read_to_string(&config).is_ok_and(|local| local != exported)
+        {
+            log::warn!(
+                "voices: the voices.toml of the export is not the same as {}. Files of other voices or texts \
+                 have no audio here.",
+                config.display()
+            );
+        }
+        self.make_voices(None)
+    }
+
+    /// The voices step. `services: None`: make no new files, use only the files in the cache.
+    fn make_voices(&self, services: Option<Services>) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| **d != out_dir).cloned().collect();
@@ -71,11 +147,16 @@ impl Workspace {
             return Ok(());
         }
         let cache = self.settings.cache_dir.join("voices");
-        if needs_generation(&jobs, &cache) {
-            tts.check(&vcfg.tts)?;
-        }
-        let speakers = speakers(&jobs, &cache, &references, &vcfg, cloner, consent)?;
-        let failed = run_jobs(&jobs, &vcfg, &cache, tts, &speakers)?;
+        let failed = match services {
+            Some(Services { tts, cloner, consent }) => {
+                if needs_generation(&jobs, &cache) {
+                    tts.check(&vcfg.tts)?;
+                }
+                let speakers = speakers(&jobs, &cache, &references, &vcfg, cloner, consent)?;
+                run_jobs(&jobs, &vcfg, &cache, tts, &speakers)?
+            }
+            None => Vec::new(),
+        };
         let (placed, removed) = apply(&jobs, &cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
         log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
         if !failed.is_empty() {
@@ -85,6 +166,12 @@ impl Workspace {
                 jobs.len() - placed,
                 failed.len()
             );
+        } else if services.is_none() && placed < jobs.len() {
+            log::warn!(
+                "voices: {} files have no audio in the cache. Export the voices again on the computer that made \
+                 them, after it ran the voices step for this collection and voices.toml.",
+                jobs.len() - placed
+            );
         }
         if !cfg.data.contains(&out_dir) {
             cfg.data.push(out_dir); // the highest priority
@@ -92,6 +179,15 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+/// The services that make the missing files of the voices step.
+#[derive(Clone, Copy)]
+struct Services<'a> {
+    tts: &'a dyn Tts,
+    cloner: &'a dyn Cloner,
+    /// The user allows mwpipe to give clips of the game voices to the TTS service, to clone them.
+    consent: bool,
 }
 
 /// The BSAs of `archives` (fallback-archive= of openmw.cfg) in the data directories.
@@ -370,6 +466,55 @@ mod tests {
         write_cfg(&s, &["Mod", "Pack"]);
         run(&s, &tts).unwrap();
         assert_eq!(output(&s), [("nord/m/2.mp3".to_string(), "Goodbye.".to_string())]);
+    }
+
+    /// The output of `setup` on computer A, exported and imported on computer B.
+    #[rstest]
+    fn import_puts_the_voices_of_an_export_into_place_without_tts(dir: TempDir) {
+        let a = setup(&dir.path().join("a"));
+        run(&a, &FakeTts::default()).unwrap();
+        // FakeTts gives the text as audio: make it MP3 for the import
+        for file in walk_files(&a.cache_dir.join("voices")) {
+            let audio = fs::read(&file).unwrap();
+            fs::write(&file, [b"ID3 ".as_slice(), &audio].concat()).unwrap();
+        }
+        let zip = dir.path().join("voices.zip");
+        let ws = |s: &Settings| Workspace::new(s.clone(), Options::default()).unwrap();
+        capture_logs(|| ws(&a).export_voices(zip.to_str().unwrap())).0.unwrap();
+
+        let mut b = setup(&dir.path().join("b"));
+        b.dry_run = true;
+        capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap())).0.unwrap();
+        assert!(output(&b).is_empty() && !b.cache_dir.join("voices").exists());
+        b.dry_run = false;
+        let (result, logs) = capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap()));
+        result.unwrap();
+        let expected = [("nord/m/2.mp3", "ID3 Goodbye."), ("nord/m/3.mp3", "ID3 New line.")];
+        assert_eq!(output(&b), expected.map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!(OpenMWConfig::load(&b.openmw_cfg).unwrap().data.last(), Some(&b.voices_dir()));
+        assert!(!logs.iter().any(|(_, line)| line.contains("no audio")), "{logs:?}");
+
+        // B has a line that A did not make: the import places the other files and names the gap
+        let changed = [dial("t", 0), info("2", "Goodbye.", -1, &[(b"RNAM", "Nord")]), info("4", "Other.", -1, &[])];
+        plugin(&b.mods_dir.join("Mod/Mod.esp"), &changed);
+        let (result, logs) = capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap()));
+        result.unwrap();
+        assert_eq!(output(&b).len(), 1);
+        assert!(logs.iter().any(|(_, line)| line.contains("1 files have no audio in the cache")), "{logs:?}");
+    }
+
+    #[rstest]
+    fn import_warns_about_another_voices_toml(dir: TempDir) {
+        let a = setup(&dir.path().join("a"));
+        touch(&a.cache_dir.join(format!("voices/{}.mp3", "a".repeat(64))), b"ID3");
+        touch(&a.state_dir.join("voices.json"), format!("{{\"x.mp3\": \"{}\"}}", "a".repeat(64)).as_bytes());
+        let zip = dir.path().join("voices.zip");
+        let ws = |s: &Settings| Workspace::new(s.clone(), Options::default()).unwrap();
+        capture_logs(|| ws(&a).export_voices(zip.to_str().unwrap())).0.unwrap();
+        let b = setup(&dir.path().join("b"));
+        touch(&b.config_dir.join("voices.toml"), format!("{CONFIG}model = \"other\"\n").as_bytes());
+        let logs = capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap())).1;
+        assert!(logs.iter().any(|(_, line)| line.contains("is not the same as")), "{logs:?}");
     }
 
     #[rstest]

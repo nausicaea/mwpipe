@@ -16,6 +16,7 @@ pub mod config;
 pub mod generate;
 pub mod records;
 pub mod text;
+pub mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
