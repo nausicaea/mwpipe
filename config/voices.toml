@@ -10,6 +10,7 @@ endpoint = "http://host.docker.internal:8080/v1"
 # The voice "original" (below) needs a model that clones a voice from a reference clip. For LocalAI, install
 # one first, for example: local-ai models install omnivoice-cpp-hq. OmniVoice HQ gave the closest voices in
 # listening tests. qwen3-tts-llamacpp is 3 to 5 times faster, but the voices are less close.
+name = "local"
 model = "omnivoice-cpp-hq"
 concurrency = 1          # requests at the same time. LocalAI makes the requests for one model one after the
                          # other: more than 1 does not make the step faster there.
@@ -20,10 +21,10 @@ timeout = 300            # seconds for one line
 # More servers with the same model: they share the lines (a fast server makes more). With keys, write one
 # line "name=key" for each server in secrets/tts_api_key. The name is `name`, or the host of the endpoint. A
 # line without a name is the key of the first server ([tts]).
-# [[tts.servers]]
-# endpoint = "http://sapporo.local:8080/v1"
-# name = "sapporo"
-# concurrency = 1
+[[tts.servers]]
+endpoint = "http://host.docker.internal:51437/v1"
+name = "sapporo"
+concurrency = 1
 
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed
@@ -34,7 +35,7 @@ skip_macros = ["%Name", "%Class", "%Rank", "%Faction", "%NextPCRank"]
                            # ["%Name", "%Class", "%Rank"]: skip the texts where a listed macro has no value
 player_ranks = false       # true: a file for each rank of the player for lines with %PCRank or %NextPCRank
                            # (many files)
-limit = 50                 # the most texts that one run makes (0: no limit). For a test, for example 50:
+limit = 500                # the most texts that one run makes (0: no limit). For a test, for example 50:
                            # one line of each voice first. The next run continues from the cache.
 
 # The voice for each race and sex. The race is the race ID in lower case ("dark elf", "high elf", "wood elf",

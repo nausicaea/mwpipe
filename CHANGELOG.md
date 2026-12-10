@@ -1,3 +1,13 @@
+## v1.7.0 (2026-12-10)
+
+### Feat
+
+- **cli**: make the voices step a command of its own (#70)
+- **voices**: share the voice lines between more TTS servers (#69)
+- **voices**: hand-picked reference clips, OmniVoice HQ and 12 s clips by default (#68)
+- **voices**: make a short first run with the default settings (#67)
+- **voices**: export and import the generated voices (#66)
+
 ## v1.6.1 (2026-12-09)
 
 ### Refactor
