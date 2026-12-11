@@ -160,19 +160,10 @@ impl Pipeline {
                 }
                 bail!("The archive for {} is missing. Run the download step.", module.name);
             };
-            let mod_dir = self.ws.settings.mods_dir.join(&collection_dir).join(module.dir_name());
             let spec = spec_hash(module, &self.downloads.md5(&archive)?);
             let key = module.key();
-            if let Some(previous) = manifest.mods.get(&key).filter(|p| p.spec == spec)
-                && previous.roots.iter().all(|r| r.is_dir())
-            {
-                if self.ws.options.plugins_only && !self.ws.settings.dry_run {
-                    prune_to_plugins(&previous.roots)?; // also slims installs from before this existed
-                }
-                if self.ws.options.show_options && !previous.options.is_empty() {
-                    log::info!("{}", previous.options.join("\n")); // recorded when it was installed
-                }
-                installed.insert(key, previous.clone());
+            if let Some(previous) = self.reuse_previous(&manifest, &key, &spec)? {
+                installed.insert(key, previous);
                 continue;
             }
             if module.has_patches {
@@ -182,24 +173,8 @@ impl Pipeline {
             if self.ws.settings.dry_run {
                 continue;
             }
-            let mut hints = Vec::new();
-            let roots = install_mod(
-                module,
-                &archive,
-                &mod_dir,
-                &self.ws.settings.cache_dir.join("scratch"),
-                self.ws.options.show_options.then_some(&mut hints),
-                self.ws.settings.extract_limit,
-            )?;
-            if !hints.is_empty() {
-                log::info!("{}", hints.join("\n"));
-            }
-            if self.ws.options.plugins_only {
-                prune_to_plugins(&roots)?;
-            } else if self.ws.options.lowercase_dds {
-                lowercase_textures(&mod_dir)?;
-            }
-            installed.insert(key, Installed { name: module.name.clone(), spec, roots, options: hints });
+            let mod_dir = self.ws.settings.mods_dir.join(&collection_dir).join(module.dir_name());
+            installed.insert(key, self.install_one(module, &archive, &mod_dir, spec)?);
             let mut all = manifest.clone();
             all.mods.extend(installed.clone());
             save_json(&self.ws.manifest_file, &all)?;
@@ -210,6 +185,44 @@ impl Pipeline {
             save_json(&self.ws.manifest_file, &Manifest { order: Some(order), mods: installed })?;
         }
         Ok(())
+    }
+
+    /// The earlier install of a mod, if it has the same spec hash and its data folders exist. Then the mod needs no
+    /// new install.
+    fn reuse_previous(&self, manifest: &Manifest, key: &str, spec: &str) -> Result<Option<Installed>> {
+        let Some(previous) = manifest.mods.get(key).filter(|p| p.spec == spec && p.roots.iter().all(|r| r.is_dir()))
+        else {
+            return Ok(None);
+        };
+        if self.ws.options.plugins_only && !self.ws.settings.dry_run {
+            prune_to_plugins(&previous.roots)?; // also slims installs from before this existed
+        }
+        if self.ws.options.show_options && !previous.options.is_empty() {
+            log::info!("{}", previous.options.join("\n")); // recorded when it was installed
+        }
+        Ok(Some(previous.clone()))
+    }
+
+    /// Extract the archive of a mod into `mod_dir`, with the options of the run.
+    fn install_one(&self, module: &Mod, archive: &Path, mod_dir: &Path, spec: String) -> Result<Installed> {
+        let mut hints = Vec::new();
+        let roots = install_mod(
+            module,
+            archive,
+            mod_dir,
+            &self.ws.settings.cache_dir.join("scratch"),
+            self.ws.options.show_options.then_some(&mut hints),
+            self.ws.settings.extract_limit,
+        )?;
+        if !hints.is_empty() {
+            log::info!("{}", hints.join("\n"));
+        }
+        if self.ws.options.plugins_only {
+            prune_to_plugins(&roots)?;
+        } else if self.ws.options.lowercase_dds {
+            lowercase_textures(mod_dir)?;
+        }
+        Ok(Installed { name: module.name.clone(), spec, roots, options: hints })
     }
 }
 
