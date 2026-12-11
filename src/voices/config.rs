@@ -439,7 +439,7 @@ mod tests {
     fn servers_follow_the_first_server() {
         let cfg = VoiceConfig::parse(
             "[tts]\nendpoint = \"http://host.docker.internal:8080/v1/\"\nconcurrency = 2\n\
-             [[tts.servers]]\nendpoint = \"http://Sapporo.local:8080/v1\"\n\
+             [[tts.servers]]\nendpoint = \"http://Federated.local:8080/v1\"\n\
              [[tts.servers]]\nendpoint = \"https://user@[::1]:9000/v1\"\nname = \"gpu\"\nconcurrency = 0\n",
         )
         .unwrap();
@@ -449,7 +449,7 @@ mod tests {
             servers,
             [
                 ("host.docker.internal", "http://host.docker.internal:8080/v1", 2),
-                ("federated.local", "http://Sapporo.local:8080/v1", 1),
+                ("federated.local", "http://Federated.local:8080/v1", 1),
                 ("gpu", "https://user@[::1]:9000/v1", 1),
             ]
         );

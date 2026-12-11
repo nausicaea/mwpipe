@@ -447,8 +447,8 @@ mod tests {
 
     #[rstest]
     #[case::one_key("k1\n", Some("k1"), &[])]
-    #[case::named("# servers\nlocal = k1\n\nfederated=k2\n", None, &[("local", "k1"), ("sapporo", "k2")])]
-    #[case::both("k1\nfederated=k2", Some("k1"), &[("sapporo", "k2")])]
+    #[case::named("# servers\nlocal = k1\n\nfederated=k2\n", None, &[("local", "k1"), ("federated", "k2")])]
+    #[case::both("k1\nfederated=k2", Some("k1"), &[("federated", "k2")])]
     fn tts_key_file_lines(#[case] text: &str, #[case] first: Option<&str>, #[case] named: &[(&str, &str)]) {
         let keys = TtsKeys::parse(text).unwrap();
         assert_eq!(keys.first.as_deref(), first);
