@@ -1,7 +1,7 @@
 # Research note: replace tes3cmd with a cleaner in Rust
 
 Status: not planned. Date: 2026-12-08. This note records the research. The maintainer decided to keep
-tes3cmd for now. If this changes, write an ADR (ADR 0001 says that mwpipe runs the tools as subprocesses).
+tes3cmd for now. If this changes, write an ADR (ADR-0001 says that mwpipe runs the tools as subprocesses).
 
 ## Question
 
@@ -83,7 +83,7 @@ Estimate: 600–900 lines of Rust with the tests. No new crate is necessary.
   plugins, but not the full variety of real mods.
 - **The `clean` step is optional and off by default.** Thus the gain in behaviour is for few users, but all
   users get the smaller image.
-- **ADR 0001** says that mwpipe runs the tools as subprocesses. A cleaner in Rust needs a new ADR.
+- **ADR-0001** says that mwpipe runs the tools as subprocesses. A cleaner in Rust needs a new ADR.
 
 ## Alternatives
 
@@ -96,7 +96,7 @@ Estimate: 600–900 lines of Rust with the tests. No new crate is necessary.
 
 ## Procedure if the decision changes
 
-1. Write an ADR that changes ADR 0001 for tes3cmd.
+1. Write an ADR that changes ADR-0001 for tes3cmd.
 2. Write the cleaner as a separate mode first (for example `--clean-with mwpipe`). Keep tes3cmd as the default.
 3. Compare the output of both cleaners on a real installation: the same records removed, and byte-for-byte the
    same plugins. Record each difference and its reason.

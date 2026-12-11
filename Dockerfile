@@ -82,7 +82,7 @@ WORKDIR /build
 # The same Rust version as CI. Renovate updates rust-toolchain.toml; the base image gives only rustup and the C tools.
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
-COPY Cargo.toml Cargo.lock README.md LICENSE ./
+COPY Cargo.toml Cargo.lock README.md UNLICENSE ./
 COPY data data
 COPY src src
 # Cache mounts keep the crate registry and the compiled dependencies between local builds, so a change

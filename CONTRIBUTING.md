@@ -28,7 +28,8 @@ mwpipe is a Rust program. It runs in Docker.
    ./mwpipe.sh --help
    ```
 
-Use `--dry-run` to see the changes to `openmw.cfg` before mwpipe writes them.
+Use `--dry-run` to see the changes to `openmw.cfg` before mwpipe writes them. The Docker build keeps the
+compiled dependencies in a BuildKit cache. `docker builder prune` deletes this cache.
 
 ## Procedure: do the checks before a pull request
 
@@ -56,7 +57,19 @@ Use `--dry-run` to see the changes to `openmw.cfg` before mwpipe writes them.
    cargo audit --deny warnings
    ```
 
-CI does the same checks. It also builds the image for linux/amd64 and linux/arm64.
+CI does the same checks. It also builds the image. A pull request does not publish the image.
+
+## Dependency updates
+
+The external versions are in annotated `ARG` lines in the `Dockerfile`. Renovate updates them, the Rust
+version and the crates (`renovate.json5`). `tes3cmd` is pinned to a commit. The Alpine packages are not
+pinned: the digest of the base image changes them.
+
+When Renovate changes the version of GOCoverify, Lumenaire or 7-Zip, the `renovate-hashes` workflow adds a
+commit with the new SHA-256 values. It changes only the values of the tool whose version changed. If the zip
+of an unchanged version changes, the build stops. To get the values by hand, run
+`docker/fetch-gitlab-tool.sh --print-sha256 NAME VERSION`. The same workflow sets the date and the hashes of
+the mlox rules in `data/mlox-rules.txt` (ADR-0010).
 
 ## Commit messages
 
@@ -90,6 +103,7 @@ You can use `pipx run --spec commitizen cz commit` to write the message.
 
 - Add tests for each change. Add a test for each security control.
 - Do not add real API keys or personal data to the repository. Use synthetic test data.
-- Pin each external tool in the `Dockerfile` by commit or by SHA-256. Renovate updates them.
-- Write the documentation in ASD-STE100 (Simplified Technical English).
-- A contribution is in the public domain, as the rest of the project ([LICENSE](LICENSE)).
+- Pin each external tool in the `Dockerfile` by commit or by SHA-256.
+- Write the documentation in ASD-STE100 (see [docs/writing-style.md](docs/writing-style.md)).
+- Write an ADR for each important decision (see [docs/adr](docs/adr/README.md)).
+- A contribution is in the public domain, as the rest of the project ([UNLICENSE](UNLICENSE)).

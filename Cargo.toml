@@ -7,7 +7,7 @@ description = "Install a Nexus Mods collection for OpenMW and run delta_plugin, 
 license = "Unlicense"
 readme = "README.md"
 repository = "https://github.com/nausicaea/mwpipe"
-include = ["src/**", "data/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+include = ["src/**", "data/**", "Cargo.toml", "Cargo.lock", "README.md", "UNLICENSE"]
 
 [[bin]]
 name = "mwpipe"

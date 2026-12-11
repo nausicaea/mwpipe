@@ -84,7 +84,7 @@ fn extra(var: &str) -> Vec<String> {
     std::env::var(var).ok().and_then(|v| shlex::split(&v)).unwrap_or_default()
 }
 
-/// Sort the load order with plox and the pinned mlox rules of `source` (ADR 0010).
+/// Sort the load order with plox and the pinned mlox rules of `source` (ADR-0010).
 pub fn plox_sort(
     runner: &dyn Runner,
     cfg: &Path,

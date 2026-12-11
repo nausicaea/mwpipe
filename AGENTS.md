@@ -17,8 +17,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 2. Read the related section of [README.md](README.md). It is the user documentation.
 3. Read [SECURITY.md](SECURITY.md) before you change the archive extraction, the Nexus client or the
    container settings.
-4. Read the decision records in [docs/adr/](docs/adr/README.md) before you propose a large change. Follow
-   the procedures there to add or change a decision.
+4. Read the decision records in [docs/adr/](docs/adr/README.md) before you propose a large change.
 
 ## Structure
 
@@ -31,14 +30,15 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `src/collection.rs`, `src/json.rs` | `collection.json`, `overrides.json` and the serde helpers for them. |
 | `src/archives.rs`, `src/install.rs`, `src/fomod.rs` | Extraction, data folders and FOMOD installers. |
 | `src/openmw_cfg.rs`, `src/tools.rs`, `src/textures.rs` | `openmw.cfg`, the external tools and the texture report. |
-| `src/mlox.rs` | The pinned mlox rules for plox (ADR 0010): download and SHA-256 check. |
+| `src/mlox.rs` | The pinned mlox rules for plox (ADR-0010): download and SHA-256 check. |
 | `src/tes3.rs` | The reader for TES3 plugins (the header record, the records and the sub-records). |
 | `src/bsa.rs` | The reader for TES3 BSA archives (the file names and the file contents). |
-| `src/voices/` | The voices step: dialogue records, the plan, the text, the TTS client, the output, the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`), and `voices export`/`voices import` (`transfer.rs`) (ADR 0011). |
+| `src/voices/` | The voices step: dialogue records, the plan, the text, the TTS client, the output, the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`), and `voices export`/`voices import` (`transfer.rs`) (ADR-0011). |
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util/`, `src/settings.rs` | Errors, logging, paths, files, JSON files, URLs (one file for each; `util/mod.rs` re-exports all items); the settings and their defaults. |
-| `tests/architecture.rs` | The rules for the dependencies between the modules (ADR 0009). Add a rule when you add a boundary. |
+| `tests/architecture.rs` | The rules for the dependencies between the modules (ADR-0009). Add a rule when you add a boundary. |
 | `src/testutil.rs` | Test helpers: `FakeClient` (no network), the fixture `dir`, `pipeline()`, `make_zip()`. |
+| `tests.rs` in a module folder | The unit tests of that module. |
 | `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `compose.yaml`, the `Dockerfile` and the workflows. |
 | `data/` | Files that the binary contains (Lumenaire defaults, fallback keys, the pin of the mlox rules). |
 | `modlists/`, `config/` | The mod lists of the maintainer and the example configuration. |
@@ -55,15 +55,13 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 - Write a test that checks one function with several inputs as an rstest table: `#[rstest]` with `#[case]`
   (or `#[values]`). Use the fixture `testutil::dir` for a temporary directory.
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
-- Write `--help` text, log messages and documentation in ASD-STE100 (Simplified Technical English).
+- Write `--help` text and log messages in ASD-STE100, as the documentation.
 - Update `README.md` when you change the behaviour that a user sees.
 
 ## Procedure: complete a change
 
-1. Do the checks of CONTRIBUTING.md ("Procedure: do the checks before a pull request").
-2. Make sure that all checks pass without warnings.
-3. Write the commit message as a Conventional Commit.
-4. Do not change the version number or `CHANGELOG.md`. The maintainer does this with `cz bump`.
+1. Do the checks of CONTRIBUTING.md. Make sure that they pass without warnings.
+2. Do not change the version number or `CHANGELOG.md`. The maintainer does this with `cz bump`.
 
 ## Old names
 

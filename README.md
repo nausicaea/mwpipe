@@ -223,14 +223,7 @@ change the limit, use `--extract-limit GIB` or set `MWPIPE_EXTRACT_LIMIT` in `.e
 an install needs this space twice: in the cache volume and in `ModData`. The same limit applies to
 the size of one download. A download also stops when it gets no data for 120 seconds.
 
-The Dockerfile pins each tool: delta_plugin and plox by git commit, GOCoverify and Lumenaire by the
-SHA-256 of each zip, and 7-Zip by the SHA-256 of each release file. Renovate updates the tags and the
-commits. When Renovate changes the version of GOCoverify, Lumenaire or 7-Zip, the `renovate-hashes` workflow adds a commit with the new SHA-256
-values to the Renovate branch and starts the Docker build. The workflow changes only the values of a
-tool whose version changed. If the zip of an unchanged version changes, the build stops. To get the
-values of GOCoverify and Lumenaire by hand, run `docker/fetch-gitlab-tool.sh --print-sha256 NAME VERSION`. Renovate
-also updates the commit of the mlox rules in `data/mlox-rules.txt`. The same workflow then sets the date
-and the SHA-256 values of the rules files.
+The `Dockerfile` pins each tool by git commit or by SHA-256 (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 mwpipe follows a redirect only to HTTPS. It does not send the key again after a redirect to a
 different host. Error messages and log messages do not show the query of a URL, because the query of a
@@ -462,7 +455,6 @@ size of the audio must be less than `--extract-limit`. You can import again afte
 import removes the files that the plan no longer has, as the voices step does.
 
 ## Layout
-## Layout
 
 ```
 $OPENMW_DATA_DIR/
@@ -570,64 +562,14 @@ The light settings are in `config/lumenaire.toml`.
 
 ## Development
 
-To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents also read [AGENTS.md](AGENTS.md).
-To report a vulnerability, read [SECURITY.md](SECURITY.md).
-The design decisions and their reasons are in [docs/adr/](docs/adr/README.md), one record for each decision.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents also read [AGENTS.md](AGENTS.md). The design decisions
+are in [docs/adr/](docs/adr/README.md). To report a vulnerability, read [SECURITY.md](SECURITY.md).
 
-mwpipe is a Rust program. `rust-toolchain.toml` pins the Rust version of CI and of the Docker build, and
-rustup installs it automatically. The Docker image contains a static musl binary.
-The Docker build keeps the compiled dependencies in a BuildKit cache, so a change in `src/` compiles
-only mwpipe. `docker builder prune` deletes this cache.
+## Releases
 
-```sh
-cargo install --path .                      # installs mwpipe in ~/.cargo/bin
-cargo test                                  # offline
-cargo fmt --check && cargo clippy --all-targets -- -D warnings
-```
-
-Code map (`src/`):
-
-| File | Contents |
-| --- | --- |
-| `main.rs` | the binary: arguments; it declares the modules |
-| `settings.rs` | paths and secrets |
-| `nexus/` | Nexus API (`http.rs`: requests, redirects, downloads) |
-| `modlist.rs`, `publish/` | change a mod list to a collection (`resolve.rs`, `manifest.rs`) |
-| `archives.rs` | extraction |
-| `install.rs` | detection of data folders |
-| `fomod.rs` | FOMOD |
-| `collection.rs` | collection.json and mod order |
-| `openmw_cfg.rs` | config file |
-| `textures.rs` | missing texture report |
-| `tes3.rs` | reader for TES3 plugins (records and sub-records) |
-| `bsa.rs` | reader for TES3 BSA archives (file names and contents) |
-| `voices/` | voices step: dialogue records (`records.rs`), plan (`mod.rs`), text (`text.rs`), TTS and output (`generate.rs`), `voices.toml` (`config.rs`), the voice `original` (`cloning.rs`, `audio.rs`), export and import (`transfer.rs`) |
-| `tools.rs` | external tools |
-| `pipeline/` | fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`) |
-| `downloads.rs` | the downloads cache: MD5 values and duplicates |
-| `json.rs` | serde helpers for JSON with mixed types |
-| `util/` | shared helpers: one file for each concern (errors, logging, paths, files, JSON files, URLs) |
-
-The unit tests are next to the code (in a module folder: `tests.rs`). `tests/scripts.rs` tests the shell scripts, the workflows and the
-container settings. `tests/architecture.rs` tests the dependencies between the modules (ADR 0009). The built-in Lumenaire defaults and the fallback key list are in `data/`.
-
-## Dependency updates and releases
-
-The external versions are in annotated `ARG` lines in the `Dockerfile`. Renovate updates them
-(`renovate.json5`, `config:best-practices`). Renovate also updates the Rust version in `rust-toolchain.toml`
-and the crates in `Cargo.toml` and `Cargo.lock`. `tes3cmd` is pinned to a `master` commit. The Alpine
-packages are not pinned on purpose. The digest of the base image changes them.
-
-`.github/workflows/docker.yml` does these tasks:
-
-- It runs the tests and `cargo audit` (RustSec advisories).
-- It builds for linux/amd64 and linux/arm64.
-- On a push to `main` and on `vX.Y.Z` tags, it publishes a multi-arch image to
-  `ghcr.io/<owner>/<repo>` with provenance attestation.
-- On `vX.Y.Z` tags, it signs the image with [cosign](https://github.com/sigstore/cosign)
-  (keyless, Sigstore). Images from `main` are not signed.
-
-A pull request only builds the image.
+Each push to `main` and each `vX.Y.Z` tag publishes a multi-arch image (linux/amd64, linux/arm64) to
+`ghcr.io/<owner>/mwpipe`, with a provenance attestation. Only the images of tags are signed, with
+[cosign](https://github.com/sigstore/cosign) (keyless).
 
 To verify the signature of a release image, use this command:
 
@@ -642,5 +584,4 @@ To verify the provenance attestation, use `gh attestation verify oci://ghcr.io/<
 ## License
 
 This project is in the public domain. You can copy, change, publish, use, sell and distribute
-it for all purposes, with no conditions. For the full text, see [`LICENSE`](LICENSE)
-([The Unlicense](https://unlicense.org/)).
+it for all purposes, with no conditions. For the full text, see [UNLICENSE](UNLICENSE).

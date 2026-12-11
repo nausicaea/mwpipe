@@ -1,4 +1,4 @@
-//! The mlox rules for plox, pinned to a commit of DanaePlays/mlox-rules (ADR 0010).
+//! The mlox rules for plox, pinned to a commit of DanaePlays/mlox-rules (ADR-0010).
 //!
 //! plox downloads the newest rules each time it runs, and it does not verify them. mwpipe runs plox with
 //! `--no-download` and gives it the rules of the commit in `data/mlox-rules.txt`. mwpipe downloads these

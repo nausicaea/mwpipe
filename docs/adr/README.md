@@ -1,9 +1,22 @@
 # Architecture decision records
 
-This folder records the design decisions of mwpipe and the reasons for them. Each decision is one file (an
-architecture decision record, ADR). Read the records before you propose a large change.
+An ADR records one important decision, the context and the consequences. Read the records before you
+propose a large change.
 
-| ADR | Decision | Status |
+## Procedure: add an ADR
+
+1. Copy `0000-template.md`. Give the file the next number and a short name.
+2. Write the context, the options and the decision. Set the status to "Proposed".
+3. Add a row to the index below.
+4. Add the ADR in the same pull request as the change that it describes.
+5. When the maintainer accepts the pull request, set the status to "Accepted".
+
+Do not change an accepted decision. If a decision changes, write a new ADR. Then set the status of the old
+ADR to "Superseded by ADR-NNNN".
+
+## Index
+
+| ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-run-tools-as-subprocesses.md) | Run the post-processing tools as subprocesses | Accepted |
 | [0002](0002-keep-mwpipe.md) | Keep mwpipe, and do not replace it with an existing mod manager | Accepted |
@@ -15,17 +28,5 @@ architecture decision record, ADR). Read the records before you propose a large 
 | [0008](0008-keep-plox.md) | Keep plox, and do not replace it with libloot | Accepted |
 | [0009](0009-module-boundaries.md) | Make the module boundaries clear, and do not use the full DDD patterns | Accepted |
 | [0010](0010-pinned-mlox-rules.md) | Pin the mlox rules of plox to a commit | Accepted |
-| [0011](0011-voices-step.md) | Make voice files for Voices of Vvardenfell in an optional step, with a TTS service of the user | Accepted |
-
-## Procedure: add a decision
-
-1. Copy [template.md](template.md) to `NNNN-short-title.md`. Use the next free number.
-2. Fill in the sections. Write in ASD-STE100 (Simplified Technical English).
-3. Add a row to the table above.
-4. Add the record in the same pull request as the change that it describes, if there is a change.
-
-## Procedure: change a decision
-
-1. Do not delete a record, and do not change its decision.
-2. Write a new record for the new decision. In its "Status" section, write "Supersedes ADR NNNN".
-3. In the old record, set the status to "Superseded by ADR MMMM". Update the table above.
+| [0011](0011-voices-step.md) | Make voice files for Voices of Vvardenfell in an optional step | Accepted |
+| [0012](0012-record-architecture-decisions.md) | Record the architecture decisions in the MADR format | Accepted |
