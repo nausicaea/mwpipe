@@ -1,3 +1,9 @@
+## v1.7.1 (2026-12-11)
+
+### Fix
+
+- remove references to a hostname and replace them with a more descriptive name
+
 ## v1.7.0 (2026-12-10)
 
 ### Feat
