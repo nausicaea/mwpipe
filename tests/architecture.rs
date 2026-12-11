@@ -1,4 +1,4 @@
-//! Tests for the dependencies between the modules (ADR 0009).
+//! Tests for the dependencies between the modules (ADR-0009).
 //!
 //! Each case gives a module and the modules that it must not use. The test reads the source files of the
 //! module and finds each `crate::name` path.
@@ -73,7 +73,7 @@ fn module_does_not_use(#[case] module: &str, #[case] forbidden: &[&str]) {
             errors.push(format!("{} uses crate::{name}", file.display()));
         }
     }
-    assert!(errors.is_empty(), "forbidden module dependencies (ADR 0009):\n{}", errors.join("\n"));
+    assert!(errors.is_empty(), "forbidden module dependencies (ADR-0009):\n{}", errors.join("\n"));
 }
 
 /// `publish` uses the install flow only through `pipeline::run_collection` and `pipeline::Workspace`.
@@ -89,5 +89,5 @@ fn module_does_not_name(#[case] module: &str, #[case] forbidden: &[&str]) {
             }
         }
     }
-    assert!(errors.is_empty(), "forbidden names (ADR 0009):\n{}", errors.join("\n"));
+    assert!(errors.is_empty(), "forbidden names (ADR-0009):\n{}", errors.join("\n"));
 }

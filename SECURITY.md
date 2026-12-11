@@ -39,12 +39,11 @@ controls (the details are in [README.md](README.md), "Input and secrets"):
 - The container runs as the user, with a read-only root filesystem, no capabilities and
   `no-new-privileges`. Only the mounted folders are writable.
 - The `Dockerfile` pins each tool by git commit or by SHA-256. CI runs `cargo audit`.
-- Release images are signed with cosign (keyless) and have a provenance attestation.
+- Release images are signed with cosign (keyless) and have a provenance attestation (see README.md, "Releases").
 
 ## Recommendations for users
 
 1. Keep the API key in `secrets/nexus_api_key` with mode `0600`, or let mwpipe prompt for it.
 2. Do not put the key into `.env` or into the shell history.
-3. Use a release image and verify its signature (see [README.md](README.md), "Dependency updates and
-   releases").
+3. Use a release image and verify its signature (see [README.md](README.md), "Releases").
 4. Update mwpipe regularly.

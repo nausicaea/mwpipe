@@ -1,7 +1,7 @@
 # Design note: the `voices` step
 
 Status: implemented in `src/voices/` and `src/pipeline/voices.rs` (the reader is `src/tes3.rs`), except the
-sections marked "Later". The decision is [ADR 0011](../adr/0011-voices-step.md).
+sections marked "Later". The decision is [ADR-0011](../adr/0011-voices-step.md).
 
 ## Purpose
 
