@@ -1,0 +1,215 @@
+# Voices (optional)
+
+This guide is part of the user documentation of mwpipe. The [README](../README.md) gives the installation,
+the other commands and the input files.
+
+The command `voices` makes voice files for the dialogue lines that have none. Kezyma's
+[Voices of Vvardenfell](https://www.nexusmods.com/morrowind/mods/52279) (VoV) plays them.
+mwpipe distributes no audio and no voices: your own TTS service makes the files on your computer.
+
+Requirements:
+
+- OpenMW 0.51 or later, and VoV in the collection (with `Voices of Vvardenfell.omwscripts` in the load order).
+  Without VoV, the step stops with an error.
+- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
+  (`response_format: "mp3"`), for example LocalAI,
+  TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server.
+- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). A voice is
+  `original` (see [Original voices](#original-voices)) or a voice that your server knows. The step makes one
+  line alone first (an error of the server then stops the step at once), then one line for each voice. If the server rejects a voice, the step stops and shows the entries of
+  `voices.toml` that use it.
+- If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
+  [Input and secrets](../README.md#input-and-secrets)). Do not put the key in `voices.toml`. For more servers, see
+  [More TTS servers](#more-tts-servers). LocalAI reads its own keys
+  only from `LOCALAI_API_KEY` (or `--api-keys`). The example `localai` service has no key and publishes no
+  port: only the containers of the compose project can reach it.
+
+```sh
+docker compose --profile tts up -d localai       # optional: the example LocalAI service
+./mwpipe.sh --dry-run voices                     # count the lines and characters, make nothing
+./mwpipe.sh voices                               # make the files (the same as 'voices generate')
+./mwpipe.sh voices --progress                    # ... with a progress bar
+```
+
+Up to mwpipe 1.6, the step was a part of `run` (`run --voices`, `run --steps voices`), and the transfer
+commands were `export-voices` and `import-voices`. These forms still work, but they log a warning. A later
+version removes them.
+
+The step does these things:
+
+1. It reads the dialogue lines, NPCs and creatures of the load order.
+2. It finds the speakers of each line. For each speaker, it finds the file that VoV plays (the same lookup order as VoV).
+   Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
+3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
+   An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
+4. It writes the MP3 files of the server to `GeneratedVoices/`, the last `data=` entry. OpenMW plays MP3 files
+   with all sample rates and bit rates. A line fails if the server sends a different format.
+
+The step keeps the audio in the cache, thus a second run sends only new or changed lines.
+With `--progress`, the step shows a progress bar while it makes the audio: the number of texts, the rate and the
+time that is left. The bar shows only on a terminal. If you also send the output to a file (for example with
+`tee`), the file gets the bar updates too. Without the bar, the log gives the count after each 100 texts.
+For a test run, set `limit` in `[lines]` (for example `limit = 50`): the step then makes at most that many
+texts, with one line of each voice first. The next run continues from the cache.
+
+The step takes a long time: a complete Morrowind collection has more than 50,000 texts, and a TTS model that
+clones voices can need many seconds for one text. Thus the defaults of `voices.toml` make a short first run:
+
+- `greetings_only = true` in `[lines]`: only the greetings. VoV's greetings-only mode needs no more. Set `false`
+  to make all lines.
+- `player_ranks = false` in `[lines]`: no files for each rank of the player (see below).
+- `model = "omnivoice-cpp-hq"` in `[tts]`: OmniVoice HQ, the model that gave the closest voices in listening
+  tests (Dark Elf and Khajiit men). It needs about 13 s for one line on an AMD RX 6600 (Vulkan) and about 32 s on
+  an Apple M4. `qwen3-tts-llamacpp` (Qwen3-TTS) needs 3 to 5 s, but its voices are less close.
+- `reference_seconds = 12` in `[cloning]`: the clip of a cloned voice (see below). A shorter clip makes each line
+  faster; in blind tests, 20 seconds did not sound better.
+- `concurrency = 1` in `[tts]`: LocalAI makes the requests for one model one after the other. More requests at
+  the same time do not make the step faster there.
+
+A change of `model` makes all files again, because the model is part of the cache key.
+
+## More TTS servers
+
+The step can use more than one TTS server at the same time, for example LocalAI on this computer and LocalAI on
+a second computer of your network. Each server needs the same `model`. Add each other server to
+`config/voices.toml`:
+
+```toml
+[tts]
+endpoint = "http://host.docker.internal:8080/v1"   # the first server
+model = "omnivoice-cpp-hq"
+
+[[tts.servers]]
+endpoint = "http://federated.local:8080/v1"
+# name = "federated"   # default: the host name of the endpoint
+# concurrency = 1
+```
+
+All servers take their lines from one queue: when a server is free, it takes the next line. Thus a fast server
+makes more lines than a slow one, and you do not set a share. Each server gets its own LocalAI voice profiles
+(`method = "localai"`): mwpipe makes them on each server and keeps them in `state/voice-profiles.json`, for
+each endpoint.
+
+If a server does not answer at the start, the step logs a warning and uses the other servers. If a server stops
+during the step, its line goes back to the queue and the other servers make it. The step stops only if no
+server answers.
+
+The keys go in `secrets/tts_api_key`, one line for each server, as `name=key`. The name is the `name` of the
+server, or the host name of its endpoint. A line without a name is the key of the first server (`[tts]`).
+Thus an old file with one key stays correct. mwpipe sends each key only to its server.
+
+```text
+federated.local=lai-...
+host.docker.internal=lai-...
+```
+
+The second computer must accept connections from your network: start LocalAI there with an address such as
+`0.0.0.0:8080`, not `127.0.0.1:8080`, and give it an API key. If the mwpipe container cannot find a `.local`
+host name, use the IP address of the computer in `endpoint`, and set `name` to the name of its key.
+
+On an AMD GPU, LocalAI can choose the ROCm build of a backend, also for a GPU that ROCm does not support (for
+example the RX 6600). If the model does not load, install the Vulkan build (`vulkan-omnivoice-cpp`) in LocalAI
+and set `backend: vulkan-omnivoice-cpp` in the configuration of the model.
+
+Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
+removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
+whose speaker it cannot find. It removes `%PCName` from the text. It replaces `%Name`, `%Race`, `%Class`,
+`%Faction` and `%Rank` with the names of the game if it knows them from the speaker: one character, the race of
+the file, or the conditions of the line. It replaces the other text macros with the values of `[macros]` in
+`config/voices.toml`. The log lists the macros that have no value (thus mwpipe removes them), with the number of
+lines and an example line. Add a value for them to `[macros]` if a sentence is not complete without them. A line
+for all factions that names `%Faction` gets one file for each faction (VoV finds it in the faction directory). To
+skip the texts where mwpipe cannot fill a macro, list the macro in `skip_macros` in `[lines]`, for example
+`skip_macros = ["%Name", "%Class", "%Rank"]`. VoV then shows only the text of these lines. `skip_macros = true`
+skips all lines with macros. A line with `%PCRank` or `%NextPCRank` (for example a promotion) gets one file for
+each rank of the player in the faction of the speaker, with the correct rank names, if you set
+`player_ranks = true` in `[lines]`. The log gives the number of these files. Without it (the default), VoV shows
+only the text of these lines.
+
+VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
+The design is in [docs/design/voices.md](design/voices.md).
+
+## Original voices
+
+The voice `original` (the default of the example `voices.toml`) makes the new lines sound like the voice
+actors of the game. The TTS model must clone a voice from a reference clip, for example OmniVoice HQ
+(`omnivoice-cpp-hq` in LocalAI) or Qwen3-TTS (`qwen3-tts-llamacpp`). You do not set up voices on the server. mwpipe does these things:
+
+1. It finds the voiced lines of the game: their sound files (`Sound/Vo/...`, loose or in a BSA) and their words.
+   A line for a race and sex gives a clip of that voice. A line for one character, or a `Say` in the script of
+   one character, gives a clip of that character.
+2. It joins some of these clips into one WAV clip (24 kHz, mono) of about `reference_seconds` seconds
+   (default 12), with their words as the transcript. The greetings come first, because they have the normal
+   speaking voice. Then come the lines of scripts and the other topics, and the attack and flee shouts last.
+   mwpipe does not use the cries of pain (Hit) and the quiet mumbling (Idle).
+3. It gives the clip to the TTS service, with the `method` of `[cloning]`:
+   - `localai`: a LocalAI voice profile (`POST /api/voice-profiles`). mwpipe keeps the profiles in
+     `state/voice-profiles.json` and makes a new one only if the clip changes or the server lost it.
+   - `directory`: `<name>.wav` and `<name>.txt` in a folder that the server reads. `compose.yaml` mounts
+     `TTS_REFERENCE_DIR` (default `./references`) at `/references`. Give your server the same folder.
+   - `inline`: the clip in each speech request, in JSON fields that you set in `[cloning.fields]`.
+
+With `unique_actors = true`, each character with voice files of its own (for example Vivec or Dagoth Ur)
+gets its own voice and its own actor directory. A clone of a short clip is weak: a character with less than
+`unique_min_seconds` (default 10) of usable voice files keeps the voice of its race and sex. An entry in
+`[actors]` replaces that voice; `"original"` there has no minimum. A race from a
+mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
+
+In blind listening tests with OmniVoice HQ and eight voices, the automatic clip did well: it was better than
+clips of other lines that rules picked, and 12 seconds of it sounded the same as 20 seconds. Each line takes about
+a third less time with 12 seconds. If a voice sounds wrong to you, pick its lines yourself in
+`[cloning.references]`: the name of the reference ("race/sex", or the actor ID of a character) and the sound
+files of voiced lines of the game, relative to `Sound`. For example, these lines gave a rougher Dark Elf voice
+and a more Khajiit-like voice than the automatic clip, in a listening test that was not blind:
+
+```toml
+[cloning.references]
+"dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
+"khajiit/m" = ['Vo\k\m\Hlo_KM017.mp3', 'Vo\k\m\Hlo_KM027.mp3', 'Vo\k\m\Hlo_KM011.mp3']
+```
+
+Use single quotes for paths with `\`, or write them with `/`. A file can be a line of any voice of the load
+order, loose or in a BSA. mwpipe takes the words of each line from the game, and uses the files in the given
+order. `reference_seconds` does not apply; the clip can have at most 60 seconds. A character in
+`[cloning.references]` gets its own voice also if its clip is shorter than `unique_min_seconds`. The step stops
+if a file is not a usable voiced line (a greeting, a topic or a `Say` in a script, with 3 or more words and no
+text macros), or if the files give less than 3 seconds of audio. A new clip makes the lines of that voice again.
+
+Some characters have more than one actor ID, for example `svenja snow-song` and `svenja_outside`. NPCs with
+voice files and the same name, race and sex share one voice, and mwpipe makes each of their texts one time.
+
+The step sends clips of the game voices to your TTS service only after you allow it: set
+`VOICE_CLONING_CONSENT=yes` in `.env`. Set it only if you have the right to clone these voices. mwpipe
+distributes no clip and no generated audio. The cache key of a line uses the hash of the clip, thus the method
+does not change the cache, and a different clip makes the lines again.
+
+## Move the voices to another computer
+
+You can make the voices on one computer (for example, a computer with a GPU for the TTS model) and play on
+a different computer. `voices export` writes the audio of the last `voices` run to a ZIP file.
+`voices import` puts that audio into the cache of the other computer, then puts the files into
+`GeneratedVoices/` and adds it to `openmw.cfg`, as the voices step does. The import does not use a TTS
+service and does not need `VOICE_CLONING_CONSENT`.
+
+1. On the computer with the TTS service, run the voices step, then export the files:
+
+   ```sh
+   ./mwpipe.sh voices
+   ./mwpipe.sh voices export - > voices.zip
+   ```
+
+2. Copy `voices.zip` and `config/voices.toml` to the other computer.
+3. On the other computer, install the same collection, then import the files:
+
+   ```sh
+   ./mwpipe.sh --dry-run voices import - < voices.zip   # count the files, write nothing
+   ./mwpipe.sh voices import - < voices.zip
+   ```
+
+`-` is stdout for the export and stdin for the import. Outside Docker, you can also give a file path.
+The step finds the audio of a line by the model, the voice and the text. Thus the two computers must have the
+same collection (the same load order) and the same `voices.toml`. The import tells you if the `voices.toml` in
+the ZIP file is not the same as yours, and it gives the number of files that have no audio. The import keeps
+the files that are already in the cache, and it skips each entry that is not an MP3 file of mwpipe. The total
+size of the audio must be less than `--extract-limit`. You can import again after each new export: the
+import removes the files that the plan no longer has, as the voices step does.

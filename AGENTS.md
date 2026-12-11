@@ -14,7 +14,8 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 ## Read before you change the code
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md), especially the section "Rules".
-2. Read the related section of [README.md](README.md). It is the user documentation.
+2. Read the related section of [README.md](README.md) or, for the voices step, of
+   [docs/voices-guide.md](docs/voices-guide.md). They are the user documentation.
 3. Read [SECURITY.md](SECURITY.md) before you change the archive extraction, the Nexus client or the
    container settings.
 4. Read the decision records in [docs/adr/](docs/adr/README.md) before you propose a large change.
@@ -24,7 +25,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | The binary: it declares the modules. Arguments (clap): the doc comments are the `--help` text. |
-| `src/pipeline/` | `Pipeline`, `Workspace` and the driver `run` (`mod.rs`), fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`). |
+| `src/pipeline/` | `Pipeline`, `Workspace` and the driver `run` (`mod.rs`), fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`, the reference clips in `voices/references.rs`). |
 | `src/downloads.rs` | `DownloadCache`: the archives in the downloads directory, the MD5 cache and the removal of duplicates. |
 | `src/nexus/` | The Nexus APIs (v1, v3, GraphQL) behind the trait `Nexus`; HTTP and downloads in `http.rs`. |
 | `src/collection.rs`, `src/json.rs` | `collection.json`, `overrides.json` and the serde helpers for them. |
@@ -33,7 +34,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `src/mlox.rs` | The pinned mlox rules for plox (ADR-0010): download and SHA-256 check. |
 | `src/tes3.rs` | The reader for TES3 plugins (the header record, the records and the sub-records). |
 | `src/bsa.rs` | The reader for TES3 BSA archives (the file names and the file contents). |
-| `src/voices/` | The voices step: dialogue records, the plan, the text, the TTS client, the output, the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`), and `voices export`/`voices import` (`transfer.rs`) (ADR-0011). |
+| `src/voices/` | The voices step: dialogue records (`records.rs`), the plan (`plan.rs`), the jobs and their texts (`jobs.rs`, `text.rs`), the TTS client and the output (`generate.rs`), the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`; the client for the cloning server in `cloning/http.rs`), and `voices export`/`voices import` (`transfer.rs`) (ADR-0011). |
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util/`, `src/settings.rs` | Errors, logging, paths, files, JSON files, URLs (one file for each; `util/mod.rs` re-exports all items); the settings and their defaults. |
 | `tests/architecture.rs` | The rules for the dependencies between the modules (ADR-0009). Add a rule when you add a boundary. |
@@ -56,7 +57,8 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
   (or `#[values]`). Use the fixture `testutil::dir` for a temporary directory.
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
 - Write `--help` text and log messages in ASD-STE100, as the documentation.
-- Update `README.md` when you change the behaviour that a user sees.
+- Update `README.md` (or `docs/voices-guide.md` for the voices step) when you change the behaviour that a
+  user sees.
 
 ## Procedure: complete a change
 

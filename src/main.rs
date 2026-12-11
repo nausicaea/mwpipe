@@ -179,25 +179,7 @@ impl InstallArgs {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// complete pipeline: fetch, download, install, configure, post-process
-    Run {
-        /// collection URL, nxm://.../collections/... link, or slug[@revision] (default: $MWPIPE_COLLECTION, or the
-        /// last fetched collection)
-        collection: Option<String>,
-        /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,textures
-        #[arg(long, value_parser = parse_steps)]
-        steps: Option<Steps>,
-        /// steps to omit
-        #[arg(long, value_parser = parse_steps)]
-        skip: Option<Steps>,
-        /// install the mods that are marked optional
-        #[arg(long)]
-        include_optional: bool,
-        /// continue if some archives are missing
-        #[arg(long)]
-        allow_missing: bool,
-        #[command(flatten)]
-        install: InstallArgs,
-    },
+    Run(RunArgs),
     /// run only these steps on the existing openmw.cfg: sort, delta, groundcover, lightfix
     Postprocess {
         #[arg(long, value_enum, default_value = "auto")]
@@ -255,6 +237,28 @@ enum VoicesCommand {
         /// the ZIP file to read, or - for stdin
         file: String,
     },
+}
+
+/// The arguments of `run`.
+#[derive(Debug, Args)]
+struct RunArgs {
+    /// collection URL, nxm://.../collections/... link, or slug[@revision] (default: $MWPIPE_COLLECTION, or the
+    /// last fetched collection)
+    collection: Option<String>,
+    /// comma-separated list of these steps: fetch,download,install,configure,clean,sort,delta,groundcover,lightfix,textures
+    #[arg(long, value_parser = parse_steps)]
+    steps: Option<Steps>,
+    /// steps to omit
+    #[arg(long, value_parser = parse_steps)]
+    skip: Option<Steps>,
+    /// install the mods that are marked optional
+    #[arg(long)]
+    include_optional: bool,
+    /// continue if some archives are missing
+    #[arg(long)]
+    allow_missing: bool,
+    #[command(flatten)]
+    install: InstallArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -330,7 +334,7 @@ fn deprecations(command: &Command) -> Vec<(&'static str, &'static str)> {
     match command {
         Command::ExportVoices { .. } => vec![("export-voices", "voices export")],
         Command::ImportVoices { .. } => vec![("import-voices", "voices import")],
-        Command::Run { steps, install, .. } if voices_step(steps, install) => {
+        Command::Run(RunArgs { steps, install, .. }) if voices_step(steps, install) => {
             vec![("run --voices / --steps voices", "voices (after run)")]
         }
         Command::BuildCollection(build) if build.install && build.options.voices => {
@@ -380,19 +384,7 @@ fn run(cli: Cli) -> Result<()> {
     {
         bail!("--api-key-stdin and a mod list on stdin both read stdin. Use a key file.");
     }
-    let stdin_key = if cli.api_key_stdin { Some(read_api_key(None, true)?) } else { None };
-    let key_file = cli.api_key_file.clone();
-    let download_limit = settings.extract_limit;
-    let client = move || -> Result<Rc<dyn Nexus>> {
-        let key = match &stdin_key {
-            Some(key) => key.clone(),
-            None => read_api_key(key_file.as_deref(), false)?,
-        };
-        let nexus = NexusClient::new(&key).with_download_limit(download_limit);
-        let user = nexus.user()?;
-        log::info!("Nexus account: {}", user.name.as_deref().unwrap_or("None"));
-        Ok(Rc::new(nexus))
-    };
+    let client = client_factory(&cli, settings.extract_limit)?;
 
     match cli.command {
         Command::Postprocess { sort, enlightened_flames } => {
@@ -414,37 +406,61 @@ fn run(cli: Cli) -> Result<()> {
         Command::Voices { command: Some(VoicesCommand::Import { file }) } | Command::ImportVoices { file } => {
             Workspace::new(settings, Options::default())?.import_voices(&file)
         }
-        Command::BuildCollection(build) => {
-            let text = if build.modlist == "-" {
-                let mut text = String::new();
-                std::io::stdin().read_to_string(&mut text)?;
-                text
-            } else {
-                let path = PathBuf::from(&build.modlist);
-                std::fs::read_to_string(&path).ctx(&path)?
-            };
-            let result = build_collection(&settings, client()?, Rc::new(SystemRunner), &text, &build.build_options())?;
-            // through Value: its objects sort their keys
-            let result = serde_json::to_value(&result).unwrap_or_default();
-            log::info!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
-            Ok(())
-        }
-        Command::Run { collection, steps, skip, include_optional, allow_missing, install } => {
-            let skip = skip.map(|s| s.0).unwrap_or_default();
-            let mut steps: Vec<Step> = steps.map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or_else(|| install.steps());
-            steps.retain(|s| !skip.contains(s));
-            let collection = collection.or_else(|| std::env::var("MWPIPE_COLLECTION").ok()).filter(|c| !c.is_empty());
-            let reference = collection.map(|c| parse_collection_ref(&c, "morrowind")).transpose()?;
-            if reference.is_none() {
-                steps.retain(|s| *s != Step::Fetch); // use the collection fetched the last time
-            }
-            let opts = Options { include_optional, allow_missing, ..install.options() };
-            let factory: ClientFactory = Box::new(client);
-            Pipeline::new(settings, opts)?.with_client(factory).run(&steps, reference.as_ref())?;
-            log::info!("done");
-            Ok(())
-        }
+        Command::BuildCollection(build) => cmd_build_collection(&settings, client()?, &build),
+        Command::Run(args) => cmd_run(settings, client, args),
     }
+}
+
+/// The Nexus client, made only when a step needs it. The API key comes from stdin (read now) or from the key
+/// file.
+fn client_factory(cli: &Cli, download_limit: u64) -> Result<ClientFactory> {
+    let stdin_key = if cli.api_key_stdin { Some(read_api_key(None, true)?) } else { None };
+    let key_file = cli.api_key_file.clone();
+    Ok(Box::new(move || -> Result<Rc<dyn Nexus>> {
+        let key = match &stdin_key {
+            Some(key) => key.clone(),
+            None => read_api_key(key_file.as_deref(), false)?,
+        };
+        let nexus = NexusClient::new(&key).with_download_limit(download_limit);
+        let user = nexus.user()?;
+        log::info!("Nexus account: {}", user.name.as_deref().unwrap_or("None"));
+        Ok(Rc::new(nexus))
+    }))
+}
+
+/// `build-collection`: read the mod list (`-`: stdin) and make the collection.
+fn cmd_build_collection(settings: &Settings, client: Rc<dyn Nexus>, build: &BuildArgs) -> Result<()> {
+    let text = if build.modlist == "-" {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text)?;
+        text
+    } else {
+        let path = PathBuf::from(&build.modlist);
+        std::fs::read_to_string(&path).ctx(&path)?
+    };
+    let result = build_collection(settings, client, Rc::new(SystemRunner), &text, &build.build_options())?;
+    // through Value: its objects sort their keys
+    let result = serde_json::to_value(&result).unwrap_or_default();
+    log::info!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+    Ok(())
+}
+
+/// `run`: the steps of the arguments, without the skipped steps. Without a collection, use the collection that
+/// the last run fetched.
+fn cmd_run(settings: Settings, client: ClientFactory, args: RunArgs) -> Result<()> {
+    let RunArgs { collection, steps, skip, include_optional, allow_missing, install } = args;
+    let skip = skip.map(|s| s.0).unwrap_or_default();
+    let mut steps: Vec<Step> = steps.map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or_else(|| install.steps());
+    steps.retain(|s| !skip.contains(s));
+    let collection = collection.or_else(|| std::env::var("MWPIPE_COLLECTION").ok()).filter(|c| !c.is_empty());
+    let reference = collection.map(|c| parse_collection_ref(&c, "morrowind")).transpose()?;
+    if reference.is_none() {
+        steps.retain(|s| *s != Step::Fetch); // use the collection fetched the last time
+    }
+    let opts = Options { include_optional, allow_missing, ..install.options() };
+    Pipeline::new(settings, opts)?.with_client(client).run(&steps, reference.as_ref())?;
+    log::info!("done");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -474,7 +490,7 @@ mod tests {
     fn parser_defaults() {
         let cli = parse(&["run"]).unwrap();
         assert!(!cli.dry_run);
-        let Command::Run { skip, install, steps, .. } = cli.command else { panic!("not run") };
+        let Command::Run(RunArgs { skip, install, steps, .. }) = cli.command else { panic!("not run") };
         assert_eq!((install.sort, skip, steps), (SortMode::Auto, None, None));
         assert_eq!(install.options().delta_skip, ["Cell", "Dialogue", "DialogueInfo"]);
         assert_eq!(parse(&["--extract-limit", "3", "postprocess"]).unwrap().extract_limit, Some(3.0));

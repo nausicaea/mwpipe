@@ -12,19 +12,31 @@ use rstest::rstest;
 
 const SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 
-/// The source files of a module: `src/name.rs`, or all files in `src/name/`. `name` can be a path, for
-/// example `pipeline/openmw`.
+/// The source files of a module: `src/name.rs` and all files in `src/name/`, also in its subfolders (for
+/// example `src/voices/cloning/http.rs`). `name` can be a path, for example `pipeline/openmw`.
 fn sources(module: &str) -> Vec<PathBuf> {
     let file = Path::new(SRC).join(format!("{module}.rs"));
-    if file.is_file() {
-        return vec![file];
+    let folder = Path::new(SRC).join(module);
+    let mut files: Vec<PathBuf> = if file.is_file() { vec![file] } else { Vec::new() };
+    if folder.is_dir() {
+        files.extend(rust_files(&folder));
     }
-    let mut files: Vec<PathBuf> = fs::read_dir(Path::new(SRC).join(module))
-        .unwrap_or_else(|e| panic!("no module {module}: {e}"))
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .collect();
+    assert!(!files.is_empty(), "no module {module}");
     files.sort();
+    files
+}
+
+/// The `.rs` files in a folder and in its subfolders.
+fn rust_files(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
     files
 }
 

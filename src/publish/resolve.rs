@@ -12,7 +12,7 @@ use super::{GENERIC_SEGMENTS, ListedMod, MAGIC_SUFFIX};
 use crate::bail;
 use crate::downloads::DownloadCache;
 use crate::modlist::{ModEntry, Pick, PickTarget};
-use crate::nexus::{FileId, ModFile, Nexus, filename_from_url};
+use crate::nexus::{FileId, ModFile, ModId, Nexus, filename_from_url};
 use crate::util::{Context, Error, Result, UrlParts, file_name, load_json_or_default, save_json, split_ext, unquote};
 
 /// A readable name for a URL that is not Nexus: the project in a GitLab or GitHub path, or else the file stem.
@@ -174,53 +174,21 @@ pub fn fetch_archives(
     let downloads = cache.dir().to_path_buf();
     for module in mods.iter_mut() {
         let key = module.cache_key();
-        if let Some(record) = index.get(&key) {
-            let path = downloads.join(&record.file);
-            if !record.file.is_empty() && path.is_file() {
-                let digest = cache.md5(&path)?;
-                if digest == record.md5 {
-                    module.archive = Some(path);
-                    module.md5 = Some(digest);
-                    continue;
-                }
-            }
+        if let Some((path, md5)) = cached_archive(cache, index.get(&key), &downloads)? {
+            module.archive = Some(path);
+            module.md5 = Some(md5);
+            continue;
         }
-        let e = &module.entry;
-        let (url, mut name, found) = if let (Some(mod_id), Some(file_id)) = (e.mod_id, module.file_id) {
-            client.require_premium()?;
-            let url = client.file_url(e.game.as_deref().unwrap_or(""), mod_id, file_id)?;
-            let name = filename_from_url(&url, &format!("{mod_id}-{file_id}.archive"));
-            let prefixed = format!("{mod_id}-{file_id}-{name}"); // older versions renamed on a name clash
-            let found = existing(&downloads, &[name.clone(), prefixed.clone()], module.size);
-            let name = if found.is_none() && downloads.join(&name).exists() { prefixed } else { name }; // same name, other content: keep both
-            (url, name, found)
-        } else {
-            let url = e.url.clone();
-            let parts = UrlParts::split(&url);
-            let id = parts.path.split('/').find(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
-            let name = match id {
-                Some(id) => format!("{}-{id}", module.name),
-                None => module.name.clone(),
-            };
-            let found = direct_candidates(&downloads, &name).first().map(|n| downloads.join(n));
-            (url, name, found)
+        let source = match (module.entry.mod_id, module.file_id) {
+            (Some(mod_id), Some(file_id)) => nexus_source(client, module, mod_id, file_id, &downloads)?,
+            _ => direct_source(module, &downloads),
         };
-        let dest = if let Some(found) = found {
-            log::info!("already downloaded: {}", file_name(&found));
-            found
-        } else {
-            let mut dest = downloads.join(&name);
-            client.download(&url, &dest, None)?;
-            if !module.entry.is_nexus() {
-                dest = sniff_suffix(&dest)?;
-                name = file_name(&dest);
+        let dest = match source.found {
+            Some(found) => {
+                log::info!("already downloaded: {}", file_name(&found));
+                found
             }
-            let _ = &name;
-            // same bytes under another name: keep one copy
-            match cache.dedupe(Some(&dest))?.into_iter().next() {
-                Some(duplicate) => duplicate.kept,
-                None => dest,
-            }
+            None => download(cache, client, &source, module.entry.is_nexus(), &downloads)?,
         };
         let md5 = cache.md5(&dest)?;
         index.insert(key, ArchiveRecord { file: file_name(&dest), md5: md5.clone() });
@@ -229,6 +197,80 @@ pub fn fetch_archives(
         save_json(index_file, &index)?;
     }
     Ok(())
+}
+
+/// The archive of an earlier run, if the file is still in the downloads directory with the same MD5.
+fn cached_archive(
+    cache: &mut DownloadCache,
+    record: Option<&ArchiveRecord>,
+    downloads: &Path,
+) -> Result<Option<(PathBuf, String)>> {
+    let Some(record) = record.filter(|r| !r.file.is_empty()) else { return Ok(None) };
+    let path = downloads.join(&record.file);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let digest = cache.md5(&path)?;
+    Ok((digest == record.md5).then_some((path, digest)))
+}
+
+/// Where to get the archive of a mod: the URL, the file name in the downloads directory, and the file if it is
+/// already there.
+#[derive(Debug, PartialEq)]
+struct Source {
+    url: String,
+    name: String,
+    found: Option<PathBuf>,
+}
+
+/// The source of a Nexus file: the download URL of the API (needs Premium), and its file name.
+fn nexus_source(
+    client: &dyn Nexus,
+    module: &ListedMod,
+    mod_id: ModId,
+    file_id: FileId,
+    downloads: &Path,
+) -> Result<Source> {
+    client.require_premium()?;
+    let url = client.file_url(module.entry.game.as_deref().unwrap_or(""), mod_id, file_id)?;
+    let name = filename_from_url(&url, &format!("{mod_id}-{file_id}.archive"));
+    let prefixed = format!("{mod_id}-{file_id}-{name}"); // older versions renamed on a name clash
+    let found = existing(downloads, &[name.clone(), prefixed.clone()], module.size);
+    let name = if found.is_none() && downloads.join(&name).exists() { prefixed } else { name }; // same name, other content: keep both
+    Ok(Source { url, name, found })
+}
+
+/// The source of a direct link: the name of the mod, with the first number of the URL path if it has one.
+fn direct_source(module: &ListedMod, downloads: &Path) -> Source {
+    let url = module.entry.url.clone();
+    let parts = UrlParts::split(&url);
+    let id = parts.path.split('/').find(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+    let name = match id {
+        Some(id) => format!("{}-{id}", module.name),
+        None => module.name.clone(),
+    };
+    let found = direct_candidates(downloads, &name).first().map(|n| downloads.join(n));
+    Source { url, name, found }
+}
+
+/// Download the archive. A direct link gets the file type from its contents. If the downloads directory has the
+/// same bytes under another name, keep only one copy.
+fn download(
+    cache: &mut DownloadCache,
+    client: &dyn Nexus,
+    source: &Source,
+    is_nexus: bool,
+    downloads: &Path,
+) -> Result<PathBuf> {
+    let mut dest = downloads.join(&source.name);
+    client.download(&source.url, &dest, None)?;
+    if !is_nexus {
+        dest = sniff_suffix(&dest)?;
+    }
+    Ok(match cache.dedupe(Some(&dest))?.into_iter().next() {
+        Some(duplicate) => duplicate.kept,
+        None => dest,
+    })
 }
 
 /// Give each `+` line to the file that it names. This needs the resolved file IDs. A list line without
@@ -268,4 +310,20 @@ pub fn apply_picks(picks: &[Pick], mods: &mut [ListedMod]) -> Result<()> {
         return Err(Error::new(format!("Invalid mod list:\n  {}", problems.join("\n  "))));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::number_in_the_path("https://gitlab.example/g/proj/-/package_files/77/download", "Thing-77")]
+    #[case::no_number("https://example.org/files/thing.zip", "Thing")]
+    fn a_direct_link_gets_the_name_of_the_mod(#[case] url: &str, #[case] expected: &str) {
+        let entry = ModEntry { url: url.into(), game: None, mod_id: None, file_id: None };
+        let module = ListedMod::new(entry, "Thing".into(), "1".into());
+        let source = direct_source(&module, Path::new("/nonexistent/downloads"));
+        assert_eq!(source, Source { url: url.into(), name: expected.into(), found: None });
+    }
 }

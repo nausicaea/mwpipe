@@ -5,18 +5,25 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use indexmap::IndexMap;
+
 use crate::bail;
+use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
 use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
-use crate::voices::cloning::{self, CONSENT_VAR, Clip, Cloner, HttpCloner, Reference, Sounds};
-use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, Server, VoiceConfig};
-use crate::voices::generate::{Backend, HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
+use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
+use crate::voices::config::{ORIGINAL, Server, VoiceConfig};
+use crate::voices::generate::{Backend, HttpTts, Job, Speakers, Tts, apply, needs_generation, run_jobs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
 use super::plugins::plugins_by_name;
+
+mod references;
+
+use references::{reference_hashes, references};
 
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
@@ -106,17 +113,32 @@ impl Workspace {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| **d != out_dir).cloned().collect();
-        if voices::find_vov(&data_dirs).is_none() {
-            bail!(
-                "The voices step needs Kezyma's Voices of Vvardenfell, but no data= directory has {VOV_SCRIPT}. \
-                 Add VoV to the collection, or do not run the voices step."
-            );
+        check_vov(&cfg, &data_dirs)?;
+        let inputs = self.voice_jobs(&cfg, &data_dirs)?;
+        if self.settings.dry_run {
+            log::info!("[dry-run] voices: no files generated");
+            return Ok(());
         }
-        if !cfg.content.iter().any(|c| c.eq_ignore_ascii_case(VOV_CONTENT)) {
-            log::warn!("voices: {VOV_CONTENT} is not in content=, thus OpenMW does not run VoV");
+        let failed = match services {
+            Some(services) => inputs.generate(services)?,
+            None => Vec::new(),
+        };
+        let (placed, removed) =
+            apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
+        log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
+        report_result(inputs.jobs.len(), placed, &failed, services.is_none());
+        if !cfg.data.contains(&out_dir) {
+            cfg.data.push(out_dir); // the highest priority
+            self.save_cfg(&cfg)?;
         }
+        Ok(())
+    }
+
+    /// Read the plugins of the load order and the references, and calculate the files to make. Stop if
+    /// voices.toml gives no voice for some files.
+    fn voice_jobs(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Inputs> {
         let mut vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
-        let available = plugins_by_name(&data_dirs);
+        let available = plugins_by_name(data_dirs);
         let plugins: Vec<PathBuf> = cfg
             .content
             .iter()
@@ -124,16 +146,16 @@ impl Workspace {
             .filter(|p| matches!(ext_lower(p).as_str(), ".esm" | ".esp" | ".omwaddon" | ".omwgame"))
             .cloned()
             .collect();
-        let archives = archives(&cfg.archives, &data_dirs);
+        let archives = archives(&cfg.archives, data_dirs);
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
         report_actors(&order);
-        let (references, copies) = references(&order, &mut vcfg, &data_dirs, &archives)?;
+        let (references, copies) = references(&order, &mut vcfg, data_dirs, &archives)?;
         let hashes = reference_hashes(&references, &copies);
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
-        let plan = voices::plan(&order, &voices::voice_index(&data_dirs, &archives), &vcfg, &base);
+        let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
         let (jobs, mut missing, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
@@ -144,44 +166,94 @@ impl Workspace {
         check_missing(&missing)?;
         voices::report(&plan, &jobs);
         voices::report_macros(&removed);
-        if self.settings.dry_run {
-            log::info!("[dry-run] voices: no files generated");
-            return Ok(());
+        Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
+    }
+}
+
+/// Stop if no data directory has VoV. Warn if VoV is not in the load order.
+fn check_vov(cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<()> {
+    if voices::find_vov(data_dirs).is_none() {
+        bail!(
+            "The voices step needs Kezyma's Voices of Vvardenfell, but no data= directory has {VOV_SCRIPT}. \
+             Add VoV to the collection, or do not run the voices step."
+        );
+    }
+    if !cfg.content.iter().any(|c| c.eq_ignore_ascii_case(VOV_CONTENT)) {
+        log::warn!("voices: {VOV_CONTENT} is not in content=, thus OpenMW does not run VoV");
+    }
+    Ok(())
+}
+
+/// Warn about the files that have no audio: `failed` has the texts that the TTS service did not make. `offline`:
+/// the step had no TTS service (`voices import`).
+fn report_result(jobs: usize, placed: usize, failed: &[String], offline: bool) {
+    if !failed.is_empty() {
+        // one text can be the audio of many files: count the files, not the texts
+        log::warn!(
+            "voices: {} files have no audio, because {} texts failed. Run the step again to try them again.",
+            jobs - placed,
+            failed.len()
+        );
+    } else if offline && placed < jobs {
+        log::warn!(
+            "voices: {} files have no audio in the cache. Export the voices again on the computer that made \
+             them, after it ran the voices step for this collection and voices.toml.",
+            jobs - placed
+        );
+    }
+}
+
+/// The files to make, with the settings and the references that make them.
+struct Inputs {
+    vcfg: VoiceConfig,
+    /// The reference clips of the voice `original`, by reference name.
+    references: BTreeMap<String, Reference>,
+    jobs: IndexMap<voices::Dir, Job>,
+    /// The audio cache of the voices step.
+    cache: PathBuf,
+}
+
+impl Inputs {
+    /// Make the missing audio with the servers that answer. Return the texts that failed.
+    fn generate(&self, services: Services) -> Result<Vec<String>> {
+        let Services { tts, cloner, consent } = services;
+        let servers =
+            if needs_generation(&self.jobs, &self.cache) { live_servers(tts, &self.vcfg)? } else { Vec::new() };
+        let mut backends = Vec::new();
+        for server in servers {
+            let speakers = self.speakers(cloner, consent, &server)?;
+            backends.push(Backend { server, speakers });
         }
-        let cache = self.settings.cache_dir.join("voices");
-        let failed = match services {
-            Some(Services { tts, cloner, consent }) => {
-                let servers = if needs_generation(&jobs, &cache) { live_servers(tts, &vcfg)? } else { Vec::new() };
-                let mut backends = Vec::new();
-                for server in servers {
-                    let speakers = speakers(&jobs, &cache, &references, &vcfg, cloner, consent, &server)?;
-                    backends.push(Backend { server, speakers });
-                }
-                run_jobs(&jobs, &vcfg, &cache, tts, &backends)?
-            }
-            None => Vec::new(),
-        };
-        let (placed, removed) = apply(&jobs, &cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
-        log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
-        if !failed.is_empty() {
-            // one text can be the audio of many files: count the files, not the texts
-            log::warn!(
-                "voices: {} files have no audio, because {} texts failed. Run the step again to try them again.",
-                jobs.len() - placed,
-                failed.len()
+        run_jobs(&self.jobs, &self.vcfg, &self.cache, tts, &backends)
+    }
+
+    /// The speakers of the cloned voices that have lines to make: give their references to the TTS service.
+    /// Stop if the user did not give the consent.
+    fn speakers(&self, cloner: &dyn Cloner, consent: bool, server: &Server) -> Result<Speakers> {
+        let prefix = format!("{ORIGINAL}:");
+        let selection = voices::generate::select(&self.jobs, &self.vcfg, &self.cache);
+        let mut todo = selection
+            .jobs()
+            .filter_map(|job| job.voice.strip_prefix(&prefix).map(|name| (job.voice.clone(), name.to_string())))
+            .collect::<Vec<_>>();
+        todo.sort();
+        todo.dedup();
+        let mut speakers = Speakers::new();
+        if todo.is_empty() {
+            return Ok(speakers);
+        }
+        if !consent {
+            bail!(
+                "The voice '{ORIGINAL}' clones the voices of the game: mwpipe gives clips of them to your TTS \
+                 service. If you have the right to do this, set {CONSENT_VAR}=yes in .env, then run the step \
+                 again. Or set other voices in voices.toml."
             );
-        } else if services.is_none() && placed < jobs.len() {
-            log::warn!(
-                "voices: {} files have no audio in the cache. Export the voices again on the computer that made \
-                 them, after it ran the voices step for this collection and voices.toml.",
-                jobs.len() - placed
-            );
         }
-        if !cfg.data.contains(&out_dir) {
-            cfg.data.push(out_dir); // the highest priority
-            self.save_cfg(&cfg)?;
+        for (voice, name) in todo {
+            let Some(reference) = self.references.get(&name) else { continue };
+            speakers.insert(voice, cloner.speaker(&self.vcfg, server, reference)?);
         }
-        Ok(())
+        Ok(speakers)
     }
 }
 
@@ -255,21 +327,6 @@ fn report_actors(order: &LoadOrder) {
     }
 }
 
-/// The hash of the clip of each reference name. A copy of a character uses the reference of the first ID.
-fn reference_hashes(
-    references: &BTreeMap<String, Reference>,
-    copies: &BTreeMap<String, String>,
-) -> voices::ReferenceHashes {
-    let mut hashes: voices::ReferenceHashes =
-        references.iter().map(|(n, r)| (n.clone(), (n.clone(), r.hash.clone()))).collect();
-    for (copy, first) in copies {
-        if let Some(reference) = references.get(first) {
-            hashes.insert(copy.clone(), (first.clone(), reference.hash.clone()));
-        }
-    }
-    hashes
-}
-
 /// Stop if voices.toml gives no voice for some targets. `missing`: voice -> the targets that need it.
 fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
     if missing.is_empty() {
@@ -284,176 +341,6 @@ fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
          '{ORIGINAL}' needs voice files of the game for that race and sex or character:\n{}",
         lines.join("\n")
     );
-}
-
-/// The reference clips for the voice `original`, by reference name, and the copies of characters (each other ID
-/// with the first ID, see `cloning::merge_copies`). With `unique_actors`, each character with a reference of its
-/// own gets the voice `original` in `[actors]` (if voices.toml does not set it). A reference in
-/// `[cloning.references]` uses the hand-picked files.
-fn references(
-    order: &LoadOrder,
-    vcfg: &mut VoiceConfig,
-    data_dirs: &[PathBuf],
-    archives: &[PathBuf],
-) -> Result<(BTreeMap<String, Reference>, BTreeMap<String, String>)> {
-    let mut found = BTreeMap::new();
-    if !vcfg.uses_cloning() {
-        return Ok((found, BTreeMap::new()));
-    }
-    let groups = vcfg.voices.values().any(|v| v == ORIGINAL);
-    let sounds = Sounds::new(data_dirs, archives);
-    let all = cloning::find_clips(order);
-    let mut clips = all.clone();
-    clips.retain(|name, _| name.contains('/') || order.in_world(name));
-    let copies = cloning::merge_copies(order, &mut clips);
-    if !copies.is_empty() {
-        log::info!("voices: {} actor IDs are copies of other characters and share their voices", copies.len());
-        for (copy, first) in &copies {
-            log::debug!("voices: {copy} has the voice of {first}");
-        }
-    }
-    let picked = picked_clips(order, vcfg, &all, &copies)?;
-    for name in picked.keys() {
-        clips.entry(name.clone()).or_default();
-    }
-    let original = |name: &str| vcfg.actors.get(name).is_some_and(|v| v == ORIGINAL);
-    let min_unique = vcfg.cloning.unique_min_seconds.min(vcfg.cloning.reference_seconds);
-    let mut short = 0;
-    for (name, clips) in clips {
-        let is_group = name.contains('/');
-        // a character that voices.toml sets to "original"; the others come from unique_actors
-        let hand = picked.get(&name);
-        let explicit = !is_group
-            && (hand.is_some()
-                || original(&name)
-                || copies.iter().any(|(copy, first)| *first == name && original(copy)));
-        let wanted = if is_group { groups } else { vcfg.cloning.unique_actors || explicit };
-        if !wanted {
-            continue;
-        }
-        let (list, seconds) = match hand {
-            Some(list) => (list, *REFERENCE_SECONDS.end()),
-            None => (&clips, vcfg.cloning.reference_seconds),
-        };
-        match cloning::build(&name, list, &sounds, seconds) {
-            Some(reference) if hand.is_some() => {
-                let texts: Vec<&str> = list.iter().map(|c| c.text.as_str()).collect();
-                if reference.text != texts.join(" ") {
-                    log::warn!(
-                        "voices: reference {name}: mwpipe cannot use some hand-picked files (missing, cannot be \
-                         decoded, shorter than 0.8 s, or more than 60 s in total). Run with --verbose for the details."
-                    );
-                }
-                log::info!("voices: reference {name}: {:.1} s of hand-picked files", reference.seconds);
-                found.insert(name, reference);
-            }
-            None if hand.is_some() => {
-                bail!(
-                    "The hand-picked files of \"{name}\" in [cloning.references] give less than {} s of usable audio",
-                    cloning::MIN_SECONDS
-                )
-            }
-            Some(reference) if !is_group && !explicit && reference.seconds < min_unique => {
-                log::debug!("voices: reference {name}: only {:.1} s, thus the voice of its race", reference.seconds);
-                short += 1;
-            }
-            Some(reference) => {
-                log::debug!("voices: reference {name}: {:.1} s: {}", reference.seconds, reference.text);
-                found.insert(name, reference);
-            }
-            None => log::debug!(
-                "voices: reference {name}: the game has less than {} s of usable clips",
-                cloning::MIN_SECONDS
-            ),
-        }
-    }
-    let mut unique = 0;
-    if vcfg.cloning.unique_actors {
-        for name in found.keys().filter(|n| !n.contains('/')) {
-            let ids = std::iter::once(name).chain(copies.iter().filter(|(_, f)| *f == name).map(|(c, _)| c));
-            for id in ids {
-                if !vcfg.actors.contains_key(id) {
-                    vcfg.actors.insert(id.clone(), ORIGINAL.to_string());
-                    unique += (id == name) as usize;
-                }
-            }
-        }
-    }
-    log::info!("voices: {} voices cloned from the voice files of the game ({unique} unique characters)", found.len());
-    if short > 0 {
-        log::info!(
-            "voices: {short} characters have less than {min_unique} s of usable voice files (unique_min_seconds), \
-             thus they get the voice of their race and sex"
-        );
-    }
-    Ok((found, copies))
-}
-
-/// The clips of `[cloning.references]` by reference name. A copy of a character gets the name of its first ID.
-/// Stop if a name is not a race and sex or an actor, or a file is not a usable voiced line of the load order.
-fn picked_clips(
-    order: &LoadOrder,
-    vcfg: &VoiceConfig,
-    all: &BTreeMap<String, Vec<Clip>>,
-    copies: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, Vec<Clip>>> {
-    let mut picked = BTreeMap::new();
-    for (name, files) in &vcfg.cloning.references {
-        if !name.contains('/') && !order.npcs.contains_key(name) && !order.creatures.contains(name) {
-            bail!(
-                "\"{name}\" in [cloning.references] is not a race and sex (for example \"dark elf/m\") or the ID of \
-                 an NPC or creature"
-            );
-        }
-        match cloning::pick(all, files) {
-            Ok(list) => {
-                picked.insert(copies.get(name).cloned().unwrap_or_else(|| name.clone()), list);
-            }
-            Err(unknown) => bail!(
-                "These files of \"{name}\" in [cloning.references] are not voiced lines of the load order that mwpipe \
-                 can use (a greeting, a topic or a Say in a script, with 3 or more words and no text macros):\n  {}",
-                unknown.join("\n  ")
-            ),
-        }
-    }
-    Ok(picked)
-}
-
-/// The speakers of the cloned voices that have lines to make: give their references to the TTS service. Stop if
-/// the user did not give the consent.
-fn speakers(
-    jobs: &indexmap::IndexMap<voices::Dir, voices::generate::Job>,
-    cache: &std::path::Path,
-    references: &BTreeMap<String, Reference>,
-    vcfg: &VoiceConfig,
-    cloner: &dyn Cloner,
-    consent: bool,
-    server: &Server,
-) -> Result<Speakers> {
-    let prefix = format!("{ORIGINAL}:");
-    let selection = voices::generate::select(jobs, vcfg, cache);
-    let mut todo = selection
-        .jobs()
-        .filter_map(|job| job.voice.strip_prefix(&prefix).map(|name| (job.voice.clone(), name.to_string())))
-        .collect::<Vec<_>>();
-    todo.sort();
-    todo.dedup();
-    let mut speakers = Speakers::new();
-    if todo.is_empty() {
-        return Ok(speakers);
-    }
-    if !consent {
-        bail!(
-            "The voice '{ORIGINAL}' clones the voices of the game: mwpipe gives clips of them to your TTS service. \
-             If you have the right to do this, set {CONSENT_VAR}=yes in .env, then run the step again. Or set \
-             other voices in voices.toml."
-        );
-    }
-    for (voice, name) in todo {
-        let Some(reference) = references.get(&name) else { continue };
-        speakers.insert(voice, cloner.speaker(vcfg, server, reference)?);
-    }
-    Ok(speakers)
 }
 
 #[cfg(test)]
@@ -818,5 +705,25 @@ mod tests {
         }
         let err = run(&s, &FakeTts::default()).unwrap_err().to_string();
         assert!(err.contains("nord/m (original)"), "{err}");
+    }
+
+    #[rstest]
+    #[case::all_placed(3, &[], false, None)]
+    #[case::failed_texts(1, &["a"], false, Some("voices: 2 files have no audio, because 1 texts failed."))]
+    #[case::import_without_audio(1, &[], true, Some("voices: 2 files have no audio in the cache."))]
+    #[case::import_with_all_audio(3, &[], true, None)]
+    fn the_result_warns_about_files_without_audio(
+        #[case] placed: usize,
+        #[case] failed: &[&str],
+        #[case] offline: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        let failed: Vec<String> = failed.iter().map(|f| f.to_string()).collect();
+        let ((), logs) = capture_logs(|| report_result(3, placed, &failed, offline));
+        let warning = logs.iter().find(|(level, _)| *level == log::Level::Warn).map(|(_, text)| text.as_str());
+        match expected {
+            Some(text) => assert!(warning.is_some_and(|w| w.contains(text)), "{warning:?}"),
+            None => assert_eq!(warning, None),
+        }
     }
 }

@@ -163,80 +163,103 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix('!') {
-            match rest.split_once('<').map(|(a, b)| (a.trim(), b.trim())) {
-                Some((first, second)) if !first.is_empty() && !second.is_empty() => {
-                    rules.push(format!("[Order]\n{first}\n{second}"));
-                }
-                _ => errors.push(format!("line {number}: '!' needs 'first.esp < second.esp'")),
-            }
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('+') {
-            match rest.split_once('|').map(|(a, b)| (a.trim(), b.trim())) {
-                Some((reference, what)) if !reference.is_empty() && !what.is_empty() => match parse_entry(reference) {
-                    Ok(entry) => picks.push((number, entry, what.to_string())),
-                    Err(err) => errors.push(format!("line {number}: {err}")),
-                },
-                _ => errors.push(format!(
-                    "line {number}: '+' needs 'mod url | archive folder' or 'mod url | step > group > option'"
-                )),
-            }
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('-') {
-            match rest.trim() {
-                "" => errors.push(format!("line {number}: '-' needs a plugin file name")),
-                name => disabled.push(name.to_string()),
-            }
-            continue;
-        }
-        match parse_entry(line) {
-            Err(err) => errors.push(format!("line {number}: {err}")),
-            Ok(entry) => {
+        let parsed = if let Some(rest) = line.strip_prefix('!') {
+            order_rule(rest).map(|rule| rules.push(rule))
+        } else if let Some(rest) = line.strip_prefix('+') {
+            pick_line(rest).map(|(reference, what)| picks.push((number, reference, what)))
+        } else if let Some(rest) = line.strip_prefix('-') {
+            disabled_plugin(rest).map(|name| disabled.push(name))
+        } else {
+            parse_entry(line).map_err(|err| err.to_string()).map(|entry| {
                 if seen.insert(entry.ident()) {
                     entries.push(entry);
                 } else {
                     log::warn!("line {number}: duplicate, ignored: {line}");
                 }
-            }
+            })
+        };
+        if let Err(err) = parsed {
+            errors.push(format!("line {number}: {err}"));
         }
     }
     let mut parsed_picks = Vec::new();
     for (number, reference, what) in picks {
-        let same = entries
-            .iter()
-            .filter(|e| {
-                (&e.game, e.mod_id) == (&reference.game, reference.mod_id) && (e.is_nexus() || e.url == reference.url)
-            })
-            .count();
-        if same == 0 {
-            errors.push(format!("line {number}: '+' names a mod that is not in the list: {}", reference.url));
-            continue;
-        }
-        if reference.is_nexus() && reference.file_id.is_none() && same > 1 {
-            errors.push(format!(
-                "line {number}: '+' matches several files of that mod, add ?file_id=N: {}",
-                reference.url
-            ));
-            continue;
-        }
-        if what.contains('>') {
-            let parts: Vec<String> = what.split('>').map(|p| p.trim().to_string()).collect();
-            if parts.len() != 3 || parts.iter().any(String::is_empty) {
-                errors.push(format!("line {number}: a FOMOD choice is 'step > group > option'"));
-                continue;
-            }
-            let [step, group, option] = <[String; 3]>::try_from(parts).expect("three parts, checked above");
-            let target = PickTarget::Fomod(FomodOption { step, group, option });
-            parsed_picks.push(Pick { line: number, reference, target });
-        } else {
-            parsed_picks.push(Pick { line: number, reference, target: PickTarget::Folder(what) });
+        match resolve_pick(&entries, number, reference, what) {
+            Ok(pick) => parsed_picks.push(pick),
+            Err(err) => errors.push(format!("line {number}: {err}")),
         }
     }
     if !errors.is_empty() {
         return Err(Error::new(format!("Invalid mod list:\n  {}", errors.join("\n  "))));
     }
+    check_entries(&entries)?;
+    Ok(ModList { entries, disabled, rules, picks: parsed_picks })
+}
+
+/// A "! first.esp < second.esp" line (without the "!"): an mlox rule block.
+fn order_rule(rest: &str) -> std::result::Result<String, String> {
+    match rest.split_once('<').map(|(a, b)| (a.trim(), b.trim())) {
+        Some((first, second)) if !first.is_empty() && !second.is_empty() => Ok(format!("[Order]\n{first}\n{second}")),
+        _ => Err("'!' needs 'first.esp < second.esp'".to_string()),
+    }
+}
+
+/// A "+ mod url | what" line (without the "+"): the mod and the text after "|". `resolve_pick` checks them when
+/// all mod lines are known.
+fn pick_line(rest: &str) -> std::result::Result<(ModEntry, String), String> {
+    match rest.split_once('|').map(|(a, b)| (a.trim(), b.trim())) {
+        Some((reference, what)) if !reference.is_empty() && !what.is_empty() => {
+            parse_entry(reference).map(|entry| (entry, what.to_string())).map_err(|err| err.to_string())
+        }
+        _ => Err("'+' needs 'mod url | archive folder' or 'mod url | step > group > option'".to_string()),
+    }
+}
+
+/// A "- plugin.esp" line (without the "-"): a plugin to disable.
+fn disabled_plugin(rest: &str) -> std::result::Result<String, String> {
+    match rest.trim() {
+        "" => Err("'-' needs a plugin file name".to_string()),
+        name => Ok(name.to_string()),
+    }
+}
+
+/// The pick of a "+" line. The mod must be in the list once, and the text after "|" is a data folder or a FOMOD
+/// choice "step > group > option".
+fn resolve_pick(
+    entries: &[ModEntry],
+    line: usize,
+    reference: ModEntry,
+    what: String,
+) -> std::result::Result<Pick, String> {
+    let same = entries
+        .iter()
+        .filter(|e| {
+            (&e.game, e.mod_id) == (&reference.game, reference.mod_id) && (e.is_nexus() || e.url == reference.url)
+        })
+        .count();
+    if same == 0 {
+        return Err(format!("'+' names a mod that is not in the list: {}", reference.url));
+    }
+    if reference.is_nexus() && reference.file_id.is_none() && same > 1 {
+        return Err(format!("'+' matches several files of that mod, add ?file_id=N: {}", reference.url));
+    }
+    let target = if what.contains('>') {
+        let parts: Vec<String> = what.split('>').map(|p| p.trim().to_string()).collect();
+        let Ok([step, group, option]) = <[String; 3]>::try_from(parts) else {
+            return Err("a FOMOD choice is 'step > group > option'".to_string());
+        };
+        if [&step, &group, &option].iter().any(|p| p.is_empty()) {
+            return Err("a FOMOD choice is 'step > group > option'".to_string());
+        }
+        PickTarget::Fomod(FomodOption { step, group, option })
+    } else {
+        PickTarget::Folder(what)
+    };
+    Ok(Pick { line, reference, target })
+}
+
+/// Stop if the list has no URL, or URLs of more than one game.
+fn check_entries(entries: &[ModEntry]) -> Result<()> {
     if entries.is_empty() {
         bail!("The mod list contains no URLs.");
     }
@@ -247,7 +270,7 @@ pub fn parse_mod_list(text: &str) -> Result<ModList> {
             games.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
-    Ok(ModList { entries, disabled, rules, picks: parsed_picks })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -264,6 +287,48 @@ nxm://morrowind/mods/3/files/33?key=abc&expires=1
 https://gitlab.com/modding-openmw/some-tool/-/package_files/99/download
 ";
     const MOD1: &str = "https://www.nexusmods.com/morrowind/mods/1\n";
+
+    #[rstest]
+    #[case::rule(" a.esp < b.esp", Ok("[Order]\na.esp\nb.esp"))]
+    #[case::one_plugin(" a.esp", Err(()))]
+    #[case::empty_side(" < b.esp", Err(()))]
+    fn order_rules(#[case] rest: &str, #[case] expected: std::result::Result<&str, ()>) {
+        assert_eq!(order_rule(rest).as_deref().map_err(|_| ()), expected);
+    }
+
+    #[rstest]
+    #[case::folder(" https://www.nexusmods.com/morrowind/mods/1 | 00 Core", Some("00 Core"))]
+    #[case::no_bar(" https://www.nexusmods.com/morrowind/mods/1", None)]
+    #[case::no_target(" https://www.nexusmods.com/morrowind/mods/1 | ", None)]
+    #[case::bad_url(" ftp://x | 00 Core", None)]
+    fn pick_lines(#[case] rest: &str, #[case] expected: Option<&str>) {
+        assert_eq!(pick_line(rest).ok().map(|(_, what)| what).as_deref(), expected);
+    }
+
+    #[rstest]
+    #[case::folder("00 Core", Ok(PickTarget::Folder("00 Core".into())))]
+    #[case::fomod(
+        "Main > Textures > 2K",
+        Ok(PickTarget::Fomod(FomodOption { step: "Main".into(), group: "Textures".into(), option: "2K".into() }))
+    )]
+    #[case::two_parts("Main > 2K", Err("a FOMOD choice"))]
+    #[case::empty_part("Main > > 2K", Err("a FOMOD choice"))]
+    fn pick_targets(#[case] what: &str, #[case] expected: std::result::Result<PickTarget, &str>) {
+        let entries = [parse_entry(MOD1.trim()).unwrap()];
+        let found = resolve_pick(&entries, 3, entries[0].clone(), what.to_string()).map(|pick| pick.target);
+        match expected {
+            Ok(target) => assert_eq!(found, Ok(target)),
+            Err(start) => assert!(found.unwrap_err().starts_with(start)),
+        }
+    }
+
+    #[test]
+    fn a_pick_needs_its_mod_in_the_list() {
+        let other = parse_entry("https://www.nexusmods.com/morrowind/mods/9").unwrap();
+        let entries = [parse_entry(MOD1.trim()).unwrap()];
+        let err = resolve_pick(&entries, 3, other, "x".into()).unwrap_err();
+        assert!(err.starts_with("'+' names a mod that is not in the list"), "{err}");
+    }
 
     #[test]
     fn parse() {
