@@ -5,12 +5,15 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use indexmap::IndexMap;
+
 use crate::bail;
+use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
 use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, Server, VoiceConfig};
-use crate::voices::generate::{Backend, HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
+use crate::voices::generate::{Backend, HttpTts, Job, Speakers, Tts, apply, needs_generation, run_jobs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
@@ -110,17 +113,32 @@ impl Workspace {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| **d != out_dir).cloned().collect();
-        if voices::find_vov(&data_dirs).is_none() {
-            bail!(
-                "The voices step needs Kezyma's Voices of Vvardenfell, but no data= directory has {VOV_SCRIPT}. \
-                 Add VoV to the collection, or do not run the voices step."
-            );
+        check_vov(&cfg, &data_dirs)?;
+        let inputs = self.voice_jobs(&cfg, &data_dirs)?;
+        if self.settings.dry_run {
+            log::info!("[dry-run] voices: no files generated");
+            return Ok(());
         }
-        if !cfg.content.iter().any(|c| c.eq_ignore_ascii_case(VOV_CONTENT)) {
-            log::warn!("voices: {VOV_CONTENT} is not in content=, thus OpenMW does not run VoV");
+        let failed = match services {
+            Some(services) => inputs.generate(services)?,
+            None => Vec::new(),
+        };
+        let (placed, removed) =
+            apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
+        log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
+        report_result(inputs.jobs.len(), placed, &failed, services.is_none());
+        if !cfg.data.contains(&out_dir) {
+            cfg.data.push(out_dir); // the highest priority
+            self.save_cfg(&cfg)?;
         }
+        Ok(())
+    }
+
+    /// Read the plugins of the load order and the references, and calculate the files to make. Stop if
+    /// voices.toml gives no voice for some files.
+    fn voice_jobs(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Inputs> {
         let mut vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
-        let available = plugins_by_name(&data_dirs);
+        let available = plugins_by_name(data_dirs);
         let plugins: Vec<PathBuf> = cfg
             .content
             .iter()
@@ -128,16 +146,16 @@ impl Workspace {
             .filter(|p| matches!(ext_lower(p).as_str(), ".esm" | ".esp" | ".omwaddon" | ".omwgame"))
             .cloned()
             .collect();
-        let archives = archives(&cfg.archives, &data_dirs);
+        let archives = archives(&cfg.archives, data_dirs);
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
         report_actors(&order);
-        let (references, copies) = references(&order, &mut vcfg, &data_dirs, &archives)?;
+        let (references, copies) = references(&order, &mut vcfg, data_dirs, &archives)?;
         let hashes = reference_hashes(&references, &copies);
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
-        let plan = voices::plan(&order, &voices::voice_index(&data_dirs, &archives), &vcfg, &base);
+        let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
         let (jobs, mut missing, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
@@ -148,44 +166,94 @@ impl Workspace {
         check_missing(&missing)?;
         voices::report(&plan, &jobs);
         voices::report_macros(&removed);
-        if self.settings.dry_run {
-            log::info!("[dry-run] voices: no files generated");
-            return Ok(());
+        Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
+    }
+}
+
+/// Stop if no data directory has VoV. Warn if VoV is not in the load order.
+fn check_vov(cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<()> {
+    if voices::find_vov(data_dirs).is_none() {
+        bail!(
+            "The voices step needs Kezyma's Voices of Vvardenfell, but no data= directory has {VOV_SCRIPT}. \
+             Add VoV to the collection, or do not run the voices step."
+        );
+    }
+    if !cfg.content.iter().any(|c| c.eq_ignore_ascii_case(VOV_CONTENT)) {
+        log::warn!("voices: {VOV_CONTENT} is not in content=, thus OpenMW does not run VoV");
+    }
+    Ok(())
+}
+
+/// Warn about the files that have no audio: `failed` has the texts that the TTS service did not make. `offline`:
+/// the step had no TTS service (`voices import`).
+fn report_result(jobs: usize, placed: usize, failed: &[String], offline: bool) {
+    if !failed.is_empty() {
+        // one text can be the audio of many files: count the files, not the texts
+        log::warn!(
+            "voices: {} files have no audio, because {} texts failed. Run the step again to try them again.",
+            jobs - placed,
+            failed.len()
+        );
+    } else if offline && placed < jobs {
+        log::warn!(
+            "voices: {} files have no audio in the cache. Export the voices again on the computer that made \
+             them, after it ran the voices step for this collection and voices.toml.",
+            jobs - placed
+        );
+    }
+}
+
+/// The files to make, with the settings and the references that make them.
+struct Inputs {
+    vcfg: VoiceConfig,
+    /// The reference clips of the voice `original`, by reference name.
+    references: BTreeMap<String, Reference>,
+    jobs: IndexMap<voices::Dir, Job>,
+    /// The audio cache of the voices step.
+    cache: PathBuf,
+}
+
+impl Inputs {
+    /// Make the missing audio with the servers that answer. Return the texts that failed.
+    fn generate(&self, services: Services) -> Result<Vec<String>> {
+        let Services { tts, cloner, consent } = services;
+        let servers =
+            if needs_generation(&self.jobs, &self.cache) { live_servers(tts, &self.vcfg)? } else { Vec::new() };
+        let mut backends = Vec::new();
+        for server in servers {
+            let speakers = self.speakers(cloner, consent, &server)?;
+            backends.push(Backend { server, speakers });
         }
-        let cache = self.settings.cache_dir.join("voices");
-        let failed = match services {
-            Some(Services { tts, cloner, consent }) => {
-                let servers = if needs_generation(&jobs, &cache) { live_servers(tts, &vcfg)? } else { Vec::new() };
-                let mut backends = Vec::new();
-                for server in servers {
-                    let speakers = speakers(&jobs, &cache, &references, &vcfg, cloner, consent, &server)?;
-                    backends.push(Backend { server, speakers });
-                }
-                run_jobs(&jobs, &vcfg, &cache, tts, &backends)?
-            }
-            None => Vec::new(),
-        };
-        let (placed, removed) = apply(&jobs, &cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
-        log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
-        if !failed.is_empty() {
-            // one text can be the audio of many files: count the files, not the texts
-            log::warn!(
-                "voices: {} files have no audio, because {} texts failed. Run the step again to try them again.",
-                jobs.len() - placed,
-                failed.len()
+        run_jobs(&self.jobs, &self.vcfg, &self.cache, tts, &backends)
+    }
+
+    /// The speakers of the cloned voices that have lines to make: give their references to the TTS service.
+    /// Stop if the user did not give the consent.
+    fn speakers(&self, cloner: &dyn Cloner, consent: bool, server: &Server) -> Result<Speakers> {
+        let prefix = format!("{ORIGINAL}:");
+        let selection = voices::generate::select(&self.jobs, &self.vcfg, &self.cache);
+        let mut todo = selection
+            .jobs()
+            .filter_map(|job| job.voice.strip_prefix(&prefix).map(|name| (job.voice.clone(), name.to_string())))
+            .collect::<Vec<_>>();
+        todo.sort();
+        todo.dedup();
+        let mut speakers = Speakers::new();
+        if todo.is_empty() {
+            return Ok(speakers);
+        }
+        if !consent {
+            bail!(
+                "The voice '{ORIGINAL}' clones the voices of the game: mwpipe gives clips of them to your TTS \
+                 service. If you have the right to do this, set {CONSENT_VAR}=yes in .env, then run the step \
+                 again. Or set other voices in voices.toml."
             );
-        } else if services.is_none() && placed < jobs.len() {
-            log::warn!(
-                "voices: {} files have no audio in the cache. Export the voices again on the computer that made \
-                 them, after it ran the voices step for this collection and voices.toml.",
-                jobs.len() - placed
-            );
         }
-        if !cfg.data.contains(&out_dir) {
-            cfg.data.push(out_dir); // the highest priority
-            self.save_cfg(&cfg)?;
+        for (voice, name) in todo {
+            let Some(reference) = self.references.get(&name) else { continue };
+            speakers.insert(voice, cloner.speaker(&self.vcfg, server, reference)?);
         }
-        Ok(())
+        Ok(speakers)
     }
 }
 
@@ -273,43 +341,6 @@ fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
          '{ORIGINAL}' needs voice files of the game for that race and sex or character:\n{}",
         lines.join("\n")
     );
-}
-
-/// The speakers of the cloned voices that have lines to make: give their references to the TTS service. Stop if
-/// the user did not give the consent.
-fn speakers(
-    jobs: &indexmap::IndexMap<voices::Dir, voices::generate::Job>,
-    cache: &std::path::Path,
-    references: &BTreeMap<String, Reference>,
-    vcfg: &VoiceConfig,
-    cloner: &dyn Cloner,
-    consent: bool,
-    server: &Server,
-) -> Result<Speakers> {
-    let prefix = format!("{ORIGINAL}:");
-    let selection = voices::generate::select(jobs, vcfg, cache);
-    let mut todo = selection
-        .jobs()
-        .filter_map(|job| job.voice.strip_prefix(&prefix).map(|name| (job.voice.clone(), name.to_string())))
-        .collect::<Vec<_>>();
-    todo.sort();
-    todo.dedup();
-    let mut speakers = Speakers::new();
-    if todo.is_empty() {
-        return Ok(speakers);
-    }
-    if !consent {
-        bail!(
-            "The voice '{ORIGINAL}' clones the voices of the game: mwpipe gives clips of them to your TTS service. \
-             If you have the right to do this, set {CONSENT_VAR}=yes in .env, then run the step again. Or set \
-             other voices in voices.toml."
-        );
-    }
-    for (voice, name) in todo {
-        let Some(reference) = references.get(&name) else { continue };
-        speakers.insert(voice, cloner.speaker(vcfg, server, reference)?);
-    }
-    Ok(speakers)
 }
 
 #[cfg(test)]
@@ -674,5 +705,25 @@ mod tests {
         }
         let err = run(&s, &FakeTts::default()).unwrap_err().to_string();
         assert!(err.contains("nord/m (original)"), "{err}");
+    }
+
+    #[rstest]
+    #[case::all_placed(3, &[], false, None)]
+    #[case::failed_texts(1, &["a"], false, Some("voices: 2 files have no audio, because 1 texts failed."))]
+    #[case::import_without_audio(1, &[], true, Some("voices: 2 files have no audio in the cache."))]
+    #[case::import_with_all_audio(3, &[], true, None)]
+    fn the_result_warns_about_files_without_audio(
+        #[case] placed: usize,
+        #[case] failed: &[&str],
+        #[case] offline: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        let failed: Vec<String> = failed.iter().map(|f| f.to_string()).collect();
+        let ((), logs) = capture_logs(|| report_result(3, placed, &failed, offline));
+        let warning = logs.iter().find(|(level, _)| *level == log::Level::Warn).map(|(_, text)| text.as_str());
+        match expected {
+            Some(text) => assert!(warning.is_some_and(|w| w.contains(text)), "{warning:?}"),
+            None => assert_eq!(warning, None),
+        }
     }
 }
