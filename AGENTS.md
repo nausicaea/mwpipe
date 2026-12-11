@@ -14,7 +14,8 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 ## Read before you change the code
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md), especially the section "Rules".
-2. Read the related section of [README.md](README.md). It is the user documentation.
+2. Read the related section of [README.md](README.md) or, for the voices step, of
+   [docs/voices-guide.md](docs/voices-guide.md). They are the user documentation.
 3. Read [SECURITY.md](SECURITY.md) before you change the archive extraction, the Nexus client or the
    container settings.
 4. Read the decision records in [docs/adr/](docs/adr/README.md) before you propose a large change.
@@ -56,7 +57,8 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
   (or `#[values]`). Use the fixture `testutil::dir` for a temporary directory.
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
 - Write `--help` text and log messages in ASD-STE100, as the documentation.
-- Update `README.md` when you change the behaviour that a user sees.
+- Update `README.md` (or `docs/voices-guide.md` for the voices step) when you change the behaviour that a
+  user sees.
 
 ## Procedure: complete a change
 
