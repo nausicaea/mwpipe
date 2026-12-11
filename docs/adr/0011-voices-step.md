@@ -1,6 +1,6 @@
 # ADR-0011: Make voice files for Voices of Vvardenfell in an optional step, with a TTS service of the user
 
-- Status: Accepted
+- Status: Accepted (the step in `run` is superseded by ADR-0013)
 - Date: 2026-12-08
 
 ## Context
@@ -12,7 +12,8 @@ voice can be a copy of a real voice. Many TTS servers have the OpenAI-compatible
 
 ## Decision
 
-- An optional `voices` step runs after `lightfix`. It stops if no `data=` directory has VoV.
+- An optional `voices` step runs after `lightfix` (since ADR-0013, the command `voices`). It stops if no
+  `data=` directory has VoV.
 - The user supplies the TTS service and the voices. mwpipe sends the text to the OpenAI-compatible endpoint
   and requests MP3. The image has no ffmpeg.
 - mwpipe reads the records itself (`src/tes3.rs`). It follows the lookup order of the VoV script and ignores

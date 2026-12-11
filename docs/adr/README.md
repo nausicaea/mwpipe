@@ -28,5 +28,6 @@ ADR to "Superseded by ADR-NNNN".
 | [0008](0008-keep-plox.md) | Keep plox, and do not replace it with libloot | Accepted |
 | [0009](0009-module-boundaries.md) | Make the module boundaries clear, and do not use the full DDD patterns | Accepted |
 | [0010](0010-pinned-mlox-rules.md) | Pin the mlox rules of plox to a commit | Accepted |
-| [0011](0011-voices-step.md) | Make voice files for Voices of Vvardenfell in an optional step | Accepted |
+| [0011](0011-voices-step.md) | Make voice files for Voices of Vvardenfell in an optional step | Accepted (the step in `run` superseded by ADR-0013) |
 | [0012](0012-record-architecture-decisions.md) | Record the architecture decisions in the MADR format | Accepted |
+| [0013](0013-voices-command.md) | Make the voices step a command of its own | Accepted |
