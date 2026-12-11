@@ -24,7 +24,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | The binary: it declares the modules. Arguments (clap): the doc comments are the `--help` text. |
-| `src/pipeline/` | `Pipeline`, `Workspace` and the driver `run` (`mod.rs`), fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`). |
+| `src/pipeline/` | `Pipeline`, `Workspace` and the driver `run` (`mod.rs`), fetch, download and install (`steps.rs`), the openmw.cfg and tool steps (`openmw.rs`), plugin files (`plugins.rs`), the voices step (`voices.rs`, the reference clips in `voices/references.rs`). |
 | `src/downloads.rs` | `DownloadCache`: the archives in the downloads directory, the MD5 cache and the removal of duplicates. |
 | `src/nexus/` | The Nexus APIs (v1, v3, GraphQL) behind the trait `Nexus`; HTTP and downloads in `http.rs`. |
 | `src/collection.rs`, `src/json.rs` | `collection.json`, `overrides.json` and the serde helpers for them. |

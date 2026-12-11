@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::bail;
 use crate::settings::read_tts_keys;
 use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
-use crate::voices::cloning::{self, CONSENT_VAR, Clip, Cloner, HttpCloner, Reference, Sounds};
-use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, Server, VoiceConfig};
+use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
+use crate::voices::config::{ORIGINAL, Server, VoiceConfig};
 use crate::voices::generate::{Backend, HttpTts, Speakers, Tts, apply, needs_generation, run_jobs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
@@ -17,6 +17,10 @@ use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
 use super::plugins::plugins_by_name;
+
+mod references;
+
+use references::{reference_hashes, references};
 
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
@@ -255,21 +259,6 @@ fn report_actors(order: &LoadOrder) {
     }
 }
 
-/// The hash of the clip of each reference name. A copy of a character uses the reference of the first ID.
-fn reference_hashes(
-    references: &BTreeMap<String, Reference>,
-    copies: &BTreeMap<String, String>,
-) -> voices::ReferenceHashes {
-    let mut hashes: voices::ReferenceHashes =
-        references.iter().map(|(n, r)| (n.clone(), (n.clone(), r.hash.clone()))).collect();
-    for (copy, first) in copies {
-        if let Some(reference) = references.get(first) {
-            hashes.insert(copy.clone(), (first.clone(), reference.hash.clone()));
-        }
-    }
-    hashes
-}
-
 /// Stop if voices.toml gives no voice for some targets. `missing`: voice -> the targets that need it.
 fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
     if missing.is_empty() {
@@ -284,139 +273,6 @@ fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
          '{ORIGINAL}' needs voice files of the game for that race and sex or character:\n{}",
         lines.join("\n")
     );
-}
-
-/// The reference clips for the voice `original`, by reference name, and the copies of characters (each other ID
-/// with the first ID, see `cloning::merge_copies`). With `unique_actors`, each character with a reference of its
-/// own gets the voice `original` in `[actors]` (if voices.toml does not set it). A reference in
-/// `[cloning.references]` uses the hand-picked files.
-fn references(
-    order: &LoadOrder,
-    vcfg: &mut VoiceConfig,
-    data_dirs: &[PathBuf],
-    archives: &[PathBuf],
-) -> Result<(BTreeMap<String, Reference>, BTreeMap<String, String>)> {
-    let mut found = BTreeMap::new();
-    if !vcfg.uses_cloning() {
-        return Ok((found, BTreeMap::new()));
-    }
-    let groups = vcfg.voices.values().any(|v| v == ORIGINAL);
-    let sounds = Sounds::new(data_dirs, archives);
-    let all = cloning::find_clips(order);
-    let mut clips = all.clone();
-    clips.retain(|name, _| name.contains('/') || order.in_world(name));
-    let copies = cloning::merge_copies(order, &mut clips);
-    if !copies.is_empty() {
-        log::info!("voices: {} actor IDs are copies of other characters and share their voices", copies.len());
-        for (copy, first) in &copies {
-            log::debug!("voices: {copy} has the voice of {first}");
-        }
-    }
-    let picked = picked_clips(order, vcfg, &all, &copies)?;
-    for name in picked.keys() {
-        clips.entry(name.clone()).or_default();
-    }
-    let original = |name: &str| vcfg.actors.get(name).is_some_and(|v| v == ORIGINAL);
-    let min_unique = vcfg.cloning.unique_min_seconds.min(vcfg.cloning.reference_seconds);
-    let mut short = 0;
-    for (name, clips) in clips {
-        let is_group = name.contains('/');
-        // a character that voices.toml sets to "original"; the others come from unique_actors
-        let hand = picked.get(&name);
-        let explicit = !is_group
-            && (hand.is_some()
-                || original(&name)
-                || copies.iter().any(|(copy, first)| *first == name && original(copy)));
-        let wanted = if is_group { groups } else { vcfg.cloning.unique_actors || explicit };
-        if !wanted {
-            continue;
-        }
-        let (list, seconds) = match hand {
-            Some(list) => (list, *REFERENCE_SECONDS.end()),
-            None => (&clips, vcfg.cloning.reference_seconds),
-        };
-        match cloning::build(&name, list, &sounds, seconds) {
-            Some(reference) if hand.is_some() => {
-                let texts: Vec<&str> = list.iter().map(|c| c.text.as_str()).collect();
-                if reference.text != texts.join(" ") {
-                    log::warn!(
-                        "voices: reference {name}: mwpipe cannot use some hand-picked files (missing, cannot be \
-                         decoded, shorter than 0.8 s, or more than 60 s in total). Run with --verbose for the details."
-                    );
-                }
-                log::info!("voices: reference {name}: {:.1} s of hand-picked files", reference.seconds);
-                found.insert(name, reference);
-            }
-            None if hand.is_some() => {
-                bail!(
-                    "The hand-picked files of \"{name}\" in [cloning.references] give less than {} s of usable audio",
-                    cloning::MIN_SECONDS
-                )
-            }
-            Some(reference) if !is_group && !explicit && reference.seconds < min_unique => {
-                log::debug!("voices: reference {name}: only {:.1} s, thus the voice of its race", reference.seconds);
-                short += 1;
-            }
-            Some(reference) => {
-                log::debug!("voices: reference {name}: {:.1} s: {}", reference.seconds, reference.text);
-                found.insert(name, reference);
-            }
-            None => log::debug!(
-                "voices: reference {name}: the game has less than {} s of usable clips",
-                cloning::MIN_SECONDS
-            ),
-        }
-    }
-    let mut unique = 0;
-    if vcfg.cloning.unique_actors {
-        for name in found.keys().filter(|n| !n.contains('/')) {
-            let ids = std::iter::once(name).chain(copies.iter().filter(|(_, f)| *f == name).map(|(c, _)| c));
-            for id in ids {
-                if !vcfg.actors.contains_key(id) {
-                    vcfg.actors.insert(id.clone(), ORIGINAL.to_string());
-                    unique += (id == name) as usize;
-                }
-            }
-        }
-    }
-    log::info!("voices: {} voices cloned from the voice files of the game ({unique} unique characters)", found.len());
-    if short > 0 {
-        log::info!(
-            "voices: {short} characters have less than {min_unique} s of usable voice files (unique_min_seconds), \
-             thus they get the voice of their race and sex"
-        );
-    }
-    Ok((found, copies))
-}
-
-/// The clips of `[cloning.references]` by reference name. A copy of a character gets the name of its first ID.
-/// Stop if a name is not a race and sex or an actor, or a file is not a usable voiced line of the load order.
-fn picked_clips(
-    order: &LoadOrder,
-    vcfg: &VoiceConfig,
-    all: &BTreeMap<String, Vec<Clip>>,
-    copies: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, Vec<Clip>>> {
-    let mut picked = BTreeMap::new();
-    for (name, files) in &vcfg.cloning.references {
-        if !name.contains('/') && !order.npcs.contains_key(name) && !order.creatures.contains(name) {
-            bail!(
-                "\"{name}\" in [cloning.references] is not a race and sex (for example \"dark elf/m\") or the ID of \
-                 an NPC or creature"
-            );
-        }
-        match cloning::pick(all, files) {
-            Ok(list) => {
-                picked.insert(copies.get(name).cloned().unwrap_or_else(|| name.clone()), list);
-            }
-            Err(unknown) => bail!(
-                "These files of \"{name}\" in [cloning.references] are not voiced lines of the load order that mwpipe \
-                 can use (a greeting, a topic or a Say in a script, with 3 or more words and no text macros):\n  {}",
-                unknown.join("\n  ")
-            ),
-        }
-    }
-    Ok(picked)
 }
 
 /// The speakers of the cloned voices that have lines to make: give their references to the TTS service. Stop if
