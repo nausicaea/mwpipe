@@ -37,8 +37,4 @@ export PUID PGID
 # No pseudo-terminal if stdin or stdout is a pipe or file (for example, `build-collection - < list.txt` or
 # `voices export - > voices.zip`): a terminal would change the bytes of the output.
 tty=""; [ -t 0 ] && [ -t 1 ] || tty="-T"
-if [ -n "${MWPIPE_IMAGE:-}" ]; then   # published image: pull it, do not build it
-    docker compose pull --quiet mwpipe
-    exec docker compose run --rm $tty mwpipe "$@"
-fi
-exec docker compose run --rm $tty --build mwpipe "$@"
+exec docker compose run --rm $tty mwpipe "$@"
