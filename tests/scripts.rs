@@ -167,10 +167,10 @@ fn compose_mounts_both_secrets() {
 }
 
 #[test]
-fn default_builds_locally_and_passes_arguments_and_ids() {
+fn default_passes_arguments_and_ids() {
     let w = Wrapper::new().with_env_file();
     assert!(w.run(&["run", "--dry-run", "a b"], &[]).status.success());
-    assert_eq!(w.calls(), ["compose run --rm -T --build mwpipe run --dry-run a b"]);
+    assert_eq!(w.calls(), ["compose run --rm -T mwpipe run --dry-run a b"]);
     assert!(w.log_text().contains(&format!("PUID={} PGID={}", id("-u"), id("-g"))));
 }
 
