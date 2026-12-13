@@ -1,3 +1,18 @@
+## v1.8.0 (2026-12-13)
+
+### BREAKING CHANGE
+
+- remove support for the environment variable MWPIPE_IMAGE
+- don't force-build the OCI image when the MWPIPE_IMAGE variable is not present
+
+### Fix
+
+- add more predictable OCI image pull behaviour (#74)
+
+### Refactor
+
+- split the large files and the complex functions by subject (#73)
+
 ## v1.7.1 (2026-12-11)
 
 ### Fix
