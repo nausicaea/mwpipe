@@ -167,10 +167,10 @@ fn compose_mounts_both_secrets() {
 }
 
 #[test]
-fn default_builds_locally_and_passes_arguments_and_ids() {
+fn default_passes_arguments_and_ids() {
     let w = Wrapper::new().with_env_file();
     assert!(w.run(&["run", "--dry-run", "a b"], &[]).status.success());
-    assert_eq!(w.calls(), ["compose run --rm -T --build mwpipe run --dry-run a b"]);
+    assert_eq!(w.calls(), ["compose run --rm -T mwpipe run --dry-run a b"]);
     assert!(w.log_text().contains(&format!("PUID={} PGID={}", id("-u"), id("-g"))));
 }
 
@@ -197,10 +197,10 @@ fn wrapper_uses_no_terminal_for_a_redirected_stdin_or_stdout() {
 }
 
 #[test]
-fn published_image_is_pulled_and_not_built() {
+fn published_image_lets_docker_compose_decide_if_image_is_built_or_pulled() {
     let w = Wrapper::new().with_env_file();
     assert!(w.run(&["postprocess"], &[("MWPIPE_IMAGE", "ghcr.io/x/mwpipe:latest")]).status.success());
-    assert_eq!(w.calls(), ["compose pull --quiet mwpipe", "compose run --rm -T mwpipe postprocess"]);
+    assert_eq!(w.calls(), ["compose run --rm -T mwpipe postprocess"]);
 }
 
 // -- docker/fetch-gitlab-tool.sh -------------------------------------------------------------------
