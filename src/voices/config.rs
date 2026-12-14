@@ -93,6 +93,8 @@ fn server(endpoint: &str, name: Option<&str>, concurrency: usize, table: &str) -
 
 /// The voice value that clones the voice of the original game: from its voice files (see `crate::voices::cloning`).
 pub const ORIGINAL: &str = "original";
+/// The voice that makes no files: the step skips the lines of that race, sex, creature or character.
+pub const SKIP: &str = "skip";
 
 /// How mwpipe gives a reference clip to the TTS service.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -348,7 +350,8 @@ impl VoiceConfig {
         self.cloning.unique_actors || self.voices.values().chain(self.actors.values()).any(|v| v == ORIGINAL)
     }
 
-    /// The voice of a target directory (the parts below Sound/Vo/AIV, without the file name).
+    /// The voice of a target directory (the parts below Sound/Vo/AIV, without the file name): the actor, then
+    /// "race/sex", then the race alone (both sexes), then `default`.
     pub fn voice_for(&self, dir: &[String]) -> Option<&String> {
         match dir {
             [only] if only == "creature" => self.voices.get("creature").or_else(|| self.voices.get("default")),
@@ -357,6 +360,7 @@ impl VoiceConfig {
                 .first()
                 .and_then(|actor| self.actors.get(actor))
                 .or_else(|| self.voices.get(&format!("{race}/{sex}")))
+                .or_else(|| self.voices.get(race))
                 .or_else(|| self.voices.get("default")),
             _ => None,
         }
@@ -372,7 +376,7 @@ mod tests {
         VoiceConfig::parse(
             "[tts]\nendpoint = \"http://x:8080/v1/\"\nmodel = \"kokoro\"\n\
              [voices]\ndefault = \"n\"\n\"Dark Elf/m\" = \"dm\"\ncreature = \"c\"\n\
-             [actors]\nFargoth = \"f\"\n[macros]\n\"%PCRace\" = \"stranger\"\n",
+             T_Val_Imga = \"skip\"\n\"t_val_imga/m\" = \"im\"\n[actors]\nFargoth = \"f\"\n[macros]\n\"%PCRace\" = \"stranger\"\n",
         )
         .unwrap()
     }
@@ -413,6 +417,9 @@ mod tests {
     #[case::creature(&["creature", "mudcrab"], Some("c"))]
     #[case::creature_actor(&["creature", "fargoth"], Some("f"))]
     #[case::fallback(&["creature"], Some("c"))]
+    #[case::race_both_sexes(&["t_val_imga", "f"], Some("skip"))]
+    #[case::race_and_sex_first(&["t_val_imga", "m"], Some("im"))]
+    #[case::race_actor(&["t_val_imga", "m", "fargoth"], Some("f"))]
     fn voice_for(#[case] dir: &[&str], #[case] expected: Option<&str>) {
         let dir: Vec<String> = dir.iter().map(|s| s.to_string()).collect();
         assert_eq!(config().voice_for(&dir).map(String::as_str), expected);

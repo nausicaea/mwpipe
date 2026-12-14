@@ -14,8 +14,10 @@ Requirements:
 - A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
   (`response_format: "mp3"`), for example LocalAI,
   TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server.
-- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). A voice is
-  `original` (see [Original voices](#original-voices)) or a voice that your server knows. The step makes one
+- `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). A key can also be
+  a race alone (for example `"t_val_imga"`): it is for both sexes, and a `"race/sex"` key replaces it. A voice is
+  `original` (see [Original voices](#original-voices)), `skip` (no files for those lines), or a voice that your
+  server knows. The step makes one
   line alone first (an error of the server then stops the step at once), then one line for each voice. If the server rejects a voice, the step stops and shows the entries of
   `voices.toml` that use it.
 - If the server needs a key, put it in `secrets/tts_api_key` (the Docker secret `tts_api_key`, see
@@ -191,7 +193,19 @@ With `unique_actors = true`, each character with voice files of its own (for exa
 gets its own voice and its own actor directory. A clone of a short clip is weak: a character with less than
 `unique_min_seconds` (default 10) of usable voice files keeps the voice of its race and sex. An entry in
 `[actors]` replaces that voice; `"original"` there has no minimum. A race from a
-mod with no voice files needs a voice of your server in `[voices]`; the step stops and names it.
+mod with no voice files needs a voice of your server in `[voices]`, hand-picked clips of another race in
+`[cloning.references]`, or `skip`; the step stops and names it. For example, to make no files for two races of
+Tamriel Rebuilt:
+
+```toml
+[voices]
+default = "original"
+"t_val_imga" = "skip"        # both sexes
+"t_els_ohmes/f" = "skip"     # only the women
+```
+
+The log gives the number of skipped files for each race and sex. A character of a skipped race that has a voice
+of its own (`unique_actors`, or an entry in `[actors]`) still gets its files.
 
 In blind listening tests with OmniVoice HQ and eight voices, the automatic clip did well: it was better than
 clips of other lines that rules picked, and 12 seconds of it sounded the same as 20 seconds. Each line takes about
