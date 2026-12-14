@@ -13,6 +13,7 @@
 pub mod audio;
 pub mod cloning;
 pub mod config;
+pub mod estimate;
 pub mod generate;
 mod jobs;
 mod plan;
@@ -165,6 +166,7 @@ mod test_fixtures {
             cell: String::new(),
             pc_rank: None,
             pc_faction: String::new(),
+            source: "Morrowind.esm".into(),
         };
         for (name, value) in conditions {
             let value = value.to_string();
@@ -177,6 +179,7 @@ mod test_fixtures {
                 "cell" => info.cell = value,
                 "pc_rank" => info.pc_rank = value.parse().ok(),
                 "pc_faction" => info.pc_faction = value,
+                "source" => info.source = value,
                 "sex" => info.sex = Some(if value == "f" { Sex::Female } else { Sex::Male }),
                 "kind" => {
                     info.kind = match value.as_str() {

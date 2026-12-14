@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use crate::tes3::{DELETED, for_each_record, subrecords, zstring};
-use crate::util::Result;
+use crate::util::{Result, file_name};
 
 /// The type of a dialogue topic (DIAL DATA). The names are the types of the OpenMW `DialogueResponse` event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +72,9 @@ pub struct Info {
     pub pc_rank: Option<u8>,
     /// The condition on the faction of the player (DNAM), in lower case.
     pub pc_faction: String,
+    /// The file name of the plugin that adds the line first (for example `Bloodmoon.esm`). A later plugin that
+    /// changes the line does not change its source.
+    pub source: String,
 }
 
 /// An NPC. IDs are in lower case.
@@ -286,7 +289,7 @@ fn read_name(names: &mut Names, tag: &[u8], data: &[u8], map: &Fields) {
 }
 
 /// Read an INFO record (a dialogue line) of the topic `topic`.
-fn read_info(map: &Fields, id: String, kind: Kind, topic: &str) -> Info {
+fn read_info(map: &Fields, id: String, kind: Kind, topic: &str, source: String) -> Info {
     let data = |i: usize| map.get(&b"DATA"[..]).and_then(|d| d.get(i)).map(|b| *b as i8);
     let sex = match data(9) {
         Some(0) => Some(Sex::Male),
@@ -309,6 +312,7 @@ fn read_info(map: &Fields, id: String, kind: Kind, topic: &str) -> Info {
         cell: lower(b"ANAM"),
         pc_rank: data(10).and_then(|r| u8::try_from(r).ok()),
         pc_faction: lower(b"DNAM"),
+        source,
     }
 }
 
@@ -378,7 +382,8 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
                         order.infos.shift_remove(&id);
                         return;
                     }
-                    let info = read_info(&map, id.clone(), kind, &topic);
+                    let source = order.infos.get(&id).map_or_else(|| file_name(path), |old| old.source.clone());
+                    let info = read_info(&map, id.clone(), kind, &topic, source);
                     let result = field(&map, b"BNAM");
                     if !result.is_empty() {
                         results.push((info.actor.clone(), id.clone(), result));
@@ -560,6 +565,15 @@ pub(crate) mod tests {
 
     pub fn plugin(path: &Path, records: &[Vec<u8>]) -> PathBuf {
         touch(path, &[vec![tes3(&[])], records.to_vec()].concat().concat())
+    }
+
+    #[rstest]
+    fn the_source_is_the_plugin_that_adds_the_line_first(dir: TempDir) {
+        let base = plugin(&dir.path().join("Morrowind.esm"), &[dial("t", 0), info("1", "Old.", -1, &[])]);
+        let changes = [dial("t", 0), info("1", "New.", -1, &[]), info("2", "Added.", -1, &[])];
+        let order = read_load_order(&[base, plugin(&dir.path().join("Patch.esp"), &changes)]).unwrap();
+        let found: Vec<(&str, &str)> = order.infos.values().map(|i| (i.text.as_str(), i.source.as_str())).collect();
+        assert_eq!(found, [("New.", "Morrowind.esm"), ("Added.", "Patch.esp")]);
     }
 
     #[rstest]

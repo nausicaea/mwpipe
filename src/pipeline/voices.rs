@@ -13,7 +13,10 @@ use crate::settings::read_tts_keys;
 use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, Server, VoiceConfig};
-use crate::voices::generate::{Backend, HttpTts, Job, Speakers, Tts, apply, needs_generation, run_jobs};
+use crate::voices::estimate::{self, Rate};
+use crate::voices::generate::{
+    Backend, HttpTts, Job, Speakers, Tts, apply, needs_generation, output_dirs, pending, run_jobs,
+};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
@@ -112,27 +115,42 @@ impl Workspace {
     fn make_voices(&self, services: Option<Services>) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
-        let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| **d != out_dir).cloned().collect();
+        let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| !d.starts_with(&out_dir)).cloned().collect();
         check_vov(&cfg, &data_dirs)?;
         let inputs = self.voice_jobs(&cfg, &data_dirs)?;
+        let rate_file = self.settings.state_dir.join("voices-rate.json");
         if self.settings.dry_run {
             if services.is_some() {
                 let selection = voices::generate::select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
                 log::info!("[dry-run] voices: would make {}", selection.describe(&inputs.jobs));
+                inputs.estimate(Rate::load(&rate_file)?.as_ref());
             }
             log::info!("[dry-run] voices: no files generated");
             return Ok(());
         }
         let failed = match services {
-            Some(services) => inputs.generate(services)?,
+            Some(services) => {
+                let (failed, measured) = inputs.generate(services)?;
+                let rate = match measured {
+                    Some(rate) => {
+                        rate.save(&rate_file)?;
+                        Some(rate)
+                    }
+                    None => Rate::load(&rate_file)?,
+                };
+                inputs.estimate(rate.as_ref());
+                failed
+            }
             None => Vec::new(),
         };
         let (placed, removed) =
             apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
         log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
         report_result(inputs.jobs.len(), placed, &failed, services.is_none());
-        if !cfg.data.contains(&out_dir) {
-            cfg.data.push(out_dir); // the highest priority
+        // one data directory for each source, with the highest priority
+        let data: Vec<PathBuf> = data_dirs.into_iter().chain(output_dirs(&out_dir)).collect();
+        if cfg.data != data {
+            cfg.data = data;
             self.save_cfg(&cfg)?;
         }
         Ok(())
@@ -218,8 +236,14 @@ struct Inputs {
 }
 
 impl Inputs {
+    /// Log the estimated time of the texts that are not in the cache.
+    fn estimate(&self, rate: Option<&Rate>) {
+        let todo: Vec<&Job> = pending(&self.jobs, &self.cache).into_values().collect();
+        estimate::report(rate, &self.vcfg.tts.model, &todo);
+    }
+
     /// Make the missing audio with the servers that answer. Return the texts that failed.
-    fn generate(&self, services: Services) -> Result<Vec<String>> {
+    fn generate(&self, services: Services) -> Result<(Vec<String>, Option<Rate>)> {
         let Services { tts, cloner, consent } = services;
         let servers =
             if needs_generation(&self.jobs, &self.cache) { live_servers(tts, &self.vcfg)? } else { Vec::new() };
@@ -437,15 +461,26 @@ mod tests {
         capture_logs(|| ws.voices_with(tts, cloner, consent)).0
     }
 
+    /// The files of the voices step below Sound/Vo/AIV, for all sources, sorted.
     fn output(s: &Settings) -> Vec<(String, String)> {
-        let base = s.voices_dir().join("Sound/Vo/AIV");
-        walk_files(&base)
+        let mut files: Vec<(String, String)> = output_dirs(&s.voices_dir())
             .iter()
-            .map(|p| {
-                let rel = p.strip_prefix(&base).unwrap().display().to_string();
-                (rel, fs::read_to_string(p).unwrap())
+            .flat_map(|dir| {
+                let base = dir.join("Sound/Vo/AIV");
+                walk_files(&base)
+                    .iter()
+                    .map(|p| (p.strip_prefix(&base).unwrap().display().to_string(), fs::read_to_string(p).unwrap()))
+                    .collect::<Vec<_>>()
             })
-            .collect()
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// The data= lines of the voices step, as names below the output directory.
+    fn voice_data(s: &Settings) -> Vec<String> {
+        let data = OpenMWConfig::load(&s.openmw_cfg).unwrap().data;
+        data.iter().filter_map(|d| d.strip_prefix(s.voices_dir()).ok()).map(|d| d.display().to_string()).collect()
     }
 
     #[rstest]
@@ -455,7 +490,12 @@ mod tests {
         run(&s, &tts).unwrap();
         let expected = [("nord/m/2.mp3", "Goodbye."), ("nord/m/3.mp3", "New line.")];
         assert_eq!(output(&s), expected.map(|(a, b)| (a.to_string(), b.to_string())));
-        assert_eq!(OpenMWConfig::load(&s.openmw_cfg).unwrap().data.last(), Some(&s.voices_dir()));
+        // line 2 is from Morrowind.esm (Mod.esp changes it), line 3 from Mod.esp: the sources are the last data=
+        assert_eq!(voice_data(&s), ["Mod.esp", "Morrowind.esm"]);
+        let data = OpenMWConfig::load(&s.openmw_cfg).unwrap().data;
+        assert!(data[data.len() - 2..].iter().all(|d| d.starts_with(s.voices_dir())));
+        assert!(s.voices_dir().join("Morrowind.esm/Sound/Vo/AIV/nord/m/2.mp3").is_file());
+        assert!(s.voices_dir().join("Mod.esp/Sound/Vo/AIV/nord/m/3.mp3").is_file());
 
         // a second run uses the cache
         tts.calls.lock().unwrap().clear();
@@ -492,7 +532,7 @@ mod tests {
         result.unwrap();
         let expected = [("nord/m/2.mp3", "ID3 Goodbye."), ("nord/m/3.mp3", "ID3 New line.")];
         assert_eq!(output(&b), expected.map(|(a, b)| (a.to_string(), b.to_string())));
-        assert_eq!(OpenMWConfig::load(&b.openmw_cfg).unwrap().data.last(), Some(&b.voices_dir()));
+        assert_eq!(voice_data(&b), ["Mod.esp", "Morrowind.esm"]);
         assert!(!logs.iter().any(|(_, line)| line.contains("no audio")), "{logs:?}");
 
         // B has a line that A did not make: the import places the other files and names the gap
@@ -548,6 +588,48 @@ mod tests {
     }
 
     #[rstest]
+    fn dry_run_estimates_the_time_for_each_source(dir: TempDir) {
+        let mut s = setup(dir.path());
+        s.dry_run = true;
+        let dry_run = |s: &Settings| {
+            let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+            capture_logs(|| ws.voices_with(&FakeTts::default(), &FakeCloner::default(), true)).1
+        };
+        let has = |logs: &[(log::Level, String)], text: &str| logs.iter().any(|(_, line)| line.contains(text));
+        let logs = dry_run(&s);
+        assert!(has(&logs, "no estimate of the time"), "{logs:?}");
+        assert!(has(&logs, "Morrowind.esm") && has(&logs, "Mod.esp"), "{logs:?}");
+
+        let model = VoiceConfig::load(&s.config_dir.join("voices.toml")).unwrap().tts.model;
+        let rate = Rate {
+            model,
+            servers: vec!["tts".into()],
+            texts: 10,
+            seconds_per_text: 3600.0,
+            seconds_per_character: 0.0,
+        };
+        rate.save(&s.state_dir.join("voices-rate.json")).unwrap();
+        let logs = dry_run(&s);
+        assert!(has(&logs, "estimate: 2.0 hours for 2 texts"), "{logs:?}");
+        assert!(has(&logs, "estimate:   Morrowind.esm") && has(&logs, "estimate:   Mod.esp"), "{logs:?}");
+    }
+
+    /// Up to mwpipe 1.8, the output directory itself was the data= line.
+    #[rstest]
+    fn a_run_replaces_the_old_data_line_with_the_sources(dir: TempDir) {
+        let s = setup(dir.path());
+        let mut cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
+        cfg.data.push(s.voices_dir());
+        cfg.save(&s.openmw_cfg, None).unwrap();
+        touch(&s.voices_dir().join("Sound/Vo/AIV/nord/m/9.mp3"), b"old");
+        let key = "a".repeat(64);
+        touch(&s.state_dir.join("voices.json"), format!("{{\"nord/m/9.mp3\": \"{key}\"}}").as_bytes());
+        run(&s, &FakeTts::default()).unwrap();
+        assert_eq!(voice_data(&s), ["Mod.esp", "Morrowind.esm"]);
+        assert!(!s.voices_dir().join("Sound").exists());
+    }
+
+    #[rstest]
     #[case::no_vov("", "Voices of Vvardenfell")]
     #[case::no_voice(&format!("{LINES}[tts]\nendpoint = \"http://tts/v1\"\n[voices]\n\"nord/f\" = \"x\"\n"), "nord/m: 2 files")]
     #[case::no_config("-", "needs")]
@@ -567,11 +649,16 @@ mod tests {
     #[rstest]
     fn configure_keeps_the_voices_directory_last(dir: TempDir) {
         let s = setup(dir.path());
-        fs::create_dir_all(s.voices_dir()).unwrap();
+        fs::create_dir_all(s.voices_dir().join("Mod.esp")).unwrap();
+        fs::create_dir_all(s.voices_dir().join("Morrowind.esm")).unwrap();
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();
         capture_logs(|| ws.configure()).0.unwrap();
         let data = OpenMWConfig::load(&s.openmw_cfg).unwrap().data;
-        assert_eq!(data[data.len() - 2..], [s.generated_dir.clone(), s.voices_dir()]);
+        let voices = s.voices_dir();
+        assert_eq!(
+            data[data.len() - 3..],
+            [s.generated_dir.clone(), voices.join("Mod.esp"), voices.join("Morrowind.esm")]
+        );
     }
 
     /// The setup of `setup`, with voiced lines in the game: three clips of the nord men, and three clips of the

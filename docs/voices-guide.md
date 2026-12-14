@@ -42,15 +42,53 @@ The step does these things:
    Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
 3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
    An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
-4. It writes the MP3 files of the server to `GeneratedVoices/`, the last `data=` entry. OpenMW plays MP3 files
-   with all sample rates and bit rates. A line fails if the server sends a different format.
+4. It writes the MP3 files of the server to `GeneratedVoices/<source>/`: one directory for each source, each with
+   a `data=` entry at the end. The source of a line is the plugin that adds it first, for example
+   `Bloodmoon.esm` or `TR_Mainland.esm`. A plugin that only changes a line (for example Patch for Purists) does
+   not change its source. To turn off the voices of one source, remove its `data=` entry from `openmw.cfg`. OpenMW
+   plays MP3 files with all sample rates and bit rates. A line fails if the server sends a different format.
 
 The step keeps the audio in the cache, thus a second run sends only new or changed lines.
 With `--progress`, the step shows a progress bar while it makes the audio: the number of texts, the rate and the
 time that is left. The bar shows only on a terminal. If you also send the output to a file (for example with
 `tee`), the file gets the bar updates too. Without the bar, the log gives the count after each 100 texts.
 For a test run, set `limit` in `[lines]` (for example `limit = 50`): the step then makes at most that many
-texts, with one line of each voice first. The next run continues from the cache.
+texts, with one line of each voice first. The other texts are a sample from all parts of the load order, not
+the first texts. The next run continues from the cache.
+
+Up to mwpipe 1.8, all files were in `GeneratedVoices/` itself. The first run after the update moves them into the
+directories of the sources, and replaces the `data=` entry. It copies the files from the cache again.
+
+### Estimate the time and the cost
+
+The log of the step gives the files, texts and characters for each source. A text can be the audio of many
+files, thus the TTS time depends on the texts and their characters, not on the files.
+
+Each run measures the time of its texts (without the first text: the server can load the model then). If the run
+has at least 10 texts, the step saves the rate in `<state>/voices-rate.json`. The rate includes all servers of
+the run. Then each run and each dry run with the same `model` estimates the hours for the texts that are not in
+the cache, in total and for each source:
+
+```text
+I voices: rate: 0.40 s for each text + 2.1 s for each 100 characters (99 texts measured with tts)
+I voices: estimate: 50.4 hours for 33991 texts (7999430 characters) that are not in the cache
+I voices: estimate:   Morrowind.esm                   23.0 hours   15520 texts   3655210 characters
+```
+
+To get the cost on a rented server:
+
+1. Set the servers that you will rent in `voices.toml`, and set `limit = 100` in `[lines]`.
+2. Run the step once. Its texts stay in the cache: the full run does not make them again.
+3. Do a dry run for each set of settings (for example `greetings_only = true` and `false`). Give the log to
+   `scripts/voices-cost.sh` with the price for one hour of all the servers that you rent together:
+
+   ```sh
+   ./mwpipe.sh --dry-run voices 2>&1 | scripts/voices-cost.sh 0.22
+   ```
+
+The script writes each estimate line with the cost. The estimate is good only for the servers of the measured
+run: other servers, or a different `concurrency`, need a new test run. The rate is a fit of the measured texts,
+thus a small test run gives a less accurate estimate.
 
 The step takes a long time: a complete Morrowind collection has more than 50,000 texts, and a TTS model that
 clones voices can need many seconds for one text. Thus the defaults of `voices.toml` make a short first run:
@@ -188,7 +226,7 @@ does not change the cache, and a different clip makes the lines again.
 You can make the voices on one computer (for example, a computer with a GPU for the TTS model) and play on
 a different computer. `voices export` writes the audio of the last `voices` run to a ZIP file.
 `voices import` puts that audio into the cache of the other computer, then puts the files into
-`GeneratedVoices/` and adds it to `openmw.cfg`, as the voices step does. The import does not use a TTS
+`GeneratedVoices/<source>/` and adds them to `openmw.cfg`, as the voices step does. The import does not use a TTS
 service and does not need `VOICE_CLONING_CONSENT`.
 
 1. On the computer with the TTS service, run the voices step, then export the files:

@@ -1,6 +1,6 @@
 # ADR-0011: Make voice files for Voices of Vvardenfell in an optional step, with a TTS service of the user
 
-- Status: Accepted (the step in `run` is superseded by ADR-0013)
+- Status: Accepted (the step in `run` is superseded by ADR-0013, the single output directory by ADR-0014)
 - Date: 2026-12-08
 
 ## Context
