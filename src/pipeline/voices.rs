@@ -12,7 +12,7 @@ use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
 use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
-use crate::voices::config::{ORIGINAL, Server, VoiceConfig};
+use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
 use crate::voices::generate::{
     Backend, HttpTts, Job, Speakers, Tts, apply, needs_generation, output_dirs, pending, run_jobs,
@@ -178,7 +178,8 @@ impl Workspace {
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
-        let (jobs, mut missing, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
+        let (jobs, mut missing, skipped, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
+        report_skipped(&skipped);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
                 "voices: {} creature lines skipped (set 'creature' in [voices], or the creature in [actors])",
@@ -189,6 +190,18 @@ impl Workspace {
         voices::report(&plan, &jobs);
         voices::report_macros(&removed);
         Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
+    }
+}
+
+/// Log the files that the voice `skip` removes, for each race and sex.
+fn report_skipped(skipped: &BTreeMap<String, usize>) {
+    if skipped.is_empty() {
+        return;
+    }
+    let total: usize = skipped.values().sum();
+    log::info!("voices: {total} files skipped, because voices.toml gives them the voice \"{SKIP}\":");
+    for (name, files) in skipped {
+        log::info!("voices:   {name:<28} {files:>6} files");
     }
 }
 
@@ -366,7 +379,8 @@ fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
         .collect();
     bail!(
         "These voices are missing. Add them to [voices] or [actors] of voices.toml, or set 'default'. \
-         '{ORIGINAL}' needs voice files of the game for that race and sex or character:\n{}",
+         '{ORIGINAL}' needs voice files of the game for that race and sex or character. To make no files for a \
+         race, set it to '{SKIP}' (for example \"t_val_imga\" = \"{SKIP}\" for both sexes):\n{}",
         lines.join("\n")
     );
 }
@@ -816,6 +830,22 @@ mod tests {
         }
         let err = run(&s, &FakeTts::default()).unwrap_err().to_string();
         assert!(err.contains("nord/m (original)"), "{err}");
+    }
+
+    #[rstest]
+    fn a_skipped_race_needs_no_voice_files(dir: TempDir) {
+        let s = setup_cloning(dir.path(), "[voices]\ndefault = \"original\"\nnord = \"skip\"");
+        for i in 0..3 {
+            fs::remove_file(s.morrowind_data.join(format!("Sound/Vo/n/m/Hlo_{i}.mp3"))).unwrap();
+        }
+        let tts = FakeTts::default();
+        let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+        let (result, logs) = capture_logs(|| ws.voices_with(&tts, &FakeCloner::default(), true));
+        result.unwrap();
+        // only the character "a" keeps its files: it has a voice of its own (unique_actors)
+        let paths: Vec<String> = output(&s).into_iter().map(|(path, _)| path).collect();
+        assert!(!paths.is_empty() && paths.iter().all(|p| p.starts_with("nord/m/a/")), "{paths:?}");
+        assert!(logs.iter().any(|(_, line)| line.contains("files skipped, because voices.toml")), "{logs:?}");
     }
 
     #[rstest]

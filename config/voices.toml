@@ -41,19 +41,21 @@ limit = 500                # the most texts that one run makes (0: no limit). Fo
 
 # The voice for each race and sex. The race is the race ID in lower case ("dark elf", "high elf", "wood elf",
 # "khajiit", "argonian", "breton", "imperial", "nord", "orc", "redguard", and the IDs of races from mods). The
-# sex is m or f. `default` is for every combination that is not here. `creature` is for creatures; without it,
-# mwpipe skips creature lines.
+# sex is m or f. A race without a sex ("t_val_imga") is for both sexes; "race/sex" replaces it. `default` is for
+# every combination that is not here. `creature` is for creatures; without it, mwpipe skips creature lines.
 #
 # A value is "original", or the name of a voice of your server:
 # - "original" clones the voice of the game: mwpipe makes a reference clip from the voice files of that race
 #   and sex (see [cloning]). This needs VOICE_CLONING_CONSENT=yes in .env. A race from a mod without voice
 #   files needs a voice of your server.
+# - "skip" makes no files for these lines, for example for a race from a mod without voice files.
 # - Any other value is a voice of your server ("alloy" is an OpenAI preset name). The step tries one line for
 #   each voice first, and stops if the server rejects a voice.
 [voices]
 default = "original"
 # "dark elf/m" = "dunmer-m"
 # creature = "creature"
+# "t_val_imga" = "skip"
 
 # A voice for a specific NPC or creature (record ID). mwpipe puts its files in an actor directory. "original"
 # clones the voice of that character from its own voice files. With unique_actors = true (in [cloning]),
