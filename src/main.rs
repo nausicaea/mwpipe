@@ -190,11 +190,7 @@ enum Command {
     /// remove identical archives from the downloads directory (this command obeys --dry-run)
     DedupeDownloads,
     /// make Voices of Vvardenfell files for the dialogue lines that have none, with the TTS servers in voices.toml
-    #[command(
-        long_about = "Make Voices of Vvardenfell files for the dialogue lines that have none, with the TTS servers \
-                      in voices.toml. Run it after 'run': it needs the installed collection with VoV. Without a \
-                      subcommand, it makes the files (generate)."
-    )]
+    /// (run it after 'run': it needs the installed collection with VoV)
     Voices {
         #[command(subcommand)]
         command: Option<VoicesCommand>,
@@ -211,11 +207,8 @@ enum Command {
         /// the ZIP file to read, or - for stdin
         file: String,
     },
-    /// change a list of mod URLs into a Nexus collection and upload it
-    #[command(
-        long_about = "Download the mods and sort their plugins with plox. Then upload the result as a draft collection \
-                      on the account of the API key."
-    )]
+    /// change a list of mod URLs into a Nexus collection: download the mods, sort their plugins with plox, and
+    /// upload the result as a draft collection on the account of the API key
     BuildCollection(BuildArgs),
 }
 
@@ -569,6 +562,23 @@ mod tests {
         assert!(help.contains("voices") && !help.contains("export-voices") && !help.contains("import-voices"));
         let run = cli.find_subcommand_mut("run").unwrap().render_long_help().to_string();
         assert!(!run.contains("--voices") && !run.contains("lightfix,voices"), "{run}");
+    }
+
+    /// A long help text (a `long_about`, or a doc comment with more than one paragraph) makes clap show the long
+    /// layout for `--help`, with blank lines. All commands use the short layout.
+    #[test]
+    fn help_has_no_long_texts() {
+        fn check(cmd: &clap::Command, path: &str) {
+            assert!(cmd.get_long_about().is_none(), "long_about in '{path}'");
+            for arg in cmd.get_arguments() {
+                assert!(arg.get_long_help().is_none(), "long help of --{} in '{path}'", arg.get_id());
+            }
+            for sub in cmd.get_subcommands() {
+                check(sub, &format!("{path} {}", sub.get_name()));
+            }
+        }
+        use clap::CommandFactory;
+        check(&Cli::command(), "mwpipe");
     }
 
     #[test]
