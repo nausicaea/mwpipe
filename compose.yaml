@@ -47,25 +47,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-  # Optional TTS service for the voices step (./mwpipe.sh voices). Start it before mwpipe:
-  #   docker compose --profile tts up -d localai
-  # mwpipe reaches it at http://localai:8080/v1 (config/voices.toml). Any other server with the
-  # OpenAI-compatible /v1/audio/speech endpoint also works; then you do not need this service.
-  # For a GPU, use a GPU image of LocalAI and give the service the GPU (see the LocalAI documentation).
-  # The service publishes no port and has no key. For a LocalAI with a key, put the key in
-  # secrets/tts_api_key for mwpipe, and set LOCALAI_API_KEY for LocalAI.
-  localai:
-    profiles: [tts]
-    image: localai/localai:latest-aio-cpu
-    environment:
-      MODELS_PATH: /models
-    volumes:
-      - { type: volume, source: localai-models, target: /models }
-
 volumes:
   cache:
   state:
-  localai-models:
 
 configs:
   overrides:
