@@ -26,7 +26,7 @@ Requirements:
 
 ```sh
 docker compose --profile tts up -d localai       # optional: the example LocalAI service
-./mwpipe.sh --dry-run voices                     # count the lines and characters, make nothing
+./mwpipe.sh --dry-run voices                     # count the lines, characters and files to make, make nothing
 ./mwpipe.sh voices                               # make the files (the same as 'voices generate')
 ./mwpipe.sh voices --progress                    # ... with a progress bar
 ```

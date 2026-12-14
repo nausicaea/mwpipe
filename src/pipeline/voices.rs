@@ -116,6 +116,10 @@ impl Workspace {
         check_vov(&cfg, &data_dirs)?;
         let inputs = self.voice_jobs(&cfg, &data_dirs)?;
         if self.settings.dry_run {
+            if services.is_some() {
+                let selection = voices::generate::select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
+                log::info!("[dry-run] voices: would make {}", selection.describe(&inputs.jobs));
+            }
             log::info!("[dry-run] voices: no files generated");
             return Ok(());
         }
@@ -519,8 +523,28 @@ mod tests {
         let mut s = setup(dir.path());
         s.dry_run = true;
         let tts = FakeTts::default();
-        run(&s, &tts).unwrap();
+        let dry_run = |s: &Settings| {
+            let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+            let (result, logs) = capture_logs(|| ws.voices_with(&tts, &FakeCloner::default(), true));
+            result.unwrap();
+            logs
+        };
+        let logs = dry_run(&s);
         assert!(tts.calls.lock().unwrap().is_empty() && output(&s).is_empty());
+        assert!(
+            logs.iter().any(|(_, line)| line.ends_with("[dry-run] voices: would make 2 texts (2 files)")),
+            "{logs:?}"
+        );
+
+        // the files in the cache are not counted
+        s.dry_run = false;
+        run(&s, &tts).unwrap();
+        s.dry_run = true;
+        let logs = dry_run(&s);
+        assert!(
+            logs.iter().any(|(_, line)| line.ends_with("[dry-run] voices: would make 0 texts (0 files)")),
+            "{logs:?}"
+        );
     }
 
     #[rstest]

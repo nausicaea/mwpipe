@@ -284,6 +284,17 @@ impl<'a> Selection<'a> {
     pub fn jobs(&self) -> impl Iterator<Item = &'a Job> + '_ {
         self.probes.iter().chain(&self.rest).copied()
     }
+
+    /// The texts that the run makes and the number of files that they give, for example "12 texts (15 files)"
+    /// or "5 of 12 texts (6 files, limit in [lines])".
+    pub fn describe(&self, jobs: &IndexMap<Dir, Job>) -> String {
+        let chosen: std::collections::HashSet<&str> = self.jobs().map(|j| j.key.as_str()).collect();
+        let files = jobs.values().filter(|job| chosen.contains(job.key.as_str())).count();
+        match chosen.len() {
+            n if n < self.texts => format!("{n} of {} texts ({files} files, limit in [lines])", self.texts),
+            n => format!("{n} texts ({files} files)"),
+        }
+    }
 }
 
 /// Select the texts that a run makes: the texts that are not in the cache, at most `limit` of `[lines]`. The
@@ -337,21 +348,12 @@ pub fn run_jobs(
     backends: &[Backend],
 ) -> Result<Vec<String>> {
     fs::create_dir_all(cache).ctx(cache)?;
-    let Selection { texts, probes, rest } = select(jobs, cfg, cache);
-    if probes.is_empty() && rest.is_empty() {
+    let selection = select(jobs, cfg, cache);
+    if selection.jobs().next().is_none() {
         return Ok(Vec::new());
     }
-    let chosen: std::collections::HashSet<&str> = probes.iter().chain(&rest).map(|j| j.key.as_str()).collect();
-    let files = jobs.values().filter(|job| chosen.contains(job.key.as_str())).count();
-    if chosen.len() < texts {
-        log::info!(
-            "voices: making {} of {texts} texts ({files} files) with {} (limit in [lines])",
-            chosen.len(),
-            names(backends)
-        );
-    } else {
-        log::info!("voices: making {texts} texts ({files} files) with {}", names(backends));
-    }
+    log::info!("voices: making {} with {}", selection.describe(jobs), names(backends));
+    let Selection { probes, rest, .. } = selection;
     if let Some(job) = probes.first() {
         // one line alone first: an error of the service (not of a voice) then stops the step at once
         log::info!("voices: trying one line for each of {} voices that have no file in the cache", probes.len());
