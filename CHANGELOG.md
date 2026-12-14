@@ -1,3 +1,13 @@
+## v1.10.0 (2026-12-14)
+
+### Feat
+
+- **voices**: one data directory per source plugin, and a time and cost estimate (#78)
+
+### Fix
+
+- **compose**: update the OCI image to v1.10.0
+
 ## v1.9.0 (2026-12-14)
 
 ### BREAKING CHANGE
