@@ -1,3 +1,18 @@
+## v1.9.0 (2026-12-14)
+
+### BREAKING CHANGE
+
+- remove the docker-compose service `localai` and the profile `tts`
+
+### Feat
+
+- **voices**: show the files to make in a dry run; short help layout for all commands (#77)
+
+### Fix
+
+- **compose**: remove the obsolete LocalAI testing service
+- **compose**: update the OCI image to v1.9.0
+
 ## v1.8.0 (2026-12-13)
 
 ### BREAKING CHANGE
