@@ -124,9 +124,10 @@ Thus it can run after the post-processing steps: `./mwpipe.sh voices` runs it al
    The user can then estimate the time before generation starts.
 8. **Generate.** Send each line to the TTS service, and to the optional voice conversion (see below).
    Convert the result to the output format. Store it in the cache (see [Cache](#cache)).
-9. **Place.** Copy the files from the cache to `<OPENMW_DATA_DIR>/GeneratedVoices/Sound/Vo/AIV/...`.
-10. **Register.** Add `GeneratedVoices` as the last `data=` entry (the highest priority). `configure` keeps it
-    there if the directory exists. The highest priority is necessary for changed lines: VoV selects a file by
+9. **Place.** Copy the files from the cache to `<OPENMW_DATA_DIR>/GeneratedVoices/<source>/Sound/Vo/AIV/...`,
+   one directory for each source plugin (ADR-0014).
+10. **Register.** Add each source directory as one of the last `data=` entries (the highest priority).
+    `configure` keeps them there if the directories exist. The highest priority is necessary for changed lines: VoV selects a file by
     its path first, so a new file must replace the old VoV file at the same path.
     The step never writes a path that a voice pack supplies, except for a changed line. Each run computes the
     complete set of files again, and removes the files of the last run that are not in it. Thus, if a voice pack

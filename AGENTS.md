@@ -34,13 +34,14 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `src/mlox.rs` | The pinned mlox rules for plox (ADR-0010): download and SHA-256 check. |
 | `src/tes3.rs` | The reader for TES3 plugins (the header record, the records and the sub-records). |
 | `src/bsa.rs` | The reader for TES3 BSA archives (the file names and the file contents). |
-| `src/voices/` | The voices step: dialogue records (`records.rs`), the plan (`plan.rs`), the jobs and their texts (`jobs.rs`, `text.rs`), the TTS client and the output (`generate.rs`), the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`; the client for the cloning server in `cloning/http.rs`), and `voices export`/`voices import` (`transfer.rs`) (ADR-0011). |
+| `src/voices/` | The voices step: dialogue records (`records.rs`), the plan (`plan.rs`), the jobs and their texts (`jobs.rs`, `text.rs`), the TTS client and the output (`generate.rs`), the rate and the time estimate (`estimate.rs`), the voice `original` (reference clips from the game, `cloning.rs` and `audio.rs`; the client for the cloning server in `cloning/http.rs`), and `voices export`/`voices import` (`transfer.rs`) (ADR-0011). |
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util/`, `src/settings.rs` | Errors, logging, paths, files, JSON files, URLs (one file for each; `util/mod.rs` re-exports all items); the settings and their defaults. |
 | `tests/architecture.rs` | The rules for the dependencies between the modules (ADR-0009). Add a rule when you add a boundary. |
 | `src/testutil.rs` | Test helpers: `FakeClient` (no network), the fixture `dir`, `pipeline()`, `make_zip()`. |
 | `tests.rs` in a module folder | The unit tests of that module. |
 | `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `compose.yaml`, the `Dockerfile` and the workflows. |
+| `scripts/` | Scripts for the user on the host (`voices-cost.sh`: the cost from the estimate of the voices step). |
 | `data/` | Files that the binary contains (Lumenaire defaults, fallback keys, the pin of the mlox rules). |
 | `modlists/`, `config/` | The mod lists of the maintainer and the example configuration. |
 

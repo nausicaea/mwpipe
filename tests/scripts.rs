@@ -455,6 +455,39 @@ fn a_missing_sha256_arg_is_an_error() {
     assert!(stderr(&output).contains("has no ARG GOCOVERIFY_SHA256_ARM64"));
 }
 
+// -- scripts/voices-cost.sh -------------------------------------------------------------------------
+
+const ESTIMATE_LOG: &str = "I voices: rate: 3.00 s for each text + 2.0 s for each 100 characters (10 texts measured with pod)\n\
+    I voices: estimate: 12.5 hours for 3 texts (6 characters) that are not in the cache\n\
+    I voices: estimate:   Tamriel Rebuilt.esp     10.0 hours       2 texts         4 characters\n\
+    I voices: other line\n";
+
+#[rstest]
+#[case::price(&["0.22"], ESTIMATE_LOG, 0, "cache -> cost 2.75\n")]
+#[case::each_source(&["0.5"], ESTIMATE_LOG, 0, "4 characters -> cost 5.00\n")]
+#[case::no_estimate(&["0.22"], "I voices: no estimate of the time: no run measured the model m\n", 1, "")]
+#[case::not_a_number(&["0.2x"], ESTIMATE_LOG, 2, "")]
+#[case::no_price(&[], ESTIMATE_LOG, 2, "")]
+fn voices_cost_multiplies_the_hours(
+    #[case] args: &[&str],
+    #[case] log: &str,
+    #[case] code: i32,
+    #[case] expected: &str,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("voices.log");
+    fs::write(&file, log).unwrap();
+    let mut args = args.to_vec();
+    if !args.is_empty() {
+        args.push(file.to_str().unwrap());
+    }
+    let output = sh(&root("scripts/voices-cost.sh"), &args, dir.path(), &[], None);
+    assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().all(|l| l.starts_with("rate:") || l.starts_with("estimate:")), "{stdout}");
+    assert!(stdout.contains(expected), "{stdout}");
+}
+
 // -- workflows -------------------------------------------------------------------------------------
 
 #[test]

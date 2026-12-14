@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use indexmap::IndexMap;
 
 use super::config::{ORIGINAL, VoiceConfig};
+use super::estimate::by_source;
 use super::generate::{Job, cache_key};
 use super::records::{Info, LoadOrder, Names, Npc};
 use super::{Dir, Plan, cloning, text};
@@ -168,9 +169,31 @@ pub fn make_jobs(
             continue;
         }
         let key = cache_key(cfg, &key_voice, text);
-        jobs.insert(target.clone(), Job { path: target.clone(), voice, text: text.clone(), key });
+        let source = info.source.clone();
+        jobs.insert(target.clone(), Job { path: target.clone(), voice, text: text.clone(), key, source });
     }
     (jobs, missing, removed)
+}
+
+/// Log the files, texts and characters for each source: the plugin that adds the line first. One text can be
+/// the audio of many files; the characters are the characters of the texts.
+fn report_sources(jobs: &IndexMap<Dir, Job>) {
+    let mut texts: IndexMap<&str, &Job> = IndexMap::new();
+    let mut files: HashMap<&str, usize> = HashMap::new();
+    for job in jobs.values() {
+        texts.entry(job.key.as_str()).or_insert(job);
+        *files.entry(job.source.as_str()).or_default() += 1;
+    }
+    let (total, sources) = by_source(texts.into_values());
+    log::info!(
+        "voices: {} texts ({} characters) for these files. For each source (the plugin that adds the line first):",
+        total.texts,
+        total.chars
+    );
+    for (source, count) in &sources {
+        let files = files.get(source).copied().unwrap_or_default();
+        log::info!("voices:   {source:<28} {files:>6} files {:>6} texts {:>9} characters", count.texts, count.chars);
+    }
 }
 
 /// Log the text macros that the step removed, so that the user can give them a value in `[macros]`.
@@ -215,6 +238,7 @@ pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
     }
     let total: usize = by_voice.values().map(|(_, c)| c).sum();
     log::info!("voices: {} files, {total} characters in total", jobs.len());
+    report_sources(jobs);
     if plan.rank_files > 0 {
         let ranks = jobs.keys().filter(|path| is_rank_file(path)).count();
         log::info!(

@@ -25,7 +25,7 @@ collection URL / nxm link
   -> textures     report textures that meshes use and nothing provides (optional: --check-textures)
 ```
 
-After `run`, the separate command `voices` makes Voices of Vvardenfell files -> `GeneratedVoices/` (optional,
+After `run`, the separate command `voices` makes Voices of Vvardenfell files -> `GeneratedVoices/<source>/` (optional,
 see [Voices](docs/voices-guide.md)).
 
 You can safely run every step again:
@@ -262,13 +262,13 @@ $OPENMW_DATA_DIR/
   Morrowind/Data Files/        base game (you supply this)
   ModData/<collection-name-slug>/NNN Name/     one folder for each mod
   Generated/                   delta merge, groundcover, light fixes
-  GeneratedVoices/             voice files of the voices step (last data= entry, if it exists)
+  GeneratedVoices/<source>/    voice files of the voices step, one directory for each source plugin (last data= entries)
 ```
 
 | | Where | Contents |
 | --- | --- | --- |
 | cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`, `voices/`. You can safely delete it. |
-| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`, `voice-profiles.json`. If you delete it, you must install the mods again. |
+| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`, `voice-profiles.json`, `voices-rate.json`. If you delete it, you must install the mods again. |
 | config | `./config/overrides.json`, `./config/lumenaire.toml`, `./config/voices.toml`, mounted read-only on `/config` | You edit these files. mwpipe never writes them. Without `lumenaire.toml`, the packaged defaults apply. |
 
 The volumes stay after `run --rm`. `docker compose down -v` deletes them.

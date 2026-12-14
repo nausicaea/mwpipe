@@ -3,21 +3,22 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
 
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Context, Result, hex, load_json_or_default, safe_join, save_json, sorted_dir};
+use crate::util::{Context, Result, file_name, hex, load_json_or_default, safe_join, save_json, sorted_dir};
 
 use super::Dir;
 use super::cloning::Speaker;
 use super::config::{Server, TtsConfig, VoiceConfig};
+use super::estimate::{Rate, Sample};
 
 /// The largest audio answer for one line.
 pub const MAX_AUDIO: u64 = 64 << 20;
@@ -31,6 +32,9 @@ pub struct Job {
     pub text: String,
     /// The name of the file in the cache.
     pub key: String,
+    /// The plugin that adds the line first (`records::Info::source`). The file goes into the output directory
+    /// of this plugin.
+    pub source: String,
 }
 
 /// The cache key of a file: a change of the model, the voice or the text makes a new file.
@@ -195,17 +199,18 @@ impl<'a> Queue<'a> {
 /// Ask the TTS servers for each job, with `concurrency` workers for each server. The workers take the jobs from
 /// one queue, thus a fast server makes more jobs. If a job fails and its server then does not answer, the job goes
 /// back to the queue and the workers of that server stop. This thread writes the answers to the cache. Return the
-/// jobs that failed, with the error text.
+/// jobs that failed, with the error text, and the time of each text that the service made.
 fn speak_all<'a>(
     jobs: &[&'a Job],
     cfg: &VoiceConfig,
     cache: &Path,
     tts: &dyn Tts,
     backends: &[Backend],
-) -> Vec<(&'a Job, String)> {
+) -> (Vec<(&'a Job, String)>, Vec<Sample>) {
     let queue = Queue { state: Mutex::new((jobs.iter().copied().collect(), 0)), changed: Condvar::new() };
-    let (sender, answers) = mpsc::channel::<(&Job, Result<Vec<u8>>)>();
+    let (sender, answers) = mpsc::channel::<Answer>();
     let mut failed = Vec::new();
+    let mut samples = Vec::new();
     let mut progress = if jobs.len() > 1 { crate::util::Progress::new("voices", jobs.len()) } else { None };
     let mut done = 0;
     std::thread::scope(|scope| {
@@ -216,11 +221,14 @@ fn speak_all<'a>(
             }
         }
         drop(sender);
-        for (job, audio) in answers {
+        for (job, audio, time) in answers {
             done += 1;
-            if let Err(err) = audio.and_then(|audio| write_cached(&cached(cache, job), &audio)) {
-                log::debug!("voices: {} failed: {err}", job.path.join("/"));
-                failed.push((job, err.to_string()));
+            match audio.and_then(|audio| write_cached(&cached(cache, job), &audio)) {
+                Ok(()) => samples.push(Sample { chars: job.text.chars().count(), seconds: time.as_secs_f64() }),
+                Err(err) => {
+                    log::debug!("voices: {} failed: {err}", job.path.join("/"));
+                    failed.push((job, err.to_string()));
+                }
             }
             match progress.as_mut() {
                 Some(bar) => bar.set(done),
@@ -232,17 +240,14 @@ fn speak_all<'a>(
     // the jobs that are in the queue now: all servers stopped
     let left = queue.state.into_inner().map(|state| state.0).unwrap_or_default();
     failed.extend(left.into_iter().map(|job| (job, NO_SERVER.to_string())));
-    failed
+    (failed, samples)
 }
 
+/// The answer of a worker: the job, the audio and the time of the request.
+type Answer<'a> = (&'a Job, Result<Vec<u8>>, Duration);
+
 /// One worker of `speak_all`: make the jobs of the queue on one server.
-fn work<'a>(
-    queue: &Queue<'a>,
-    sender: &mpsc::Sender<(&'a Job, Result<Vec<u8>>)>,
-    cfg: &VoiceConfig,
-    tts: &dyn Tts,
-    backend: &Backend,
-) {
+fn work<'a>(queue: &Queue<'a>, sender: &mpsc::Sender<Answer<'a>>, cfg: &VoiceConfig, tts: &dyn Tts, backend: &Backend) {
     let server = &backend.server;
     while let Some(job) = queue.take() {
         let named;
@@ -253,7 +258,9 @@ fn work<'a>(
                 &named
             }
         };
+        let start = Instant::now();
         let audio = tts.speak(&cfg.tts, server, speaker, &job.text);
+        let time = start.elapsed();
         if audio.is_err()
             && let Err(down) = tts.check(server)
         {
@@ -262,7 +269,7 @@ fn work<'a>(
             queue.finish(Some(job));
             break;
         }
-        let sent = sender.send((job, audio));
+        let sent = sender.send((job, audio, time));
         queue.finish(None);
         if sent.is_err() {
             break;
@@ -297,13 +304,20 @@ impl<'a> Selection<'a> {
     }
 }
 
-/// Select the texts that a run makes: the texts that are not in the cache, at most `limit` of `[lines]`. The
-/// probes come first, thus a short test run has as many voices as possible.
-pub fn select<'a>(jobs: &'a IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path) -> Selection<'a> {
+/// The texts that are not in the cache: the first job of each cache key, in the order of the jobs.
+pub fn pending<'a>(jobs: &'a IndexMap<Dir, Job>, cache: &Path) -> IndexMap<&'a str, &'a Job> {
     let mut todo: IndexMap<&str, &Job> = IndexMap::new();
     for job in jobs.values().filter(|job| !cached(cache, job).is_file()) {
         todo.entry(job.key.as_str()).or_insert(job);
     }
+    todo
+}
+
+/// Select the texts that a run makes: the texts that are not in the cache, at most `limit` of `[lines]`. The
+/// probes come first, thus a short test run has as many voices as possible. With a limit, the other texts are
+/// a sample from all parts of the load order (each n-th text), thus the run measures a typical rate.
+pub fn select<'a>(jobs: &'a IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path) -> Selection<'a> {
+    let todo = pending(jobs, cache);
     // a voice with a file in the cache works: check only the other voices
     let known: std::collections::HashSet<&str> =
         jobs.values().filter(|job| !todo.contains_key(job.key.as_str())).map(|job| job.voice.as_str()).collect();
@@ -316,7 +330,10 @@ pub fn select<'a>(jobs: &'a IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path)
     let mut rest: Vec<&Job> = todo.values().copied().filter(|j| !probed.contains(j.key.as_str())).collect();
     let limit = if cfg.lines.limit == 0 { usize::MAX } else { cfg.lines.limit };
     probes.truncate(limit);
-    rest.truncate(limit - probes.len());
+    let wanted = limit - probes.len();
+    if wanted < rest.len() {
+        rest = (0..wanted).map(|i| rest[i * rest.len() / wanted]).collect();
+    }
     Selection { texts: todo.len(), probes, rest }
 }
 
@@ -336,7 +353,7 @@ fn names(backends: &[Backend]) -> String {
 }
 
 /// Make the files that are not in the cache. A failed line does not stop the others. Return the targets that
-/// failed.
+/// failed, and the rate of the run (`estimate::Rate`, without the first line: the server can load the model then).
 ///
 /// First, make one file for each voice that has no file in the cache. If the service rejects such a voice, stop
 /// before the long run: all lines with that voice would fail. The files that the service made stay in the cache.
@@ -346,18 +363,18 @@ pub fn run_jobs(
     cache: &Path,
     tts: &dyn Tts,
     backends: &[Backend],
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<Rate>)> {
     fs::create_dir_all(cache).ctx(cache)?;
     let selection = select(jobs, cfg, cache);
     if selection.jobs().next().is_none() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     log::info!("voices: making {} with {}", selection.describe(jobs), names(backends));
     let Selection { probes, rest, .. } = selection;
     if let Some(job) = probes.first() {
         // one line alone first: an error of the service (not of a voice) then stops the step at once
         log::info!("voices: trying one line for each of {} voices that have no file in the cache", probes.len());
-        if let Some((_, err)) = speak_all(&[job], cfg, cache, tts, backends).pop() {
+        if let Some((_, err)) = speak_all(&[job], cfg, cache, tts, backends).0.pop() {
             bail!(
                 "The TTS service did not make the first line ({}, voice {:?}): {err}\nLook at the log of the TTS \
                  service, then run the step again.",
@@ -366,7 +383,8 @@ pub fn run_jobs(
             );
         }
     }
-    let rejected = speak_all(probes.get(1..).unwrap_or_default(), cfg, cache, tts, backends);
+    let start = Instant::now();
+    let (rejected, mut samples) = speak_all(probes.get(1..).unwrap_or_default(), cfg, cache, tts, backends);
     if !rejected.is_empty() {
         let lines: Vec<String> = rejected
             .iter()
@@ -388,7 +406,10 @@ pub fn run_jobs(
             lines.join("\n")
         );
     }
-    let failed = speak_all(&rest, cfg, cache, tts, backends);
+    let (failed, more) = speak_all(&rest, cfg, cache, tts, backends);
+    samples.extend(more);
+    let servers = backends.iter().map(|b| b.server.name.clone()).collect();
+    let rate = Rate::measure(&samples, start.elapsed().as_secs_f64(), &cfg.tts.model, servers);
     let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
     for (job, err) in &failed {
         by_error.entry(err.as_str()).or_default().push(job);
@@ -396,7 +417,7 @@ pub fn run_jobs(
     for (err, list) in &by_error {
         log::warn!("voices: {} texts failed (for example {}): {err}", list.len(), list[0].path.join("/"));
     }
-    Ok(failed.iter().map(|(job, _)| job.path.join("/")).collect())
+    Ok((failed.iter().map(|(job, _)| job.path.join("/")).collect(), rate))
 }
 
 /// Remove the empty directories below `dir` (not `dir`). Do not follow symlinks.
@@ -409,23 +430,67 @@ fn remove_empty_dirs(dir: &Path) {
     }
 }
 
-/// Copy the files from the cache to `out_dir`/Sound/Vo/AIV. Remove the files of the last run that the
-/// plan no longer has. The manifest (target -> cache key) records the files of the step. Return the number
-/// of removed files.
-/// Put the cached files into `out_dir` and remove the files of the last run that are not used now. Return the
-/// number of files in `out_dir` and the number of removed files.
-pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, out_dir: &Path, manifest_file: &Path) -> Result<(usize, usize)> {
+/// The path of the voice files below the output directory of a source.
+const AIV: [&str; 3] = ["Sound", "Vo", "AIV"];
+
+/// The output directory of a source below `root`, or None if `source` is not one plain file name. The name comes
+/// from a plugin file: the directory must stay below `root`.
+pub fn source_dir(root: &Path, source: &str) -> Option<PathBuf> {
+    let plain = !source.is_empty() && source != "." && source != ".." && !source.contains(['/', '\\']);
+    plain.then(|| root.join(source))
+}
+
+/// The data directories of the voices step below `root`, sorted: one for each source that has files. Up to
+/// mwpipe 1.8, `root` itself had the files (`root/Sound`): then `root` is the first entry.
+pub fn output_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for child in sorted_dir(root).into_iter().filter(|c| c.is_dir()) {
+        if file_name(&child).eq_ignore_ascii_case(AIV[0]) {
+            dirs.insert(0, root.to_path_buf());
+        } else {
+            dirs.push(child);
+        }
+    }
+    dirs
+}
+
+/// The file of a manifest entry: `<source>/Sound/Vo/AIV/<directory>/<info id>.mp3` below `root`. Up to mwpipe
+/// 1.8, the entries had no source and were below `root/Sound/Vo/AIV`.
+fn manifest_file_path(root: &Path, rel: &str) -> Result<PathBuf> {
+    let parts: Vec<&str> = rel.splitn(5, '/').collect();
+    match parts.as_slice() {
+        [source, sound, vo, aiv, rest]
+            if [*sound, *vo, *aiv].iter().zip(AIV).all(|(a, b)| a.eq_ignore_ascii_case(b)) =>
+        {
+            target_path(root, source, &[rest.trim_end_matches(".mp3").to_string()])
+        }
+        _ => safe_join(&root.join(AIV.join("/")), rel),
+    }
+}
+
+/// The file of a job below `root`: `<source>/Sound/Vo/AIV/<directory>/<info id>.mp3`.
+fn target_path(root: &Path, source: &str, path: &[String]) -> Result<PathBuf> {
+    match source_dir(root, source) {
+        Some(dir) => safe_join(&dir.join(AIV.join("/")), &format!("{}.mp3", path.join("/"))),
+        None => bail!("The source is not one file name: {source:?}"),
+    }
+}
+
+/// Put the cached files into one data directory for each source below `root`
+/// (`<root>/<source>/Sound/Vo/AIV/...`). Remove the files of the last run that are not used now. The manifest
+/// (file below `root` -> cache key) records the files of the step. Return the number of files below `root` and
+/// the number of removed files.
+pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, root: &Path, manifest_file: &Path) -> Result<(usize, usize)> {
     let old: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
     let mut new = BTreeMap::new();
-    let base = out_dir.join("Sound").join("Vo").join("AIV");
     for (path, job) in jobs {
         let source = cached(cache, job);
         if !source.is_file() {
             continue;
         }
-        let rel = format!("{}.mp3", path.join("/"));
-        // the IDs come from plugins: keep the file inside its directory
-        let target = match safe_join(&base, &rel) {
+        let rel = format!("{}/{}/{}.mp3", job.source, AIV.join("/"), path.join("/"));
+        // the IDs and the plugin names come from plugins: keep the file inside its directory
+        let target = match target_path(root, &job.source, path) {
             Ok(target) => target,
             Err(err) => {
                 log::warn!("voices: skipping {rel}: {err}");
@@ -442,11 +507,11 @@ pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, out_dir: &Path, manifest_f
     }
     let mut removed = 0;
     for rel in old.keys().filter(|rel| !new.contains_key(*rel)) {
-        if safe_join(&base, rel).is_ok_and(|target| fs::remove_file(target).is_ok()) {
+        if manifest_file_path(root, rel).is_ok_and(|target| fs::remove_file(target).is_ok()) {
             removed += 1;
         }
     }
-    remove_empty_dirs(&base);
+    remove_empty_dirs(root);
     save_json(manifest_file, &new)?;
     Ok((new.len(), removed))
 }
@@ -457,6 +522,7 @@ pub(crate) mod tests {
     use crate::nexus::Response;
     use crate::testutil::{dir, touch};
     use crate::util::Error;
+    use crate::voices::estimate::MIN_SAMPLES;
     use rstest::rstest;
     use serde_json::Value;
     use tempfile::TempDir;
@@ -595,7 +661,7 @@ pub(crate) mod tests {
     fn servers_share_the_jobs_with_their_own_speakers(dir: TempDir, #[case] concurrency: usize) {
         let list: Vec<Job> = (0..20).map(|i| job(&i.to_string(), &format!("t{i}"))).collect();
         let tts = FakeTts::default();
-        let failed = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(concurrency)).unwrap();
+        let failed = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(concurrency)).unwrap().0;
         assert!(failed.is_empty());
         assert_eq!(sorted_dir(dir.path()).len(), 20);
         let servers = tts.servers.lock().unwrap().clone();
@@ -613,7 +679,7 @@ pub(crate) mod tests {
         let list: Vec<Job> = (0..6).map(|i| job(&i.to_string(), &format!("t{i}"))).collect();
         let tts = FakeTts { down: down.iter().map(ToString::to_string).collect(), ..FakeTts::default() };
         let (failed, _) =
-            crate::util::capture_logs(|| run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(1)).unwrap());
+            crate::util::capture_logs(|| run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(1)).unwrap().0);
         assert!(failed.is_empty(), "{failed:?}");
         assert_eq!(sorted_dir(dir.path()).len(), 6);
         assert!(tts.servers.lock().unwrap().iter().all(|s| s == working));
@@ -666,6 +732,7 @@ pub(crate) mod tests {
             voice: "v".into(),
             text: text.into(),
             key: format!("k{id}"),
+            source: "Mod.esp".into(),
         }
     }
 
@@ -677,7 +744,7 @@ pub(crate) mod tests {
     fn failures_are_reported_and_the_others_continue(dir: TempDir) {
         let jobs = jobs(&[job("0", "t0"), job("1", "fail"), job("2", "t2")]);
         let tts = FakeTts::default();
-        let (failed, _) = crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &tts, &one()).unwrap());
+        let (failed, _) = crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &tts, &one()).unwrap().0);
         assert_eq!(failed, ["nord/m/1"]);
         let names: Vec<String> = sorted_dir(dir.path()).iter().map(|p| crate::util::file_name(p)).collect();
         assert_eq!(names, ["k0.mp3", "k2.mp3"]);
@@ -737,7 +804,7 @@ pub(crate) mod tests {
     fn the_same_error_gives_one_warning(dir: TempDir) {
         let jobs = jobs(&[job("0", "t0"), job("1", "fail 1"), job("2", "fail 2"), job("3", "fail 3")]);
         let (failed, logs) =
-            crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &FakeTts::default(), &one()).unwrap());
+            crate::util::capture_logs(|| run_jobs(&jobs, &cfg(), dir.path(), &FakeTts::default(), &one()).unwrap().0);
         assert_eq!(failed.len(), 3);
         let warnings: Vec<&String> =
             logs.iter().filter(|(level, _)| *level == log::Level::Warn).map(|(_, l)| l).collect();
@@ -764,7 +831,7 @@ pub(crate) mod tests {
         same.key = a.key.clone();
         let missing = job("5", "e"); // no file in the cache
         assert_eq!(apply(&jobs(&[a.clone(), b, same, missing]), &cache, &out, &manifest).unwrap(), (3, 0));
-        let base = out.join("Sound/Vo/AIV/nord/m");
+        let base = out.join("Mod.esp/Sound/Vo/AIV/nord/m");
         assert!(base.join("1.mp3").is_file() && base.join("2.mp3").is_file());
         let mut escape = job("3", "c");
         escape.path = vec!["..".into(), "..".into(), "..".into(), "x".into()];
@@ -773,7 +840,69 @@ pub(crate) mod tests {
         assert_eq!(counts, (1, 2));
         assert!(!base.join("2.mp3").exists() && !base.join("4.mp3").exists() && !dir.path().join("x.mp3").exists());
         assert_eq!(apply(&jobs(&[]), &cache, &out, &manifest).unwrap(), (0, 1));
-        assert!(!out.join("Sound/Vo/AIV/nord").exists());
+        assert!(!out.join("Mod.esp").exists());
+    }
+
+    #[rstest]
+    #[case::plugin("Bloodmoon.esm", true)]
+    #[case::parent("..", false)]
+    #[case::here(".", false)]
+    #[case::empty("", false)]
+    #[case::slash("a/b.esp", false)]
+    #[case::backslash("a\\b.esp", false)]
+    fn a_source_is_one_plain_name(dir: TempDir, #[case] source: &str, #[case] placed: bool) {
+        let (cache, out, manifest) = (dir.path().join("cache"), dir.path().join("out"), dir.path().join("voices.json"));
+        let mut one = job("1", "a");
+        one.source = source.into();
+        touch(&cache.join("k1.mp3"), b"a");
+        let (counts, _) = crate::util::capture_logs(|| apply(&jobs(&[one]), &cache, &out, &manifest).unwrap());
+        assert_eq!(counts, (usize::from(placed), 0));
+        let files = crate::util::walk_files(dir.path());
+        assert_eq!(files.iter().filter(|f| f.ends_with("1.mp3")).count(), usize::from(placed), "{files:?}");
+    }
+
+    /// Up to mwpipe 1.8, the files were below `<root>/Sound/Vo/AIV`, and the manifest had no source.
+    #[rstest]
+    fn apply_moves_the_files_of_the_old_layout(dir: TempDir) {
+        let (cache, out, manifest) = (dir.path().join("cache"), dir.path().join("out"), dir.path().join("voices.json"));
+        touch(&cache.join("k1.mp3"), b"a");
+        touch(&out.join("Sound/Vo/AIV/nord/m/1.mp3"), b"a");
+        touch(&manifest, br#"{"nord/m/1.mp3": "k1"}"#);
+        assert_eq!(output_dirs(&out), std::slice::from_ref(&out));
+        assert_eq!(apply(&jobs(&[job("1", "a")]), &cache, &out, &manifest).unwrap(), (1, 1));
+        assert!(!out.join("Sound").exists() && out.join("Mod.esp/Sound/Vo/AIV/nord/m/1.mp3").is_file());
+        assert_eq!(output_dirs(&out), [out.join("Mod.esp")]);
+        let saved: BTreeMap<String, String> = load_json_or_default(&manifest).unwrap();
+        assert_eq!(saved.keys().collect::<Vec<_>>(), ["Mod.esp/Sound/Vo/AIV/nord/m/1.mp3"]);
+    }
+
+    #[rstest]
+    #[case::all(0, &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])]
+    #[case::spread(4, &["0", "1", "4", "7"])]
+    #[case::one(1, &["0"])]
+    fn a_limit_takes_texts_from_all_parts(dir: TempDir, #[case] limit: usize, #[case] expected: &[&str]) {
+        let list: Vec<Job> = (0..10).map(|i| job(&i.to_string(), &format!("text {i}"))).collect();
+        let jobs = jobs(&list);
+        let mut cfg = cfg();
+        cfg.lines.limit = limit;
+        let selection = select(&jobs, &cfg, dir.path());
+        // one voice: the first text is the probe, the others are each n-th text of the rest
+        let ids: Vec<&str> = selection.jobs().map(|j| j.path[2].as_str()).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[rstest]
+    fn a_run_measures_the_rate(dir: TempDir) {
+        let list: Vec<Job> = (0..=MIN_SAMPLES).map(|i| job(&i.to_string(), &"x".repeat(i + 1))).collect();
+        let (result, _) =
+            crate::util::capture_logs(|| run_jobs(&jobs(&list), &cfg(), dir.path(), &FakeTts::default(), &one()));
+        let rate = result.unwrap().1.unwrap();
+        // the first text is not measured: the server can load the model then
+        assert_eq!(
+            (rate.texts, rate.model.as_str(), rate.servers.as_slice()),
+            (MIN_SAMPLES, "m", &["tts".to_string()][..])
+        );
+        assert!(rate.seconds_per_text >= 0.0 && rate.seconds_per_character >= 0.0);
     }
 
     #[rstest]

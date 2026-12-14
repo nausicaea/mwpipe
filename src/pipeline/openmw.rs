@@ -12,6 +12,7 @@ use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
 use crate::textures::{report as report_textures, scan_missing_textures};
 use crate::tools::{self};
 use crate::util::{Context, Result, ext_lower, file_name, load_json_or_default, sorted_dir};
+use crate::voices::generate::output_dirs;
 
 use super::plugins::{detect_groundcover, drop_missing_masters, needs_lua_records, plugins_by_name};
 use super::{BASE_ARCHIVES, BASE_MASTERS, LUMENAIRE_DEFAULTS, Manifest, Plugins, SortMode, Step, Workspace};
@@ -101,20 +102,18 @@ impl Workspace {
     }
 
     /// The data= lines: the base game, the mods, the extra data of the overrides and the generated folders. The
-    /// output of the voices step has the highest priority (see `Workspace::voices`). Also return the number of
-    /// generated folders at the end.
+    /// output of the voices step (one directory for each source) has the highest priority (see `Workspace::voices`).
+    /// Also return the number of generated folders at the end.
     fn data_paths(&self, mod_roots: &[PathBuf]) -> (Vec<PathBuf>, usize) {
         let mut data: Vec<PathBuf> = std::iter::once(self.settings.morrowind_data.clone())
             .chain(mod_roots.iter().cloned())
             .chain(self.overrides.extra_data.iter().cloned())
             .chain(std::iter::once(self.settings.generated_dir.clone()))
             .collect();
-        let voices_dir = self.settings.voices_dir();
-        if voices_dir.is_dir() {
-            data.push(voices_dir);
-            return (data, 2);
-        }
-        (data, 1)
+        let voices = output_dirs(&self.settings.voices_dir());
+        let generated = 1 + voices.len();
+        data.extend(voices);
+        (data, generated)
     }
 
     /// The fallback-archive= lines: the BSAs of the base game, then the BSAs of the mods.
