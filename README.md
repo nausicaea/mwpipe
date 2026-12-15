@@ -25,7 +25,7 @@ collection URL / nxm link
   -> textures     report textures that meshes use and nothing provides (optional: --check-textures)
 ```
 
-After `run`, the separate command `voices` makes Voices of Vvardenfell files -> `GeneratedVoices/<source>/` (optional,
+After `run`, the separate command `voices` makes Voices of Vvardenfell files -> `GeneratedVoices/<source>.voices/` (optional,
 see [Voices](docs/voices-guide.md)).
 
 You can safely run every step again:
@@ -262,7 +262,7 @@ $OPENMW_DATA_DIR/
   Morrowind/Data Files/        base game (you supply this)
   ModData/<collection-name-slug>/NNN Name/     one folder for each mod
   Generated/                   delta merge, groundcover, light fixes
-  GeneratedVoices/<source>/    voice files of the voices step, one directory for each source plugin (last data= entries)
+  GeneratedVoices/<source>.voices/    voice files of the voices step, one directory for each source plugin (last data= entries)
 ```
 
 | | Where | Contents |

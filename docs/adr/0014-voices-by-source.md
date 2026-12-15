@@ -19,13 +19,16 @@ sources never have the same path.
 ## Options
 
 1. Keep one output directory, and only report the counts for each source.
-2. Put the files of each source into `GeneratedVoices/<plugin file name>/`, each with its own `data=` line.
+2. Put the files of each source into `GeneratedVoices/<plugin file name>.voices/`, each with its own `data=` line.
 
 ## Decision
 
-We use option 2. The directory name is the file name of the plugin, with its extension (`Bloodmoon.esm`), thus
-two plugins with the same stem do not share a directory. The `data=` lines of the sources are the last lines.
-The manifest (`<state>/voices.json`) records each file with its source directory. The step moves the files of
+We use option 2. The directory name is the file name of the plugin, with its extension, and `.voices`
+(`Bloodmoon.esm.voices`), thus two plugins with the same stem do not share a directory. The directory name must
+not end with a plugin extension: plox and gocoverify take such a `data=` directory for a plugin (mwpipe 1.11 used
+the plugin name alone). `configure` and the voices step give the old directories the new name. The manifest
+records the source, not the directory, thus it stays the same. The `data=` lines of the sources are the last lines.
+The manifest (`<state>/voices.json`) records each file with its source. The step moves the files of
 the old layout: it removes the old files of the manifest and puts the files into the source directories again
 from the cache. It also replaces the old `data=` line.
 

@@ -44,9 +44,9 @@ The step does these things:
    Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
 3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
    An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
-4. It writes the MP3 files of the server to `GeneratedVoices/<source>/`: one directory for each source, each with
-   a `data=` entry at the end. The source of a line is the plugin that adds it first, for example
-   `Bloodmoon.esm` or `TR_Mainland.esm`. A plugin that only changes a line (for example Patch for Purists) does
+4. It writes the MP3 files of the server to `GeneratedVoices/<source>.voices/`: one directory for each source, each
+   with a `data=` entry at the end. The source of a line is the plugin that adds it first, for example
+   `Bloodmoon.esm` (directory `Bloodmoon.esm.voices`) or `TR_Mainland.esm`. A plugin that only changes a line (for example Patch for Purists) does
    not change its source. To turn off the voices of one source, remove its `data=` entry from `openmw.cfg`. OpenMW
    plays MP3 files with all sample rates and bit rates. A line fails if the server sends a different format.
 
@@ -60,6 +60,10 @@ the first texts. The next run continues from the cache.
 
 Up to mwpipe 1.8, all files were in `GeneratedVoices/` itself. The first run after the update moves them into the
 directories of the sources, and replaces the `data=` entry. It copies the files from the cache again.
+
+Up to mwpipe 1.11, the directory of a source had the name of the plugin (`GeneratedVoices/Morrowind.esm/`). plox
+and gocoverify took these `data=` entries for plugins. The next `run`, `voices` or `voices import` adds `.voices`
+to the names of these directories and changes the `data=` entries.
 
 ### Estimate the time and the cost
 
@@ -273,7 +277,7 @@ if a file name is not a race and sex or an actor ID of the load order, if the `.
 You can make the voices on one computer (for example, a computer with a GPU for the TTS model) and play on
 a different computer. `voices export` writes the audio of the last `voices` run to a ZIP file.
 `voices import` puts that audio into the cache of the other computer, then puts the files into
-`GeneratedVoices/<source>/` and adds them to `openmw.cfg`, as the voices step does. The import does not use a TTS
+`GeneratedVoices/<source>.voices/` and adds them to `openmw.cfg`, as the voices step does. The import does not use a TTS
 service and does not need `VOICE_CLONING_CONSENT`.
 
 1. On the computer with the TTS service, run the voices step, then export the files:

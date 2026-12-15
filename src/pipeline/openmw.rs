@@ -12,7 +12,7 @@ use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
 use crate::textures::{report as report_textures, scan_missing_textures};
 use crate::tools::{self};
 use crate::util::{Context, Result, ext_lower, file_name, load_json_or_default, sorted_dir};
-use crate::voices::generate::output_dirs;
+use crate::voices::generate::{output_dirs, rename_old_dirs};
 
 use super::plugins::{detect_groundcover, drop_missing_masters, needs_lua_records, plugins_by_name};
 use super::{BASE_ARCHIVES, BASE_MASTERS, LUMENAIRE_DEFAULTS, Manifest, Plugins, SortMode, Step, Workspace};
@@ -76,6 +76,9 @@ impl Workspace {
         let mod_roots = manifest.order.unwrap_or_default();
         self.check_morrowind_data()?;
         let mut cfg = self.load_cfg()?;
+        if !self.settings.dry_run {
+            rename_old_dirs(&self.settings.voices_dir())?;
+        }
         let (data, generated) = self.data_paths(&mod_roots);
         cfg.data = data;
         cfg.archives = self.archive_names(&mod_roots);

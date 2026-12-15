@@ -433,11 +433,15 @@ fn remove_empty_dirs(dir: &Path) {
 /// The path of the voice files below the output directory of a source.
 const AIV: [&str; 3] = ["Sound", "Vo", "AIV"];
 
+/// The end of the name of the output directory of a source (`Morrowind.esm.voices`). The plugin name alone is not
+/// a good name: plox and gocoverify take a data= directory with the extension of a plugin for a plugin.
+const DIR_SUFFIX: &str = ".voices";
+
 /// The output directory of a source below `root`, or None if `source` is not one plain file name. The name comes
 /// from a plugin file: the directory must stay below `root`.
 pub fn source_dir(root: &Path, source: &str) -> Option<PathBuf> {
     let plain = !source.is_empty() && source != "." && source != ".." && !source.contains(['/', '\\']);
-    plain.then(|| root.join(source))
+    plain.then(|| root.join(format!("{source}{DIR_SUFFIX}")))
 }
 
 /// The data directories of the voices step below `root`, sorted: one for each source that has files. Up to
@@ -445,16 +449,36 @@ pub fn source_dir(root: &Path, source: &str) -> Option<PathBuf> {
 pub fn output_dirs(root: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for child in sorted_dir(root).into_iter().filter(|c| c.is_dir()) {
-        if file_name(&child).eq_ignore_ascii_case(AIV[0]) {
+        let name = file_name(&child);
+        if name.eq_ignore_ascii_case(AIV[0]) {
             dirs.insert(0, root.to_path_buf());
-        } else {
+        } else if name.ends_with(DIR_SUFFIX) {
             dirs.push(child);
         }
     }
     dirs
 }
 
-/// The file of a manifest entry: `<source>/Sound/Vo/AIV/<directory>/<info id>.mp3` below `root`. Up to mwpipe
+/// Up to mwpipe 1.11, the output directory of a source had the name of the source (`Morrowind.esm`). Give these
+/// directories the name of `source_dir`. The manifest records the sources, thus it stays the same.
+pub fn rename_old_dirs(root: &Path) -> Result<()> {
+    for child in sorted_dir(root).into_iter().filter(|c| c.is_dir()) {
+        let name = file_name(&child);
+        if name.eq_ignore_ascii_case(AIV[0]) || name.ends_with(DIR_SUFFIX) || !child.join(AIV[0]).is_dir() {
+            continue;
+        }
+        let Some(new) = source_dir(root, &name) else { continue };
+        if new.exists() {
+            log::warn!("voices: not moving {} to {}: the directory exists", child.display(), new.display());
+            continue;
+        }
+        log::info!("voices: moving {} to {}", child.display(), new.display());
+        fs::rename(&child, &new).ctx(&new)?;
+    }
+    Ok(())
+}
+
+/// The file of a manifest entry `<source>/Sound/Vo/AIV/<directory>/<info id>.mp3`: see `target_path`. Up to mwpipe
 /// 1.8, the entries had no source and were below `root/Sound/Vo/AIV`.
 fn manifest_file_path(root: &Path, rel: &str) -> Result<PathBuf> {
     let parts: Vec<&str> = rel.splitn(5, '/').collect();
@@ -468,7 +492,7 @@ fn manifest_file_path(root: &Path, rel: &str) -> Result<PathBuf> {
     }
 }
 
-/// The file of a job below `root`: `<source>/Sound/Vo/AIV/<directory>/<info id>.mp3`.
+/// The file of a job below `root`: `<source>.voices/Sound/Vo/AIV/<directory>/<info id>.mp3`.
 fn target_path(root: &Path, source: &str, path: &[String]) -> Result<PathBuf> {
     match source_dir(root, source) {
         Some(dir) => safe_join(&dir.join(AIV.join("/")), &format!("{}.mp3", path.join("/"))),
@@ -477,10 +501,11 @@ fn target_path(root: &Path, source: &str, path: &[String]) -> Result<PathBuf> {
 }
 
 /// Put the cached files into one data directory for each source below `root`
-/// (`<root>/<source>/Sound/Vo/AIV/...`). Remove the files of the last run that are not used now. The manifest
+/// (`<root>/<source>.voices/Sound/Vo/AIV/...`). Remove the files of the last run that are not used now. The manifest
 /// (file below `root` -> cache key) records the files of the step. Return the number of files below `root` and
 /// the number of removed files.
 pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, root: &Path, manifest_file: &Path) -> Result<(usize, usize)> {
+    rename_old_dirs(root)?;
     let old: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
     let mut new = BTreeMap::new();
     for (path, job) in jobs {
@@ -831,7 +856,7 @@ pub(crate) mod tests {
         same.key = a.key.clone();
         let missing = job("5", "e"); // no file in the cache
         assert_eq!(apply(&jobs(&[a.clone(), b, same, missing]), &cache, &out, &manifest).unwrap(), (3, 0));
-        let base = out.join("Mod.esp/Sound/Vo/AIV/nord/m");
+        let base = out.join("Mod.esp.voices/Sound/Vo/AIV/nord/m");
         assert!(base.join("1.mp3").is_file() && base.join("2.mp3").is_file());
         let mut escape = job("3", "c");
         escape.path = vec!["..".into(), "..".into(), "..".into(), "x".into()];
@@ -840,7 +865,7 @@ pub(crate) mod tests {
         assert_eq!(counts, (1, 2));
         assert!(!base.join("2.mp3").exists() && !base.join("4.mp3").exists() && !dir.path().join("x.mp3").exists());
         assert_eq!(apply(&jobs(&[]), &cache, &out, &manifest).unwrap(), (0, 1));
-        assert!(!out.join("Mod.esp").exists());
+        assert!(!out.join("Mod.esp.voices").exists());
     }
 
     #[rstest]
@@ -861,6 +886,21 @@ pub(crate) mod tests {
         assert_eq!(files.iter().filter(|f| f.ends_with("1.mp3")).count(), usize::from(placed), "{files:?}");
     }
 
+    /// Up to mwpipe 1.11, the directory of a source had the name of the plugin. The manifest stays the same.
+    #[rstest]
+    fn apply_renames_the_old_directories_of_the_sources(dir: TempDir) {
+        let (cache, out, manifest) = (dir.path().join("cache"), dir.path().join("out"), dir.path().join("voices.json"));
+        touch(&cache.join("k1.mp3"), b"a");
+        touch(&out.join("Mod.esp/Sound/Vo/AIV/nord/m/1.mp3"), b"a");
+        touch(&manifest, br#"{"Mod.esp/Sound/Vo/AIV/nord/m/1.mp3": "k1"}"#);
+        assert!(output_dirs(&out).is_empty());
+        assert_eq!(apply(&jobs(&[job("1", "a")]), &cache, &out, &manifest).unwrap(), (1, 0));
+        assert!(!out.join("Mod.esp").exists());
+        assert_eq!(output_dirs(&out), [out.join("Mod.esp.voices")]);
+        let saved: BTreeMap<String, String> = load_json_or_default(&manifest).unwrap();
+        assert_eq!(saved.keys().collect::<Vec<_>>(), ["Mod.esp/Sound/Vo/AIV/nord/m/1.mp3"]);
+    }
+
     /// Up to mwpipe 1.8, the files were below `<root>/Sound/Vo/AIV`, and the manifest had no source.
     #[rstest]
     fn apply_moves_the_files_of_the_old_layout(dir: TempDir) {
@@ -870,8 +910,8 @@ pub(crate) mod tests {
         touch(&manifest, br#"{"nord/m/1.mp3": "k1"}"#);
         assert_eq!(output_dirs(&out), std::slice::from_ref(&out));
         assert_eq!(apply(&jobs(&[job("1", "a")]), &cache, &out, &manifest).unwrap(), (1, 1));
-        assert!(!out.join("Sound").exists() && out.join("Mod.esp/Sound/Vo/AIV/nord/m/1.mp3").is_file());
-        assert_eq!(output_dirs(&out), [out.join("Mod.esp")]);
+        assert!(!out.join("Sound").exists() && out.join("Mod.esp.voices/Sound/Vo/AIV/nord/m/1.mp3").is_file());
+        assert_eq!(output_dirs(&out), [out.join("Mod.esp.voices")]);
         let saved: BTreeMap<String, String> = load_json_or_default(&manifest).unwrap();
         assert_eq!(saved.keys().collect::<Vec<_>>(), ["Mod.esp/Sound/Vo/AIV/nord/m/1.mp3"]);
     }
