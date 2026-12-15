@@ -258,6 +258,8 @@ character that has voice files.
    page writes `<name>.wav` (the sample) and `<name>.txt` (the sample text) into the folder that you select
    (Chrome and Edge), or downloads them. `<name>` is the voice name in lower case, with `-` for each
    character that is not a letter, a digit or `_`: `t_val_imga-m.wav` for `t_val_imga/m`.
+   For MOSS-VoiceGenerator, keep the sample text shorter than 200 characters. MOSS makes a longer text in
+   parts, and each part gets a different voice. The page shows a warning.
 5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
    different folder), and run the voices step again.
 
