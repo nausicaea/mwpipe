@@ -72,6 +72,7 @@ https://www.nexusmods.com/morrowind/mods/46733?tab=files&file_id=1000035688
 https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048149
 https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148
 https://www.nexusmods.com/morrowind/mods/57702?tab=files&file_id=1000068865
+https://www.nexusmods.com/morrowind/mods/52279?file_id=1000071875
 - Siege at Firemoth.esp
 - TR_Firemoth_remover.esp
 - k_weather (louder sounds).esp
@@ -135,4 +136,5 @@ https://www.nexusmods.com/morrowind/mods/57702?tab=files&file_id=1000068865
 + https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148 | 011 Skyrim-Like Trees
 + https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148 | 012 Remiros' Groundcover for TOTSP
 + https://www.nexusmods.com/morrowind/mods/46810?tab=files&file_id=1000048148 | 013 Grey Solstheim Rocks
++ https://www.nexusmods.com/morrowind/mods/52279?tab=files&file_id=1000071875 | Install > Engine > OpenMW (0.51+)
 ! Distant_Seafloor_2.00.esm < Bloodmoon.esm
