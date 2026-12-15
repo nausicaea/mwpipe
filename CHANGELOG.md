@@ -1,3 +1,14 @@
+## v1.11.0 (2026-12-15)
+
+### Feat
+
+- **voices**: designed voices for races and characters without voice files (#80)
+- **voices**: the voice "skip", and keys for a race without a sex (#79)
+
+### Fix
+
+- **compose**: update the OCI image to v1.11.0
+
 ## v1.10.0 (2026-12-14)
 
 ### Feat
