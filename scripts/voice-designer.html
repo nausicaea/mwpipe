@@ -458,15 +458,48 @@ async function generate() {
   };
   store.set('designModel', take.model);
 
-  const body = { model: take.model, input: text, instructions: desc, params: { seed: String(take.seed) } };
-  if (take.lang) body.language = take.lang;
+  const body = { model: take.model, input: text, ...designFields(take) };
+  const warning = chunkWarning(take);
 
   take.blob = await speech(body);
   take.url = URL.createObjectURL(take.blob);
   take.duration = await audioDuration(take.url);
   state.takes.unshift(take);
   renderTakes();
-  setStatus($('genStatus'), `Sample ${take.id} is ready.`, 'ok');
+  setStatus($('genStatus'), `Sample ${take.id} is ready.` + (warning ? ' Warning: ' + warning : ''), 'ok');
+}
+
+// The audio.cpp backend of LocalAI changes the field "instructions" into a request option that the
+// audio.cpp runtime does not know (Maya1: "instructions", FireRedTTS3: "caption"). All audio.cpp models
+// know the option "instruct". Thus, for these models, send the description in params.
+const isAudioCpp = (model) => /^audio-cpp-/i.test(model);
+const languageName = (code) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code);
+
+function designFields(t) {
+  const fields = { params: { seed: String(t.seed) } };
+  if (t.lang) fields.language = t.lang;
+  if (!isAudioCpp(t.model)) return { ...fields, instructions: t.desc };
+
+  fields.params.instruct = t.desc;
+  if (/maya/i.test(t.model)) {
+    delete fields.language; // Maya1 has no language option.
+  } else if (/firered/i.test(t.model)) {
+    // FireRedTTS3: the default template is not voice design, and the default language is Chinese.
+    delete fields.language;
+    fields.params.template_name = 'voice_design';
+    fields.params.language = languageName(t.lang || 'en');
+  }
+  return fields;
+}
+
+// MOSS-VoiceGenerator makes a long text in parts of 200 characters. It designs the voice again for each
+// part, with a different seed. Thus the voice changes between the parts.
+const MOSS_CHUNK_CHARS = 200;
+
+function chunkWarning(t) {
+  if (!/moss/i.test(t.model) || t.text.length <= MOSS_CHUNK_CHARS) return null;
+  return `The sample text has ${t.text.length} characters. MOSS makes each part of ${MOSS_CHUNK_CHARS} `
+    + 'characters with a different voice. Use a shorter text.';
 }
 
 function renderTakes() {

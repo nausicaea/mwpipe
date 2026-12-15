@@ -116,10 +116,13 @@ done
 cat <<EOF
 
 Done. Restart LocalAI if the new models do not show in the model list.
-Test each model (replace <model>):
+Test each model (replace <model>). Put the description in params.instruct, not in
+"instructions": the audio-cpp backend of LocalAI sends "instructions" to some models
+(Maya1, FireRedTTS3) with an option name that audio.cpp does not know.
+For FireRedTTS3, also add "template_name":"voice_design","language":"English" to params.
 
   curl -s http://localhost:8080/v1/audio/speech \\
     -H "Authorization: Bearer \$TOKEN" -H "Content-Type: application/json" \\
-    -d '{"model":"<model>","input":"Hello there.","instructions":"Dark villain character, male voice in his 60s, low pitch, smooth timbre, slow pacing."}' \\
+    -d '{"model":"<model>","input":"Hello there.","params":{"instruct":"Dark villain character, male voice in his 60s, low pitch, smooth timbre, slow pacing."}}' \\
     -o test.wav
 EOF
