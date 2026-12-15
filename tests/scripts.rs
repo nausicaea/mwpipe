@@ -142,12 +142,14 @@ fn existing_secrets_are_not_changed_and_paths_can_be_set() {
 }
 
 #[rstest]
-#[case::default(None, "references")]
-#[case::set(Some("refs/voices"), "refs/voices")]
-fn reference_folder_is_created(#[case] var: Option<&str>, #[case] expected: &str) {
+#[case::default("TTS_REFERENCE_DIR", None, "references")]
+#[case::set("TTS_REFERENCE_DIR", Some("refs/voices"), "refs/voices")]
+#[case::designed_default("DESIGNED_VOICES_DIR", None, "designed-voices")]
+#[case::designed_set("DESIGNED_VOICES_DIR", Some("my/voices"), "my/voices")]
+fn voice_folders_are_created(#[case] name: &str, #[case] var: Option<&str>, #[case] expected: &str) {
     let w = Wrapper::new().with_env_file();
     let path = var.map(|v| w.project().join(v));
-    let vars: Vec<(&str, &str)> = path.iter().map(|p| ("TTS_REFERENCE_DIR", p.to_str().unwrap())).collect();
+    let vars: Vec<(&str, &str)> = path.iter().map(|p| (name, p.to_str().unwrap())).collect();
     assert!(w.run(&["run"], &vars).status.success());
     assert!(w.project().join(expected).is_dir());
 }
@@ -157,6 +159,11 @@ fn compose_passes_the_cloning_settings() {
     let compose = read("compose.yaml");
     assert!(compose.contains("VOICE_CLONING_CONSENT: ${VOICE_CLONING_CONSENT:-}"));
     assert!(compose.contains(r#"source: "${TTS_REFERENCE_DIR:-./references}", target: /references"#));
+    assert!(
+        compose.contains(
+            r#"source: "${DESIGNED_VOICES_DIR:-./designed-voices}", target: /designed-voices, read_only: true"#
+        )
+    );
 }
 
 #[test]
@@ -486,6 +493,32 @@ fn voices_cost_multiplies_the_hours(
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.lines().all(|l| l.starts_with("rate:") || l.starts_with("estimate:")), "{stdout}");
     assert!(stdout.contains(expected), "{stdout}");
+}
+
+// -- scripts/import-voicedesign-models.sh ----------------------------------------------------------------
+
+#[rstest]
+#[case::defaults(&[], 0, &["audio-cpp-maya1.yaml", "audio-cpp-moss-voicegen.yaml", "audio-cpp-fireredtts3-instruct.yaml"])]
+#[case::one_model(&["qwen3"], 0, &["audio-cpp-qwen3-tts-voicedesign.yaml"])]
+#[case::unknown_model(&["nothing"], 1, &[])]
+#[case::unknown_option(&["--nothing"], 1, &[])]
+fn import_voicedesign_models_dry_run(#[case] args: &[&str], #[case] code: i32, #[case] yamls: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().to_str().unwrap();
+    let output = Command::new("bash")
+        .arg(root("scripts/import-voicedesign-models.sh"))
+        .args(["--dry-run", "--backend", "audio-cpp", "--models-dir", models])
+        .args(args)
+        .env_remove("LOCALAI_MODELS")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let written: Vec<&str> = stdout.lines().filter_map(|l| l.strip_prefix("[dry-run] write ")).collect();
+    let expected: Vec<String> = yamls.iter().map(|y| format!("{models}/{y}")).collect();
+    assert_eq!(written, expected);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "a dry run writes no files");
 }
 
 // -- workflows -------------------------------------------------------------------------------------

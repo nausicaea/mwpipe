@@ -223,6 +223,13 @@ OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selec
    the load order and keeps the given order; `reference_seconds` does not apply (at most 60 s). The step stops
    if a file is not a usable clip, if a name is not "race/sex" or an actor ID, or if the files give less than 3 s.
 
+   `designed_dir` adds designed voices: a WAV clip (3 to 60 s, any sample rate, made mono at 24 kHz) and a
+   transcript for a reference name, as `<file name>.wav` and `<file name>.txt` (`cloning::file_name`, the same
+   names as `method = "directory"`). mwpipe finds the reference name from the file name: the races of the load
+   order with each sex, the groups of the NPCs, and the NPC and creature IDs. The step stops if no name or more
+   than one name has the file name, or if `[cloning.references]` has the same name. A designed voice replaces the
+   automatic clip. `scripts/voice-designer.html` makes these files with a LocalAI voice-design model.
+
    Listening tests with OmniVoice HQ (December 2026) set the defaults:
    - Hand-picked lines for the Dark Elf and Khajiit men sounded closer than the automatic clip, in a test that
      was not blind. Thus `[cloning.references]` is for single voices that sound wrong.
@@ -318,6 +325,7 @@ reference_seconds = 12
 unique_actors = true
 unique_min_seconds = 10
 method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
+designed_dir = "/designed-voices"   # optional: <name>.wav and <name>.txt of designed voices
 
 [cloning.references]          # optional: hand-picked clips instead of the automatic choice
 "dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']

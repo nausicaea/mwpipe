@@ -1,4 +1,4 @@
-//! Audio for the reference clips: decode MP3, make mono, change the sample rate, and write WAV.
+//! Audio for the reference clips: decode MP3 and WAV, make mono, change the sample rate, and write WAV.
 
 use std::io::Cursor;
 
@@ -14,7 +14,7 @@ use crate::util::Result;
 
 /// The sample rate of the reference clips. Qwen3-TTS and LocalAI use 24 kHz.
 pub const RATE: u32 = 24_000;
-/// The longest audio that `decode_mp3` decodes, in seconds.
+/// The longest audio that `decode` decodes, in seconds.
 const MAX_SECONDS: usize = 120;
 
 /// Mono audio, with samples from -1.0 to 1.0.
@@ -32,16 +32,29 @@ impl Pcm {
 
 /// Decode an MP3 file to mono audio (the mean of the channels).
 pub fn decode_mp3(data: &[u8]) -> Result<Pcm> {
+    decode(data, "mp3")
+}
+
+/// Decode a WAV file (integer or floating-point PCM) to mono audio (the mean of the channels).
+pub fn decode_wav(data: &[u8]) -> Result<Pcm> {
+    decode(data, "wav")
+}
+
+/// Decode an audio file of the type `ext` ("mp3" or "wav") to mono audio.
+fn decode(data: &[u8], ext: &str) -> Result<Pcm> {
+    let kind = ext.to_uppercase();
     let source = MediaSourceStream::new(Box::new(Cursor::new(data.to_vec())), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("mp3");
-    let fail = |err: DecodeError| crate::util::Error::new(format!("cannot decode the MP3 file: {err}"));
+    hint.with_extension(ext);
+    let fail = |err: DecodeError| crate::util::Error::new(format!("cannot decode the {kind} file: {err}"));
     let mut format = symphonia::default::get_probe()
         .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
         .map_err(fail)?;
-    let Some(track) = format.default_track(TrackType::Audio) else { bail!("the MP3 file has no audio") };
+    let Some(track) = format.default_track(TrackType::Audio) else { bail!("the {kind} file has no audio") };
     let track_id = track.id;
-    let Some(params) = track.codec_params.as_ref().and_then(|p| p.audio()) else { bail!("the MP3 file has no audio") };
+    let Some(params) = track.codec_params.as_ref().and_then(|p| p.audio()) else {
+        bail!("the {kind} file has no audio")
+    };
     let mut decoder =
         symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(fail)?;
     let (mut rate, mut samples) = (0u32, Vec::new());
@@ -60,11 +73,11 @@ pub fn decode_mp3(data: &[u8]) -> Result<Pcm> {
         buffer.copy_to_vec_interleaved(&mut frame);
         samples.extend(frame.chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
         if rate > 0 && samples.len() > MAX_SECONDS * rate as usize {
-            bail!("the MP3 file is longer than {MAX_SECONDS} seconds");
+            bail!("the {kind} file is longer than {MAX_SECONDS} seconds");
         }
     }
     if rate == 0 || samples.is_empty() {
-        bail!("the MP3 file has no audio");
+        bail!("the {kind} file has no audio");
     }
     Ok(Pcm { rate, samples })
 }
@@ -132,6 +145,18 @@ pub(crate) mod tests {
     #[case::text(b"not audio at all, only some text")]
     fn other_data_is_an_error(#[case] data: &[u8]) {
         assert!(decode_mp3(data).is_err());
+        assert!(decode_wav(data).is_err());
+    }
+
+    /// A WAV file of `wav` gives the same samples again (16-bit precision), also at another rate.
+    #[rstest]
+    #[case::rate_24k(RATE)]
+    #[case::rate_44k(44_100)]
+    fn decodes_a_wav_file(#[case] rate: u32) {
+        let pcm = Pcm { rate, samples: (0..rate / 2).map(|i| (i as f32 / 50.0).sin() * 0.5).collect() };
+        let out = decode_wav(&wav(&pcm)).unwrap();
+        assert_eq!((out.rate, out.samples.len()), (rate, pcm.samples.len()));
+        assert!(out.samples.iter().zip(&pcm.samples).all(|(a, b)| (a - b).abs() < 1e-3));
     }
 
     #[rstest]

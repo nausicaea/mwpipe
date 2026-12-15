@@ -1,15 +1,19 @@
 //! The reference clips of the voice `original`: which characters get a voice of their own, and which clips
 //! make each reference.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use crate::bail;
-use crate::util::Result;
+use crate::util::{Context, Error, Result, ext_lower, file_name, sorted_dir, split_ext};
 use crate::voices;
 use crate::voices::cloning::{self, Clip, Reference, Sounds};
 use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, VoiceConfig};
-use crate::voices::records::LoadOrder;
+use crate::voices::records::{LoadOrder, Sex};
+
+/// The largest file of a designed voice that mwpipe reads. A WAV clip of 60 s (48 kHz, 32 bits, stereo) has 23 MB.
+const MAX_DESIGNED_BYTES: u64 = 32 << 20;
 
 /// The reference clips for the voice `original`, by reference name, and the copies of characters (each other ID
 /// with the first ID, see `cloning::merge_copies`). With `unique_actors`, each character with a reference of its
@@ -40,9 +44,22 @@ pub(super) fn references(
     for name in picked.keys() {
         clips.entry(name.clone()).or_default();
     }
+    let designed = match &vcfg.cloning.designed_dir {
+        Some(dir) => designed_references(order, dir, &copies)?,
+        None => BTreeMap::new(),
+    };
+    if let Some(name) = designed.keys().find(|n| picked.contains_key(*n)) {
+        bail!(
+            "\"{name}\" has a designed voice in designed_dir and hand-picked files in [cloning.references]. \
+             Remove one of them"
+        );
+    }
     let rules = ReferenceRules::new(vcfg, &picked, &copies);
     let mut short = 0;
     for (name, clips) in &clips {
+        if designed.contains_key(name) {
+            continue;
+        }
         let Some(want) = rules.wants(name, clips) else { continue };
         match rules.accept(name, &want, cloning::build(name, want.clips, &sounds, want.seconds))? {
             Outcome::Use(reference) => {
@@ -53,8 +70,13 @@ pub(super) fn references(
         }
     }
     let min_unique = rules.min_unique;
+    let from_game = found.len();
+    if !designed.is_empty() {
+        log::info!("voices: {} designed voices", designed.len());
+    }
+    found.extend(designed);
     let unique = if vcfg.cloning.unique_actors { add_unique_actors(vcfg, &found, &copies) } else { 0 };
-    log::info!("voices: {} voices cloned from the voice files of the game ({unique} unique characters)", found.len());
+    log::info!("voices: {from_game} voices cloned from the voice files of the game ({unique} unique characters)");
     if short > 0 {
         log::info!(
             "voices: {short} characters have less than {min_unique} s of usable voice files (unique_min_seconds), \
@@ -216,6 +238,77 @@ pub(super) fn reference_hashes(
     }
     hashes
 }
+/// The designed voices of `dir` (`designed_dir` in `[cloning]`) by reference name: `<name>.wav` and `<name>.txt`
+/// for each name, with the name as `cloning::file_name`. A copy of a character gets the name of its first ID.
+/// Stop if a file name is not a reference name of the load order, or a clip is not usable.
+fn designed_references(
+    order: &LoadOrder,
+    dir: &Path,
+    copies: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, Reference>> {
+    if !dir.is_dir() {
+        bail!("designed_dir in [cloning] is not a folder: {}", dir.display());
+    }
+    let names = reference_names(order);
+    let mut found = BTreeMap::new();
+    for wav in sorted_dir(dir).into_iter().filter(|p| p.is_file() && ext_lower(p) == ".wav") {
+        let file = file_name(&wav);
+        let name = match names.get(&split_ext(&file).0.to_lowercase()) {
+            Some(Some(name)) => copies.get(name).unwrap_or(name),
+            Some(None) => bail!(
+                "{}: more than one race and sex or actor ID has this file name. Give the voice to the characters in \
+                 [actors] of voices.toml",
+                wav.display()
+            ),
+            None => bail!(
+                "{}: the file name is not a race and sex or the ID of an NPC or creature of the load order. Write the \
+                 name in lower case, with '-' for each character that is not a letter, a digit or '_', for example \
+                 dark-elf-m.wav for \"dark elf/m\"",
+                wav.display()
+            ),
+        };
+        let txt = wav.with_extension("txt");
+        let (audio, transcript) = (read_designed(&wav)?, read_designed(&txt)?);
+        let reference = cloning::designed(name, &audio, &String::from_utf8_lossy(&transcript))
+            .map_err(|err| Error::new(format!("{}: {err}", wav.display())))?;
+        log::info!("voices: reference {name}: {:.1} s, designed ({file})", reference.seconds);
+        found.insert(name.clone(), reference);
+    }
+    Ok(found)
+}
+
+/// A file of a designed voice. Stop if it is missing or too large.
+fn read_designed(path: &Path) -> Result<Vec<u8>> {
+    if !path.is_file() {
+        bail!("{} is missing: a designed voice needs a WAV clip and its transcript", path.display());
+    }
+    if fs::metadata(path).ctx(path)?.len() > MAX_DESIGNED_BYTES {
+        bail!("{} is larger than {} MB", path.display(), MAX_DESIGNED_BYTES >> 20);
+    }
+    fs::read(path).ctx(path)
+}
+
+/// The reference names of the load order (each race with each sex, and the NPC and creature IDs) by their
+/// `cloning::file_name`. None if more than one name has that file name.
+fn reference_names(order: &LoadOrder) -> HashMap<String, Option<String>> {
+    let sexes = [Sex::Male, Sex::Female];
+    let races = order.names.races.keys().flat_map(|r| sexes.map(|s| cloning::group_name(r, s.dir())));
+    let npc_groups = order.npcs.values().map(|n| cloning::group_name(&n.race, n.sex.dir()));
+    let ids = order.npcs.keys().chain(&order.creatures).cloned();
+    let mut names: HashMap<String, Option<String>> = HashMap::new();
+    for name in races.chain(npc_groups).chain(ids) {
+        names
+            .entry(cloning::file_name(&name))
+            .and_modify(|known| {
+                if known.as_ref() != Some(&name) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(name));
+    }
+    names
+}
+
 /// The clips of `[cloning.references]` by reference name. A copy of a character gets the name of its first ID.
 /// Stop if a name is not a race and sex or an actor, or a file is not a usable voiced line of the load order.
 fn picked_clips(

@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mwpipe Voice Designer</title>
+<style>
+  :root { color-scheme: light dark; --accent: #3b6fd8; --err: #c0392b; --ok: #2e8b57; --muted: #888; --line: #8884; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 24px 16px 64px; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 1.5rem; margin: 0 0 16px; }
+  h2 { font-size: 1.1rem; margin: 0 0 12px; }
+  section { border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  label { display: block; margin-bottom: 10px; font-weight: 500; }
+  label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin-right: 16px; }
+  input:not([type=checkbox]):not([type=radio]), select, textarea {
+    display: block; width: 100%; margin-top: 4px; padding: 7px 9px; font: inherit;
+    border: 1px solid var(--line); border-radius: 6px; background: transparent;
+  }
+  select option { background: Canvas; color: CanvasText; }
+  textarea { resize: vertical; }
+  fieldset { border: 0; padding: 0; margin: 0 0 10px; }
+  legend { font-weight: 500; margin-bottom: 4px; }
+  .row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+  .row > label { flex: 1 1 140px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: transparent; cursor: pointer; margin-bottom: 10px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .hint { color: var(--muted); font-size: .9em; margin: -4px 0 10px; }
+  .status { min-height: 1.2em; margin: 4px 0 0; }
+  .status.error { color: var(--err); }
+  .status.ok { color: var(--ok); }
+  .status.busy { color: var(--muted); }
+  #takes { list-style: none; padding: 0; margin: 12px 0 0; }
+  #takes li { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  #takes li.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  #takes .meta { font-size: .9em; margin: 6px 0; word-break: break-word; }
+  #takes .actions button { margin: 0 6px 0 0; }
+  #targets { list-style: none; padding: 0; margin: 8px 0 10px; }
+  #targets li { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  #targets li .name { flex: 1; }
+  #targets li .file { color: var(--muted); font-size: .9em; }
+  #targets li .done { color: var(--ok); }
+  #targets li button { margin: 0; padding: 3px 9px; }
+  audio { width: 100%; }
+  code, pre { font-family: ui-monospace, monospace; font-size: .9em; }
+  pre { border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-x: auto; }
+  code { word-break: break-all; }
+</style>
+</head>
+<body>
+<main>
+  <h1>mwpipe Voice Designer</h1>
+  <p class="hint">Design voices with a LocalAI voice-design model (see scripts/import-voicedesign-models.sh), then
+    export them to the designed_dir of mwpipe. The voices step of mwpipe then clones each designed voice for its
+    race and sex or character. See docs/voices-guide.md, section "Designed voices".</p>
+
+  <section>
+    <h2>1. Connect</h2>
+    <label>Server URL <input id="baseUrl" value="http://localhost:8080" spellcheck="false"></label>
+    <label>API token <input id="token" type="password" autocomplete="off" spellcheck="false"></label>
+    <label class="inline"><input id="remember" type="checkbox"> Keep the token in this browser</label>
+    <br>
+    <button id="connectBtn" class="primary">Connect</button>
+    <p class="status" id="connStatus"></p>
+  </section>
+
+  <section id="targetSec" hidden>
+    <h2>2. Select the voice to design</h2>
+    <label>Missing voices
+      <textarea id="missingText" rows="4" spellcheck="false" placeholder="Paste the error of the mwpipe voices step, or write one name on each line, for example t_val_imga/m"></textarea>
+    </label>
+    <p class="hint">mwpipe names a missing voice as "race/sex (original)", for example "t_val_imga/m (original)".
+      The sex is m or f. A name can also be the ID of an NPC or creature.</p>
+    <button id="addTargets" type="button">Add to the list</button>
+    <ol id="targets"></ol>
+    <p class="status" id="targetStatus"></p>
+  </section>
+
+  <section id="designSec" hidden>
+    <h2>3. Design a voice</h2>
+    <p id="targetInfo"></p>
+    <label>Design model <select id="designModel"></select></label>
+    <fieldset>
+      <legend>Description type</legend>
+      <label class="inline"><input type="radio" name="mode" value="text" checked> Free text (Qwen3-TTS VoiceDesign, Maya1, MOSS, FireRedTTS3)</label>
+      <label class="inline"><input type="radio" name="mode" value="keywords"> Keywords (OmniVoice)</label>
+    </fieldset>
+    <div id="kwBuilder" hidden>
+      <div class="row">
+        <label>Attribute language
+          <select id="kwLang"><option value="en">English</option><option value="zh">Chinese</option></select>
+        </label>
+        <label>Gender <select data-kw="gender"></select></label>
+        <label>Age <select data-kw="age"></select></label>
+      </div>
+      <div class="row">
+        <label>Pitch <select data-kw="pitch"></select></label>
+        <label>Accent or dialect <select data-kw="accent"></select></label>
+        <label class="inline"><input id="kwWhisper" type="checkbox"> Whisper</label>
+      </div>
+    </div>
+    <label>Description <textarea id="desc" rows="3"></textarea></label>
+    <p class="hint" id="descHint"></p>
+    <label>Sample text <textarea id="sampleText" rows="3">The old lighthouse keeper climbed the stairs every evening. He lit the lamp, checked the weather, and wrote a short note in his logbook before he went to sleep.</textarea></label>
+    <p class="hint">This text becomes the transcript of the voice. Make the sample 6 to 30 seconds long
+      (mwpipe accepts 3 to 60 seconds).</p>
+    <div class="row">
+      <label>Language
+        <select id="lang">
+          <option value="">Automatic</option>
+          <option value="en" selected>en</option><option value="de">de</option><option value="fr">fr</option>
+          <option value="es">es</option><option value="it">it</option><option value="pt">pt</option>
+          <option value="ru">ru</option><option value="zh">zh</option><option value="ja">ja</option><option value="ko">ko</option>
+        </select>
+      </label>
+      <label>Seed <input id="seed" type="number" min="0" step="1"></label>
+      <button id="randSeed" type="button">New seed</button>
+    </div>
+    <p class="hint">Not all backends use the seed. To check, generate two samples with the same seed and compare them.</p>
+    <button id="generateBtn" class="primary">Generate sample</button>
+    <p class="status" id="genStatus"></p>
+    <ol id="takes"></ol>
+  </section>
+
+  <section id="exportSec" hidden>
+    <h2>4. Export to mwpipe</h2>
+    <p id="selectedInfo"></p>
+    <p>Files: <code id="exportFiles"></code></p>
+    <p class="hint">Put the files in the designed_dir of mwpipe (default ./designed-voices next to mwpipe.sh).
+      In Chrome and Edge, select the folder one time. Other browsers download the files: move them into the folder.</p>
+    <button id="pickDir" type="button">Select the folder</button> <span id="dirName"></span>
+    <br>
+    <button id="exportBtn" class="primary">Export the voice</button>
+    <p class="status" id="exportStatus"></p>
+  </section>
+
+  <section id="saveSec" hidden>
+    <h2>5. Save as a LocalAI voice profile (optional)</h2>
+    <p class="hint">Only to listen to the clone before you run mwpipe. mwpipe makes its own profiles.</p>
+    <label>Profile name <input id="profileName"></label>
+    <label class="inline"><input id="consent" type="checkbox"> I confirm that I have the right to use this voice.</label>
+    <br>
+    <button id="saveBtn" class="primary">Save profile</button>
+    <p class="status" id="saveStatus"></p>
+  </section>
+
+  <section id="useSec" hidden>
+    <h2>6. Use the profile with a target model</h2>
+    <p>Profile reference: <code id="profileUri"></code> <button id="copyUri" type="button">Copy</button></p>
+    <label>Target model <select id="targetModel"></select></label>
+    <label>Test text <textarea id="testText" rows="2">This is a test of the saved voice profile.</textarea></label>
+    <button id="testBtn" class="primary">Generate with the target model</button>
+    <p class="status" id="testStatus"></p>
+    <audio id="testAudio" controls hidden></audio>
+    <p>To make this voice the default for the target model, add these lines to its YAML configuration:</p>
+    <pre id="yaml"></pre>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const PROFILE_URI_RE = /localai:\/\/voice-profiles\/[^"\s]+/;
+const MODES = {
+  text: {
+    placeholder: 'A warm, calm woman in her 40s with a low pitch and a slight British accent. She speaks slowly and clearly.',
+    hint: 'Write the voice in natural language: age, gender, pitch, timbre, accent, pace, and emotion.'
+  },
+  keywords: {
+    placeholder: 'Select attributes above.',
+    hint: 'OmniVoice accepts only a fixed list of attributes. It cannot set emotion, pace, or character. Put these in the sample text, or use a free-text model.'
+  }
+};
+
+// OmniVoice voice-design vocabulary (from the omnivoice.cpp error output).
+// Gender, age and pitch lists are parallel, so a language change keeps the selection.
+const KW = {
+  en: {
+    sep: ', ',
+    gender: ['male', 'female'],
+    age: ['child', 'teenager', 'young adult', 'middle-aged', 'elderly'],
+    pitch: ['very low pitch', 'low pitch', 'moderate pitch', 'high pitch', 'very high pitch'],
+    accent: ['american accent', 'australian accent', 'british accent', 'canadian accent', 'chinese accent',
+      'indian accent', 'japanese accent', 'korean accent', 'portuguese accent', 'russian accent'],
+    whisper: 'whisper'
+  },
+  zh: {
+    sep: '，',
+    gender: ['男', '女'],
+    age: ['儿童', '少年', '青年', '中年', '老年'],
+    pitch: ['极低音调', '低音调', '中音调', '高音调', '极高音调'],
+    accent: ['东北话', '云南话', '四川话', '宁夏话', '桂林话', '河南话', '济南话', '甘肃话', '石家庄话', '贵州话', '陕西话', '青岛话'],
+    whisper: '耳语'
+  }
+};
+const KW_FIELDS = ['gender', 'age', 'pitch', 'accent'];
+const kwSelect = (f) => document.querySelector(`[data-kw=${f}]`);
+
+function fillKwOptions() {
+  const vocab = KW[$('kwLang').value];
+  for (const f of KW_FIELDS) {
+    const sel = kwSelect(f);
+    const prev = sel.selectedIndex;
+    sel.replaceChildren(new Option('(not set)', ''), ...vocab[f].map((v) => new Option(v, v)));
+    sel.selectedIndex = f !== 'accent' && prev > 0 ? prev : 0;
+  }
+  buildKw();
+}
+
+function buildKw() {
+  const vocab = KW[$('kwLang').value];
+  const parts = KW_FIELDS.map((f) => kwSelect(f).value).filter(Boolean);
+  if ($('kwWhisper').checked) parts.push(vocab.whisper);
+  $('desc').value = parts.join(vocab.sep);
+}
+
+function kwSnapshot() {
+  return {
+    lang: $('kwLang').value,
+    whisper: $('kwWhisper').checked,
+    values: Object.fromEntries(KW_FIELDS.map((f) => [f, kwSelect(f).value]))
+  };
+}
+
+function restoreKw(kw) {
+  $('kwLang').value = kw.lang;
+  fillKwOptions();
+  for (const f of KW_FIELDS) kwSelect(f).value = kw.values[f];
+  $('kwWhisper').checked = kw.whisper;
+  buildKw();
+}
+const state = { takes: [], selected: null, profileUri: null, nextId: 1, targets: [], target: null, dir: null };
+// The length of a designed voice that mwpipe accepts, in seconds.
+const MWPIPE_SECONDS = [3, 60];
+
+// Browser storage can fail (private mode, blocked storage). Treat it as optional.
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null || v === '' ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} }
+};
+
+// -- the voices to design ------------------------------------------------------------------------------------
+
+// The file name of a voice in the designed_dir of mwpipe. The same rule as cloning::file_name in mwpipe.
+const fileName = (name) => [...name.toLowerCase()].map((c) => (/^[a-z0-9_]$/.test(c) ? c : '-')).join('');
+
+// The voice names in a text: the "<name> (original):" lines of a mwpipe error, or one name on each line.
+function parseTargets(text) {
+  const names = [];
+  for (const line of text.split(/\r?\n/)) {
+    const err = line.match(/^\s*(.+?) \(original\):/);
+    const plain = line.trim();
+    if (err) names.push(err[1].trim().toLowerCase());
+    else if (plain && !plain.includes(':') && !/\s{2,}/.test(plain)) names.push(plain.toLowerCase());
+  }
+  return names;
+}
+
+function saveTargets() {
+  store.set('targets', JSON.stringify(state.targets));
+}
+
+function addTargets() {
+  const names = parseTargets($('missingText').value);
+  if (!names.length) throw new Error('No voice names found. Paste the "(original)" lines of the mwpipe error.');
+  let added = 0;
+  for (const name of names) {
+    if (!state.targets.some((t) => t.name === name)) {
+      state.targets.push({ name, exported: false });
+      added++;
+    }
+  }
+  state.targets.sort((a, b) => a.name.localeCompare(b.name));
+  saveTargets();
+  $('missingText').value = '';
+  renderTargets();
+  if (!state.target) selectTarget(state.targets.find((t) => !t.exported) || state.targets[0]);
+  setStatus($('targetStatus'), `${added} voices added.`, 'ok');
+}
+
+function renderTargets() {
+  $('targets').replaceChildren(...state.targets.map((t) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = (state.target === t ? '▶ ' : '') + t.name;
+    const file = document.createElement('span');
+    file.className = 'file';
+    file.textContent = fileName(t.name) + '.wav';
+    const done = document.createElement('span');
+    done.className = 'done';
+    done.textContent = t.exported ? 'exported' : '';
+    li.append(name, file, done, button('Design', () => selectTarget(t)), button('Remove', () => removeTarget(t)));
+    return li;
+  }));
+}
+
+function removeTarget(t) {
+  state.targets = state.targets.filter((x) => x !== t);
+  if (state.target === t) state.target = null;
+  saveTargets();
+  renderTargets();
+  updateTarget();
+}
+
+// The sex of a voice name "race/sex", or null.
+const targetSex = (name) => (name.match(/\/([mf])$/) || [])[1] || null;
+
+function selectTarget(t) {
+  state.target = t || null;
+  renderTargets();
+  updateTarget();
+  if (!t) return;
+  // OmniVoice keywords: the gender of the voice name
+  const sex = targetSex(t.name);
+  if (sex) {
+    kwSelect('gender').selectedIndex = sex === 'm' ? 1 : 2;
+    if (mode() === 'keywords') buildKw();
+  }
+  $('designSec').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function updateTarget() {
+  const t = state.target;
+  $('targetInfo').textContent = t
+    ? `Voice: ${t.name}. Write the voice of this race and sex, or of this character.`
+    : 'Select a voice in step 2, to export the sample to mwpipe.';
+  if (state.selected) selectTake(state.selected);
+}
+
+const baseUrl = () => $('baseUrl').value.trim().replace(/\/+$/, '');
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
+
+function setStatus(el, msg, kind = '') {
+  el.textContent = msg;
+  el.className = 'status ' + kind;
+}
+
+// One wrapper for every button action: disable, show progress, show errors.
+async function run(btn, statusEl, busyMsg, fn) {
+  btn.disabled = true;
+  setStatus(statusEl, busyMsg, 'busy');
+  try { await fn(); }
+  catch (e) { setStatus(statusEl, e.message, 'error'); }
+  finally { btn.disabled = false; }
+}
+
+async function api(path, opts = {}) {
+  const headers = new Headers(opts.headers || {});
+  const token = $('token').value.trim();
+  if (token) headers.set('Authorization', 'Bearer ' + token);
+  let res;
+  try {
+    res = await fetch(baseUrl() + path, { ...opts, headers });
+  } catch (e) {
+    throw new Error(`Cannot reach ${baseUrl()}. Check the URL and the CORS settings of LocalAI. (${e.message})`);
+  }
+  if (!res.ok) {
+    let msg = await res.text().catch(() => '');
+    try {
+      const j = JSON.parse(msg);
+      msg = (j.error && (j.error.message || j.error)) || j.message || msg;
+    } catch {}
+    throw new Error(`HTTP ${res.status}: ${String(msg).slice(0, 300) || res.statusText}`);
+  }
+  return res;
+}
+
+async function speech(body) {
+  const res = await api('/v1/audio/speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ response_format: 'wav', ...body })
+  });
+  const blob = await res.blob();
+  return blob.type ? blob : new Blob([blob], { type: 'audio/wav' });
+}
+
+// Accept the different list shapes that LocalAI endpoints can return.
+function collectNames(j) {
+  const list = Array.isArray(j) ? j : (j && (j.data || j.models || j.items || j.profiles)) || [];
+  return list.map((m) => (typeof m === 'string' ? m : m && (m.id || m.name))).filter(Boolean);
+}
+
+function fillSelect(sel, names, preferred) {
+  sel.replaceChildren(...names.map((n) => new Option(n, n)));
+  if (preferred && names.includes(preferred)) sel.value = preferred;
+}
+
+function audioDuration(url) {
+  return new Promise((resolve) => {
+    const a = new Audio();
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => resolve(isFinite(a.duration) ? a.duration : null);
+    a.onerror = () => resolve(null);
+    a.src = url;
+  });
+}
+
+function applyMode() {
+  const kw = mode() === 'keywords';
+  const m = MODES[mode()];
+  $('kwBuilder').hidden = !kw;
+  $('desc').readOnly = kw;
+  $('desc').placeholder = m.placeholder;
+  $('descHint').textContent = m.hint;
+  if (kw) buildKw();
+}
+
+function guessMode() {
+  const isOmni = /omnivoice/i.test($('designModel').value);
+  document.querySelector(`input[name=mode][value=${isOmni ? 'keywords' : 'text'}]`).checked = true;
+  applyMode();
+}
+
+async function connect() {
+  store.set('baseUrl', baseUrl());
+  store.set('token', $('remember').checked ? $('token').value.trim() : null);
+
+  const ids = collectNames(await (await api('/v1/models')).json()).sort();
+  if (!ids.length) throw new Error('The server sent no models. Install a TTS model first.');
+
+  // Admin-only endpoint. If it fails, show all models as targets.
+  let cloning = [];
+  try {
+    cloning = collectNames(await (await api('/api/models?capability=voice_cloning&items=200')).json())
+      .filter((n) => ids.includes(n));
+  } catch {}
+
+  const designModel = ids.find((n) => /voicedesign|voicegen|instruct|maya|omnivoice/i.test(n));
+  fillSelect($('designModel'), ids, store.get('designModel') || designModel);
+  fillSelect($('targetModel'), cloning.length ? cloning : ids, store.get('targetModel'));
+  guessMode();
+  $('targetSec').hidden = false;
+  $('designSec').hidden = false;
+  setStatus($('connStatus'), `Connected. ${ids.length} models found.`, 'ok');
+}
+
+async function generate() {
+  const desc = $('desc').value.trim();
+  const text = $('sampleText').value.trim();
+  if (!desc) throw new Error(mode() === 'keywords' ? 'Select at least one attribute.' : 'Write a voice description.');
+  if (!text) throw new Error('Write a sample text.');
+  if ($('seed').value === '') $('seed').value = randomSeed();
+
+  const take = {
+    id: state.nextId++,
+    model: $('designModel').value,
+    mode: mode(),
+    desc,
+    text,
+    lang: $('lang').value,
+    seed: Number($('seed').value),
+    kw: mode() === 'keywords' ? kwSnapshot() : null,
+    target: state.target ? state.target.name : null
+  };
+  store.set('designModel', take.model);
+
+  const body = { model: take.model, input: text, instructions: desc, params: { seed: String(take.seed) } };
+  if (take.lang) body.language = take.lang;
+
+  take.blob = await speech(body);
+  take.url = URL.createObjectURL(take.blob);
+  take.duration = await audioDuration(take.url);
+  state.takes.unshift(take);
+  renderTakes();
+  setStatus($('genStatus'), `Sample ${take.id} is ready.`, 'ok');
+}
+
+function renderTakes() {
+  $('takes').replaceChildren(...state.takes.map((t) => {
+    const li = document.createElement('li');
+    li.classList.toggle('selected', state.selected === t);
+
+    const audio = document.createElement('audio');
+    audio.controls = true;
+    audio.src = t.url;
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const dur = t.duration ? `${t.duration.toFixed(1)} s` : 'unknown length';
+    const voice = t.target ? ` · for ${t.target}` : '';
+    meta.textContent = `#${t.id}${voice} · ${t.model} · seed ${t.seed} · ${dur} · ${t.mode}: "${t.desc}"`;
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    actions.append(
+      button('Use this voice', () => selectTake(t)),
+      button('Copy settings', () => copySettings(t)),
+      button('Remove', () => removeTake(t))
+    );
+
+    li.append(audio, meta, actions);
+    return li;
+  }));
+}
+
+function button(label, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+// Put the settings of an earlier sample back in the form.
+function copySettings(t) {
+  $('designModel').value = t.model;
+  document.querySelector(`input[name=mode][value=${t.mode}]`).checked = true;
+  applyMode();
+  if (t.kw) restoreKw(t.kw);
+  $('desc').value = t.desc;
+  $('sampleText').value = t.text;
+  $('lang').value = t.lang;
+  $('seed').value = t.seed;
+  const target = state.targets.find((x) => x.name === t.target);
+  if (target) selectTarget(target);
+}
+
+function removeTake(t) {
+  URL.revokeObjectURL(t.url);
+  state.takes = state.takes.filter((x) => x !== t);
+  if (state.selected === t) {
+    state.selected = null;
+    $('saveSec').hidden = true;
+    $('exportSec').hidden = true;
+  }
+  renderTakes();
+}
+
+// The problem of a sample length for mwpipe, or ''.
+function lengthProblem(t) {
+  const [min, max] = MWPIPE_SECONDS;
+  if (t.duration == null) return '';
+  if (t.duration < min || t.duration > max) return `mwpipe accepts only clips of ${min} to ${max} seconds.`;
+  return '';
+}
+
+function selectTake(t) {
+  const changed = state.selected !== t;
+  state.selected = t;
+  renderTakes();
+  const target = state.target;
+  let info = `Sample #${t.id}, seed ${t.seed}, from ${t.model}` + (target ? `, for ${target.name}.` : '.');
+  const problem = lengthProblem(t);
+  if (problem) {
+    info += ' Warning: ' + problem;
+  } else if (t.duration != null && (t.duration < 6 || t.duration > 30)) {
+    info += ' Note: 6 to 30 seconds gives the best clone quality.';
+  }
+  $('selectedInfo').textContent = info;
+  $('exportFiles').textContent = target ? `${fileName(target.name)}.wav, ${fileName(target.name)}.txt` : '(select a voice in step 2)';
+  if (!$('profileName').value) $('profileName').value = target ? target.name : t.desc.slice(0, 40);
+  if (changed) {
+    setStatus($('saveStatus'), '');
+    setStatus($('exportStatus'), '');
+  }
+  $('exportSec').hidden = false;
+  $('saveSec').hidden = false;
+  if (changed) $('exportSec').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+// -- export to the designed_dir of mwpipe ------------------------------------------------------------------
+
+async function pickDir() {
+  if (!window.showDirectoryPicker) {
+    throw new Error('This browser cannot write to a folder. The export downloads the files.');
+  }
+  state.dir = await window.showDirectoryPicker({ id: 'mwpipe-designed-voices', mode: 'readwrite' });
+  $('dirName').textContent = state.dir.name;
+  setStatus($('exportStatus'), `Folder: ${state.dir.name}`, 'ok');
+}
+
+// Return true if the blob is a RIFF WAVE file. mwpipe reads only WAV files.
+async function isWav(blob) {
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const text = (a, b) => String.fromCharCode(...head.slice(a, b));
+  return text(0, 4) === 'RIFF' && text(8, 12) === 'WAVE';
+}
+
+async function writeFile(name, data) {
+  if (state.dir) {
+    const handle = await state.dir.getFileHandle(name, { create: true });
+    const out = await handle.createWritable();
+    await out.write(data);
+    await out.close();
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(data);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+async function exportVoice() {
+  const t = state.selected;
+  const target = state.target;
+  if (!t) throw new Error('Select a sample first.');
+  if (!target) throw new Error('Select the voice in step 2 first.');
+  const problem = lengthProblem(t);
+  if (problem) throw new Error(problem + ' Change the sample text, then generate again.');
+  if (!(await isWav(t.blob))) throw new Error('The server did not send a WAV file. mwpipe reads only WAV files.');
+  const base = fileName(target.name);
+  await writeFile(`${base}.wav`, t.blob);
+  await writeFile(`${base}.txt`, new Blob([t.text + '\n'], { type: 'text/plain' }));
+  target.exported = true;
+  saveTargets();
+  renderTargets();
+  const where = state.dir ? `to the folder ${state.dir.name}` : 'as downloads: move them into the designed_dir of mwpipe';
+  setStatus($('exportStatus'), `${base}.wav and ${base}.txt are written ${where}.`, 'ok');
+}
+
+async function saveProfile() {
+  const t = state.selected;
+  const name = $('profileName').value.trim();
+  if (!t) throw new Error('Select a sample first.');
+  if (!name) throw new Error('Write a profile name.');
+  if (!$('consent').checked) throw new Error('Confirm that you have the right to use this voice.');
+
+  const fd = new FormData();
+  fd.append('name', name);
+  if (t.lang) fd.append('language', t.lang);
+  fd.append('transcript', t.text);
+  fd.append('consent_confirmed', 'true');
+  fd.append('audio', t.blob, `voice-seed-${t.seed}.wav`);
+
+  const res = await api('/api/voice-profiles', { method: 'POST', body: fd });
+  const raw = await res.text();
+  let j = {};
+  try { j = JSON.parse(raw); } catch {}
+  const match = raw.match(PROFILE_URI_RE);
+  const uri = match ? match[0] : j.id ? `localai://voice-profiles/${j.id}` : null;
+  if (!uri) throw new Error('The profile was saved, but the response has no profile reference: ' + raw.slice(0, 200));
+
+  state.profileUri = uri;
+  $('profileUri').textContent = uri;
+  updateYaml();
+  $('useSec').hidden = false;
+  setStatus($('saveStatus'), `Profile "${name}" is saved.`, 'ok');
+}
+
+function updateYaml() {
+  $('yaml').textContent = `name: ${$('targetModel').value}\ntts:\n  voice: ${state.profileUri}`;
+}
+
+async function testTarget() {
+  const model = $('targetModel').value;
+  const input = $('testText').value.trim();
+  if (!input) throw new Error('Write a test text.');
+  store.set('targetModel', model);
+  const blob = await speech({ model, input, voice: state.profileUri });
+  const player = $('testAudio');
+  if (player.src) URL.revokeObjectURL(player.src);
+  player.src = URL.createObjectURL(blob);
+  player.hidden = false;
+  player.play().catch(() => {});
+  setStatus($('testStatus'), `${model} used the profile.`, 'ok');
+}
+
+// Wire up the page.
+$('baseUrl').value = store.get('baseUrl') || $('baseUrl').value;
+const savedToken = store.get('token');
+if (savedToken) { $('token').value = savedToken; $('remember').checked = true; }
+$('seed').value = randomSeed();
+try { state.targets = JSON.parse(store.get('targets') || '[]'); } catch { state.targets = []; }
+fillKwOptions();
+applyMode();
+renderTargets();
+updateTarget();
+$('pickDir').hidden = !window.showDirectoryPicker;
+
+$('connectBtn').onclick = (e) => run(e.currentTarget, $('connStatus'), 'Connecting…', connect);
+$('generateBtn').onclick = (e) => run(e.currentTarget, $('genStatus'), 'Generating… This can take some time.', generate);
+$('addTargets').onclick = (e) => run(e.currentTarget, $('targetStatus'), 'Reading…', async () => addTargets());
+$('pickDir').onclick = (e) => run(e.currentTarget, $('exportStatus'), 'Waiting for the folder…', pickDir);
+$('exportBtn').onclick = (e) => run(e.currentTarget, $('exportStatus'), 'Exporting…', exportVoice);
+$('saveBtn').onclick = (e) => run(e.currentTarget, $('saveStatus'), 'Saving…', saveProfile);
+$('testBtn').onclick = (e) => run(e.currentTarget, $('testStatus'), 'Generating…', testTarget);
+$('randSeed').onclick = () => { $('seed').value = randomSeed(); };
+$('designModel').onchange = guessMode;
+$('targetModel').onchange = updateYaml;
+document.querySelectorAll('input[name=mode]').forEach((r) => (r.onchange = applyMode));
+$('kwLang').onchange = fillKwOptions;
+$('kwWhisper').onchange = buildKw;
+KW_FIELDS.forEach((f) => (kwSelect(f).onchange = buildKw));
+$('copyUri').onclick = () => navigator.clipboard?.writeText(state.profileUri).catch(() => {});
+</script>
+</body>
+</html>

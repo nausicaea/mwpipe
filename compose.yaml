@@ -36,6 +36,8 @@ services:
       # Voices step, [cloning] method = "directory": the reference clips for a TTS service that reads them
       # from a folder. Give the TTS service the same folder.
       - { type: bind, source: "${TTS_REFERENCE_DIR:-./references}", target: /references }
+      # Voices step, [cloning] designed_dir: the voices that you made with scripts/voice-designer.html
+      - { type: bind, source: "${DESIGNED_VOICES_DIR:-./designed-voices}", target: /designed-voices, read_only: true }
     configs:
       - { source: overrides, target: /config/overrides.json }
       - { source: lumenaire, target: /config/lumenaire.toml }
