@@ -17,11 +17,11 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::bsa;
 use crate::util::{Context, Result, game_path, hex, resolve_ci};
+use crate::{bail, bsa};
 
 use super::audio::{self, Pcm, RATE};
-use super::config::{Server, VoiceConfig};
+use super::config::{REFERENCE_SECONDS, Server, VoiceConfig};
 use super::norm;
 use super::records::{Kind, LoadOrder, Sex};
 
@@ -216,6 +216,18 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// A reference from 24 kHz mono samples and their words.
+    fn new(name: &str, samples: Vec<f32>, text: String) -> Reference {
+        let pcm = Pcm { rate: RATE, samples };
+        let seconds = pcm.seconds();
+        let wav = audio::wav(&pcm);
+        let mut digest = Sha256::new();
+        digest.update(&wav);
+        digest.update([0]);
+        digest.update(text.as_bytes());
+        Reference { name: name.to_string(), wav, text, seconds, hash: hex(&digest.finalize()) }
+    }
+
     /// The name for files and server profiles.
     pub fn file_name(&self) -> String {
         file_name(&self.name)
@@ -254,13 +266,22 @@ pub fn build(name: &str, clips: &[Clip], sounds: &Sounds, seconds: f32) -> Optio
     if total < MIN_SECONDS {
         return None;
     }
-    let wav = audio::wav(&Pcm { rate: RATE, samples });
-    let text = texts.join(" ");
-    let mut digest = Sha256::new();
-    digest.update(&wav);
-    digest.update([0]);
-    digest.update(text.as_bytes());
-    Some(Reference { name: name.to_string(), wav, text, seconds: total, hash: hex(&digest.finalize()) })
+    Some(Reference::new(name, samples, texts.join(" ")))
+}
+
+/// A designed reference: a WAV clip that the user made (for example with scripts/voice-designer.html) and its
+/// transcript. Stop if the clip is not from `MIN_SECONDS` to `REFERENCE_SECONDS.end()` long, or has no words.
+pub fn designed(name: &str, wav: &[u8], transcript: &str) -> Result<Reference> {
+    let text = norm(transcript);
+    if text.is_empty() {
+        bail!("the transcript is empty");
+    }
+    let pcm = audio::resample(&audio::decode_wav(wav)?, RATE);
+    let max = *REFERENCE_SECONDS.end();
+    if !(MIN_SECONDS..=max).contains(&pcm.seconds()) {
+        bail!("the clip has {:.1} s, but it must have {MIN_SECONDS} to {max} s", pcm.seconds());
+    }
+    Ok(Reference::new(name, pcm.samples, text))
 }
 
 /// The voice of the speech requests for one reference: the `voice` value and more JSON fields.
@@ -492,6 +513,34 @@ pub(crate) mod tests {
     fn build_needs_enough_audio(dir: TempDir) {
         let sounds = sounds(dir.path());
         assert!(build("x", &[clip("one", "Only one.")], &sounds, 10.0).is_none());
+    }
+
+    /// A WAV clip of `seconds` seconds at 44.1 kHz.
+    pub fn designed_wav(seconds: f32) -> Vec<u8> {
+        let samples = (0..(seconds * 44_100.0) as usize).map(|i| (i as f32 / 40.0).sin() * 0.3).collect();
+        audio::wav(&Pcm { rate: 44_100, samples })
+    }
+
+    #[rstest]
+    #[case::good(5.0, "  Well met,\n stranger. ", Ok("Well met, stranger."))]
+    #[case::too_short(2.0, "Well met.", Err("the clip has 2.0 s, but it must have 3 to 60 s"))]
+    #[case::too_long(61.0, "Well met.", Err("the clip has 61.0 s, but it must have 3 to 60 s"))]
+    #[case::no_words(5.0, " \n", Err("the transcript is empty"))]
+    fn designed_references(
+        #[case] seconds: f32,
+        #[case] transcript: &str,
+        #[case] expected: std::result::Result<&str, &str>,
+    ) {
+        let result = designed("t_val_imga/m", &designed_wav(seconds), transcript);
+        match expected {
+            Ok(text) => {
+                let reference = result.unwrap();
+                assert_eq!((reference.name.as_str(), reference.text.as_str()), ("t_val_imga/m", text));
+                assert!((reference.seconds - seconds).abs() < 0.01, "{}", reference.seconds);
+                assert_eq!(u32::from_le_bytes(reference.wav[24..28].try_into().unwrap()), RATE);
+            }
+            Err(message) => assert_eq!(result.unwrap_err().to_string(), message),
+        }
     }
 
     /// A `Cloner` that gives the voice "clone-<file name>" and records the references.

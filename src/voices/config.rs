@@ -141,6 +141,10 @@ pub struct CloningConfig {
     /// After `parse`: the names in lower case, the files as `game_path` without "sound/".
     #[serde(default)]
     pub references: BTreeMap<String, Vec<String>>,
+    /// Designed voices: a folder with `<name>.wav` and `<name>.txt` (the transcript) for each reference name
+    /// ("race/sex" or an actor ID, as `cloning::file_name`). A designed voice replaces the clips of the game.
+    #[serde(default)]
+    pub designed_dir: Option<PathBuf>,
 }
 
 /// A sound file of `[cloning.references]` as the clips name it: relative to `Sound`, `game_path` form.
@@ -254,6 +258,7 @@ impl Default for CloningConfig {
             voice: default_voice_template(),
             fields: BTreeMap::new(),
             references: BTreeMap::new(),
+            designed_dir: None,
         }
     }
 }

@@ -82,6 +82,11 @@ default = "original"
 reference_seconds = 12   # 3 to 60. In blind tests, 20 s sounded the same as 12 s, and 12 s is a third faster.
 unique_actors = true     # clone the voice of each character that has voice files of its own
 unique_min_seconds = 10  # ... if they give at least this many seconds; else the voice of the race and sex
+# Designed voices: <name>.wav and <name>.txt (the transcript) for each voice that you made, for example with
+# scripts/voice-designer.html. <name> is "race/sex" or an actor ID in lower case, with "-" for each character
+# that is not a letter, a digit or "_" (dark-elf-m.wav for "dark elf/m"). A designed voice replaces the clips
+# of the game. compose.yaml mounts DESIGNED_VOICES_DIR (default ./designed-voices) at /designed-voices.
+designed_dir = "/designed-voices"
 # How mwpipe gives the clip to the TTS service:
 # - "localai": a LocalAI voice profile (POST /api/voice-profiles). mwpipe makes it once and uses it again.
 # - "directory": mwpipe writes <name>.wav and <name>.txt to `directory`. The TTS service must read the same

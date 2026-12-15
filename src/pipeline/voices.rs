@@ -770,6 +770,49 @@ mod tests {
         assert!(tts.calls.lock().unwrap().is_empty());
     }
 
+    /// The setup of `setup_cloning`, with `files` in the folder `designed_dir` and more `voices` settings.
+    fn setup_designed(dir: &Path, files: &[(&str, &[u8])], voices: &str) -> Settings {
+        let designed = dir.join("designed");
+        fs::create_dir_all(&designed).unwrap();
+        for (name, data) in files {
+            touch(&designed.join(name), data);
+        }
+        let config = format!("designed_dir = '{}'\n[voices]\ndefault = \"original\"\n{voices}", designed.display());
+        setup_cloning(dir, &config)
+    }
+
+    #[rstest]
+    fn a_designed_voice_replaces_the_clips_of_the_game(dir: TempDir) {
+        let wav = crate::voices::cloning::tests::designed_wav(4.0);
+        let files: [(&str, &[u8]); 3] =
+            [("nord-m.wav", &wav), ("nord-m.txt", b"A voice that I made.\n"), ("notes.md", b"not a voice")];
+        let s = setup_designed(dir.path(), &files, "");
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        run_with(&s, &tts, &cloner, true).unwrap();
+        assert_eq!(cloner.texts.lock().unwrap()["nord/m"], "A voice that I made.");
+    }
+
+    #[rstest]
+    #[case::unknown_name("dwemer-x.wav", "", "the file name is not a race and sex or the ID")]
+    #[case::no_transcript("nord-m.wav", "", "nord-m.txt is missing")]
+    #[case::hand_picked("nord-m.wav", "[cloning.references]\n\"nord/m\" = ['Vo/a/0.mp3']", "Remove one of them")]
+    fn designed_voices_stop_the_step_on_errors(
+        dir: TempDir,
+        #[case] file: &str,
+        #[case] voices: &str,
+        #[case] message: &str,
+    ) {
+        let wav = crate::voices::cloning::tests::designed_wav(4.0);
+        let transcript: &[u8] = if voices.is_empty() { b"" } else { b"Some words." };
+        let files: Vec<(&str, &[u8])> =
+            if voices.is_empty() { vec![(file, &wav)] } else { vec![(file, &wav), ("nord-m.txt", transcript)] };
+        let s = setup_designed(dir.path(), &files, voices);
+        let tts = FakeTts::default();
+        let err = run_with(&s, &tts, &FakeCloner::default(), true).unwrap_err().to_string();
+        assert!(err.contains(message), "{err}");
+        assert!(tts.calls.lock().unwrap().is_empty());
+    }
+
     #[rstest]
     fn a_limit_gives_profiles_only_for_the_selected_lines(dir: TempDir) {
         let s = setup_cloning(dir.path(), "[voices]\ndefault = \"original\"\n[lines]\nlimit = 1");

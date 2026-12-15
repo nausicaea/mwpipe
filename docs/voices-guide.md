@@ -194,7 +194,7 @@ gets its own voice and its own actor directory. A clone of a short clip is weak:
 `unique_min_seconds` (default 10) of usable voice files keeps the voice of its race and sex. An entry in
 `[actors]` replaces that voice; `"original"` there has no minimum. A race from a
 mod with no voice files needs a voice of your server in `[voices]`, hand-picked clips of another race in
-`[cloning.references]`, or `skip`; the step stops and names it. For example, to make no files for two races of
+`[cloning.references]`, a [designed voice](#designed-voices), or `skip`; the step stops and names it. For example, to make no files for two races of
 Tamriel Rebuilt:
 
 ```toml
@@ -234,6 +234,39 @@ The step sends clips of the game voices to your TTS service only after you allow
 `VOICE_CLONING_CONSENT=yes` in `.env`. Set it only if you have the right to clone these voices. mwpipe
 distributes no clip and no generated audio. The cache key of a line uses the hash of the clip, thus the method
 does not change the cache, and a different clip makes the lines again.
+
+## Designed voices
+
+A race from a mod (for example the Imga or the Ohmes of Tamriel Rebuilt) often has no voice files. You can
+design a voice for it with a TTS model that makes a voice from a description. mwpipe then clones that voice,
+as it clones the voices of the game. A designed voice can also replace the voice of a race and sex or of a
+character that has voice files.
+
+1. Install one or more voice-design models in LocalAI. `scripts/import-voicedesign-models.sh` downloads
+   Maya1, MOSS-VoiceGenerator and FireRedTTS3-Instruct (and on request Qwen3-TTS VoiceDesign) and writes their
+   LocalAI configuration. Run `scripts/import-voicedesign-models.sh --help` for the options.
+
+   ```sh
+   scripts/import-voicedesign-models.sh --models-dir ~/.localai/models
+   ```
+
+2. Run the voices step. If a race has no voice, the step stops and names the voices that are missing, for
+   example `t_val_imga/m (original): 120 files, ...`.
+3. Open `scripts/voice-designer.html` in a browser, and connect it to LocalAI. LocalAI must accept requests
+   from the page (CORS). Paste the error of step 2 into "Missing voices": the page lists each voice.
+4. For each voice: write a description, generate samples, and select the best sample. Then export it. The
+   page writes `<name>.wav` (the sample) and `<name>.txt` (the sample text) into the folder that you select
+   (Chrome and Edge), or downloads them. `<name>` is the voice name in lower case, with `-` for each
+   character that is not a letter, a digit or `_`: `t_val_imga-m.wav` for `t_val_imga/m`.
+5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
+   different folder), and run the voices step again.
+
+The example `voices.toml` sets `designed_dir = "/designed-voices"` in `[cloning]`. If your `voices.toml` is
+older, add this line. A designed voice needs the voice `original` for its race and sex (for example
+`default = "original"`), or for the character in `[actors]`. The clip must have 3 to 60 seconds. The step stops
+if a file name is not a race and sex or an actor ID of the load order, if the `.txt` file is missing, or if
+`[cloning.references]` also has the same voice. A new clip makes the lines of that voice again.
+`VOICE_CLONING_CONSENT=yes` is necessary also for designed voices.
 
 ## Move the voices to another computer
 
