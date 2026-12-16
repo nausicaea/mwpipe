@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mwpipe Voice Designer</title>
 <style>
-  :root { color-scheme: light dark; --accent: #3b6fd8; --err: #c0392b; --ok: #2e8b57; --muted: #888; --line: #8884; }
+  :root { color-scheme: light dark; --accent: #3b6fd8; --err: #c0392b; --ok: #2e8b57; --warn: #b8860b; --muted: #888; --line: #8884; }
   * { box-sizing: border-box; }
   body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 24px 16px 64px; }
   main { max-width: 760px; margin: 0 auto; }
@@ -31,6 +31,7 @@
   .status { min-height: 1.2em; margin: 4px 0 0; }
   .status.error { color: var(--err); }
   .status.ok { color: var(--ok); }
+  .status.warn { color: var(--warn); }
   .status.busy { color: var(--muted); }
   #takes { list-style: none; padding: 0; margin: 12px 0 0; }
   #takes li { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
@@ -456,15 +457,18 @@ async function generate() {
   store.set('designModel', take.model);
 
   const body = { model: take.model, input: text, ...designFields(take) };
-  const warning = chunkWarning(take);
+  const warnings = sampleWarnings(take);
   const auto = isFireRed(take.model) && !take.lang ? ` Language: ${body.params.language} (automatic).` : '';
 
-  take.blob = await speech(body);
+  const trim = await trimSilence(await speech(body));
+  take.blob = trim.blob;
+  const trimmed = trim.seconds >= 0.1 ? ` ${trim.seconds.toFixed(1)} s of silence removed.` : '';
   take.url = URL.createObjectURL(take.blob);
   take.duration = await audioDuration(take.url);
   state.takes.unshift(take);
   renderTakes();
-  setStatus($('genStatus'), `Sample ${take.id} is ready.` + auto + (warning ? ' Warning: ' + warning : ''), 'ok');
+  setStatus($('genStatus'), `Sample ${take.id} is ready.` + trimmed + auto + warnings.map((w) => ' Warning: ' + w).join(''),
+    warnings.length ? 'warn' : 'ok');
 }
 
 // The languages in the menu. The value is the ISO 639 code; for a Chinese dialect of FireRedTTS3 it is the
@@ -555,6 +559,89 @@ function chunkWarning(t) {
   if (!/moss/i.test(t.model) || t.text.length <= MOSS_CHUNK_CHARS) return null;
   return `The sample text has ${t.text.length} characters. MOSS makes each part of ${MOSS_CHUNK_CHARS} `
     + 'characters with a different voice. Use a shorter text.';
+}
+
+// Maya1 speaks only English. With a text in another language, the speech breaks down.
+const NON_LATIN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
+
+function englishWarning(t) {
+  if (!/maya/i.test(t.model)) return null;
+  if ((!t.lang || t.lang === 'en') && !NON_LATIN_LETTER.test(t.text)) return null;
+  return 'Maya1 speaks only English. With a text in a different language, the speech breaks down.';
+}
+
+const sampleWarnings = (t) => [chunkWarning(t), englishWarning(t)].filter(Boolean);
+
+// Some models put seconds of silence before or after the speech (Maya1: up to 3 s). Remove it, but keep
+// SILENCE_MARGIN seconds. A window is silent if its level is less than SILENCE_LEVEL of the loudest window.
+// Only PCM (8 to 32 bits) and 32-bit float WAV files are changed; other files stay as they are.
+const SILENCE_WINDOW = 0.02;
+const SILENCE_LEVEL = 0.03;
+const SILENCE_MARGIN = 0.15;
+
+async function trimSilence(blob) {
+  const buf = await blob.arrayBuffer();
+  const v = new DataView(buf);
+  const tag = (o) => String.fromCharCode(...new Uint8Array(buf, o, 4));
+  const none = { blob, seconds: 0 };
+  if (buf.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return none;
+
+  let fmt = null, dataAt = -1, dataLen = 0;
+  for (let o = 12; o + 8 <= buf.byteLength; ) {
+    const id = tag(o), len = v.getUint32(o + 4, true);
+    if (id === 'fmt ' && len >= 16) {
+      let code = v.getUint16(o + 8, true);
+      if (code === 0xFFFE && len >= 26) code = v.getUint16(o + 32, true); // WAVE_FORMAT_EXTENSIBLE
+      fmt = { code, channels: v.getUint16(o + 10, true), rate: v.getUint32(o + 12, true),
+        block: v.getUint16(o + 20, true), bits: v.getUint16(o + 22, true) };
+    } else if (id === 'data') {
+      dataAt = o + 8;
+      dataLen = Math.min(len, buf.byteLength - dataAt); // a streamed file can have a wrong length
+      break;
+    }
+    o += 8 + len + (len % 2);
+  }
+  if (!fmt || dataAt < 0 || !fmt.channels || !fmt.rate) return none;
+  const bytes = fmt.bits / 8;
+  const isPcm = fmt.code === 1 && [8, 16, 24, 32].includes(fmt.bits);
+  const isFloat = fmt.code === 3 && fmt.bits === 32;
+  if ((!isPcm && !isFloat) || fmt.block !== bytes * fmt.channels) return none;
+
+  // The value of a sample, from -1 to 1.
+  const sample = (o) => {
+    if (isFloat) return v.getFloat32(o, true);
+    if (fmt.bits === 8) return (v.getUint8(o) - 128) / 128;
+    if (fmt.bits === 16) return v.getInt16(o, true) / 32768;
+    if (fmt.bits === 24) return ((v.getUint8(o + 2) << 24 | v.getUint8(o + 1) << 16 | v.getUint8(o) << 8) >> 8) / 8388608;
+    return v.getInt32(o, true) / 2147483648;
+  };
+  const frames = Math.floor(dataLen / fmt.block);
+  const win = Math.max(1, Math.round(fmt.rate * SILENCE_WINDOW));
+  const levels = [];
+  for (let f = 0; f < frames; f += win) {
+    let sum = 0, n = 0;
+    for (let i = f; i < Math.min(f + win, frames); i++) {
+      for (let c = 0; c < fmt.channels; c++, n++) sum += sample(dataAt + i * fmt.block + c * bytes) ** 2;
+    }
+    levels.push(Math.sqrt(sum / n));
+  }
+  const loudest = Math.max(0, ...levels);
+  if (!loudest) return none;
+  const first = levels.findIndex((l) => l >= loudest * SILENCE_LEVEL);
+  const last = levels.length - 1 - [...levels].reverse().findIndex((l) => l >= loudest * SILENCE_LEVEL);
+  const margin = Math.round(fmt.rate * SILENCE_MARGIN);
+  const start = Math.max(0, first * win - margin);
+  const end = Math.min(frames, (last + 1) * win + margin);
+  if (start === 0 && end === frames) return none;
+
+  // Keep the chunks before "data" as they are, and write the new lengths.
+  const out = new Uint8Array(dataAt + (end - start) * fmt.block);
+  out.set(new Uint8Array(buf, 0, dataAt));
+  out.set(new Uint8Array(buf, dataAt + start * fmt.block, (end - start) * fmt.block), dataAt);
+  const ov = new DataView(out.buffer);
+  ov.setUint32(4, out.length - 8, true);
+  ov.setUint32(dataAt - 4, (end - start) * fmt.block, true);
+  return { blob: new Blob([out], { type: 'audio/wav' }), seconds: (frames - (end - start)) / fmt.rate };
 }
 
 function renderTakes() {

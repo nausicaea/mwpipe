@@ -267,6 +267,9 @@ character that has voice files.
    For FireRedTTS3, the language must agree with the sample text. A wrong language breaks the speech. The page
    shows the 24 languages and the Chinese dialects of FireRedTTS3. "Automatic" finds the language from the
    script of the text. For a text in Latin letters (other than English or Vietnamese), select the language.
+   Maya1 speaks only English: for a text in a different language, the page shows a warning.
+   The page removes the silence at the start and at the end of each sample (some models, for example Maya1,
+   add some seconds of silence).
 5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
    different folder), and run the voices step again.
 
