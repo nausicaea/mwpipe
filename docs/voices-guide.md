@@ -247,8 +247,9 @@ as it clones the voices of the game. A designed voice can also replace the voice
 character that has voice files.
 
 1. Install one or more voice-design models in LocalAI. `scripts/import-voicedesign-models.sh` downloads
-   Maya1, MOSS-VoiceGenerator and FireRedTTS3-Instruct (and on request Qwen3-TTS VoiceDesign) and writes their
-   LocalAI configuration. Run `scripts/import-voicedesign-models.sh --help` for the options.
+   Qwen3-TTS VoiceDesign (and on request Maya1, MOSS-VoiceGenerator and FireRedTTS3-Instruct) and writes their
+   LocalAI configuration. Qwen3-TTS VoiceDesign gave the most reliable voices in tests. The page selects it
+   first. Run `scripts/import-voicedesign-models.sh --help` for the options.
 
    ```sh
    scripts/import-voicedesign-models.sh --models-dir ~/.localai/models

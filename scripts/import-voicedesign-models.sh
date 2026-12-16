@@ -7,11 +7,15 @@
 # Usage:
 #   ./import-voicedesign-models.sh [options] [model ...]
 #
-# Models (default: maya1 moss firered):
+# Models (default: qwen3):
+#   qwen3     Qwen3-TTS 1.7B VoiceDesign (Q8_0, 2.8 GB) -> audio-cpp-qwen3-tts-voicedesign
 #   maya1     Maya1 (Q8_0, 4.0 GB)                   -> audio-cpp-maya1
 #   moss      MOSS-VoiceGenerator (BF16, 6.0 GB)     -> audio-cpp-moss-voicegen
 #   firered   FireRedTTS3-Instruct (Q8_0, 4.1 GB)    -> audio-cpp-fireredtts3-instruct
-#   qwen3     Qwen3-TTS 1.7B VoiceDesign (Q8_0, 2.8 GB) -> audio-cpp-qwen3-tts-voicedesign
+#
+# Qwen3-TTS VoiceDesign gave the most reliable voices in tests: clean, like a studio recording, and it did
+# not break down. Maya1 speaks only English. MOSS-VoiceGenerator often sounds like a noisy recording.
+# FireRedTTS3-Instruct breaks down easily.
 #
 # Options:
 #   --models-dir DIR   LocalAI models folder (default: $LOCALAI_MODELS or ~/.localai/models)
@@ -29,12 +33,12 @@ BASE_URL="https://huggingface.co/${REPO}/resolve/main"
 
 # key | LocalAI model name | file path in the repository | download size
 MODELS=(
+  "qwen3|audio-cpp-qwen3-tts-voicedesign|Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-q8_0.gguf|2.8 GB"
   "maya1|audio-cpp-maya1|Maya1-GGUF/maya1-q8_0.gguf|4.0 GB"
   "moss|audio-cpp-moss-voicegen|MOSS-VoiceGenerator-GGUF/moss_voicegen_bf16_codec_f16_decode.gguf|6.0 GB"
   "firered|audio-cpp-fireredtts3-instruct|FireRedTTS3-Instruct-GGUF/fireredtts3-instruct-q8_0.gguf|4.1 GB"
-  "qwen3|audio-cpp-qwen3-tts-voicedesign|Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-q8_0.gguf|2.8 GB"
 )
-DEFAULT_SELECTION=(maya1 moss firered)
+DEFAULT_SELECTION=(qwen3)
 
 MODELS_DIR="${LOCALAI_MODELS:-$HOME/.localai/models}"
 if [[ "$(uname -s)" == "Darwin" ]]; then BACKEND="metal-audio-cpp"; else BACKEND="audio-cpp"; fi

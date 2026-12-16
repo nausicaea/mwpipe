@@ -427,7 +427,9 @@ async function connect() {
       .filter((n) => ids.includes(n));
   } catch {}
 
-  const designModel = ids.find((n) => /voicedesign|voicegen|instruct|maya|omnivoice/i.test(n));
+  // Qwen3-TTS VoiceDesign first: in tests it gave clean studio voices and did not break down.
+  const designModel = ids.find((n) => /qwen3.*voicedesign/i.test(n))
+    || ids.find((n) => /voicedesign|voicegen|instruct|maya|omnivoice/i.test(n));
   fillSelect($('designModel'), ids, store.get('designModel') || designModel);
   fillSelect($('targetModel'), cloning.length ? cloning : ids, store.get('targetModel'));
   guessMode();
