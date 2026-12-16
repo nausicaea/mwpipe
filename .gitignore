@@ -1,4 +1,5 @@
 .env
+designed-voices/*
 secrets/
 references/
 /target/
