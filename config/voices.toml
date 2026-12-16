@@ -6,7 +6,7 @@
 # "mp3"): LocalAI, TTS-WebUI (OpenAI TTS API extension), Kokoro-FastAPI, OpenVINO Model Server, ... The example is
 # the LocalAI service of the `tts` profile in compose.yaml. For a server on the host, use
 # http://host.docker.internal:<port>/v1.
-endpoint = "http://host.docker.internal:8080/v1"
+endpoint = "http://localhost:8080/v1"
 # The voice "original" (below) needs a model that clones a voice from a reference clip. For LocalAI, install
 # one first, for example: local-ai models install omnivoice-cpp-hq. OmniVoice HQ gave the closest voices in
 # listening tests. qwen3-tts-llamacpp is 3 to 5 times faster, but the voices are less close.
@@ -28,14 +28,14 @@ timeout = 300            # seconds for one line
 
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed
-greetings_only = true      # generate only greetings (VoV's greetings-only mode needs no more). All lines take
+greetings_only = false     # generate only greetings (VoV's greetings-only mode needs no more). All lines take
                            # much more time: set false for them
 skip_macros = ["%Name", "%Class", "%Rank", "%Faction", "%NextPCRank"]
                            # true: skip all lines with text macros (%PCRace, %Name, ...). A list, for example
                            # ["%Name", "%Class", "%Rank"]: skip the texts where a listed macro has no value
 player_ranks = false       # true: a file for each rank of the player for lines with %PCRank or %NextPCRank
                            # (many files)
-limit = 500                # the most texts that one run makes (0: no limit). For a test, for example 50:
+limit = 100                # the most texts that one run makes (0: no limit). For a test, for example 50:
                            # one line of each voice first, then a sample of all sources. The run measures
                            # the rate for the estimate of the time. The next run continues from the cache.
 
@@ -56,6 +56,19 @@ default = "original"
 # "dark elf/m" = "dunmer-m"
 # creature = "creature"
 # "t_val_imga" = "skip"
+t_aka_tsaesci = "skip"
+t_els_cathay-raht = "skip"
+t_els_cathay = "skip"
+t_els_dagi-raht = "skip"
+t_els_ohmes-raht = "skip"
+t_els_ohmes = "skip"
+t_els_suthay = "skip"
+t_els_tojay = "skip"
+t_hr_riverfolk = "skip"
+t_pya_seaelf = "skip"
+t_val_imga = "skip"
+t_yne_ynesai = "skip"
+t_yok_duadri = "skip"
 
 # A voice for a specific NPC or creature (record ID). mwpipe puts its files in an actor directory. "original"
 # clones the voice of that character from its own voice files. With unique_actors = true (in [cloning]),

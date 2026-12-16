@@ -1,3 +1,16 @@
+## v1.12.0 (2026-12-16)
+
+### Feat
+
+- **voices**: effect presets for creature voices in the voice designer (#84)
+- **modlist**: add Kezyma's VoV scripts to Fetcher's Almanac (#81)
+
+### Fix
+
+- **compose**: update the OCI image to v1.12.0
+- **voices**: voice designer fixes and Qwen3-TTS VoiceDesign as the default design model (#83)
+- **voices**: send the voice description of audio.cpp models in params.instruct (#82)
+
 ## v1.11.0 (2026-12-15)
 
 ### Feat
