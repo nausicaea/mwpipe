@@ -276,6 +276,11 @@ character that has voice files.
    mwpipe clones the voice for the English lines, and the clone keeps some of the accent. To hear an English
    line before the voices step, save a profile and use "Test" with the clone model of mwpipe. The page saves
    the profile without a language, as mwpipe does.
+   For a creature, select an effect in step 4 of the page (golem, toad, corrupted, dragon, automaton, reptile,
+   serpent, gorilla, zombie, boar, crow, feline). The voice-design models make only human voices. The effect changes the sample before the
+   export and before "Save profile", and mwpipe clones the changed voice for each line. Low effects survive
+   cloning best. Effects that change in time (the tremolo of feline and serpent, the hum of automaton) survive
+   less. Listen to the clone with "Test" before you run the voices step.
 5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
    different folder), and run the voices step again.
 
