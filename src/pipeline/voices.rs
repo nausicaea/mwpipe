@@ -505,11 +505,11 @@ mod tests {
         let expected = [("nord/m/2.mp3", "Goodbye."), ("nord/m/3.mp3", "New line.")];
         assert_eq!(output(&s), expected.map(|(a, b)| (a.to_string(), b.to_string())));
         // line 2 is from Morrowind.esm (Mod.esp changes it), line 3 from Mod.esp: the sources are the last data=
-        assert_eq!(voice_data(&s), ["Mod.esp", "Morrowind.esm"]);
+        assert_eq!(voice_data(&s), ["Mod.esp.voices", "Morrowind.esm.voices"]);
         let data = OpenMWConfig::load(&s.openmw_cfg).unwrap().data;
         assert!(data[data.len() - 2..].iter().all(|d| d.starts_with(s.voices_dir())));
-        assert!(s.voices_dir().join("Morrowind.esm/Sound/Vo/AIV/nord/m/2.mp3").is_file());
-        assert!(s.voices_dir().join("Mod.esp/Sound/Vo/AIV/nord/m/3.mp3").is_file());
+        assert!(s.voices_dir().join("Morrowind.esm.voices/Sound/Vo/AIV/nord/m/2.mp3").is_file());
+        assert!(s.voices_dir().join("Mod.esp.voices/Sound/Vo/AIV/nord/m/3.mp3").is_file());
 
         // a second run uses the cache
         tts.calls.lock().unwrap().clear();
@@ -546,7 +546,7 @@ mod tests {
         result.unwrap();
         let expected = [("nord/m/2.mp3", "ID3 Goodbye."), ("nord/m/3.mp3", "ID3 New line.")];
         assert_eq!(output(&b), expected.map(|(a, b)| (a.to_string(), b.to_string())));
-        assert_eq!(voice_data(&b), ["Mod.esp", "Morrowind.esm"]);
+        assert_eq!(voice_data(&b), ["Mod.esp.voices", "Morrowind.esm.voices"]);
         assert!(!logs.iter().any(|(_, line)| line.contains("no audio")), "{logs:?}");
 
         // B has a line that A did not make: the import places the other files and names the gap
@@ -639,7 +639,7 @@ mod tests {
         let key = "a".repeat(64);
         touch(&s.state_dir.join("voices.json"), format!("{{\"nord/m/9.mp3\": \"{key}\"}}").as_bytes());
         run(&s, &FakeTts::default()).unwrap();
-        assert_eq!(voice_data(&s), ["Mod.esp", "Morrowind.esm"]);
+        assert_eq!(voice_data(&s), ["Mod.esp.voices", "Morrowind.esm.voices"]);
         assert!(!s.voices_dir().join("Sound").exists());
     }
 
@@ -663,16 +663,29 @@ mod tests {
     #[rstest]
     fn configure_keeps_the_voices_directory_last(dir: TempDir) {
         let s = setup(dir.path());
-        fs::create_dir_all(s.voices_dir().join("Mod.esp")).unwrap();
-        fs::create_dir_all(s.voices_dir().join("Morrowind.esm")).unwrap();
+        fs::create_dir_all(s.voices_dir().join("Mod.esp.voices")).unwrap();
+        fs::create_dir_all(s.voices_dir().join("Morrowind.esm.voices")).unwrap();
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();
         capture_logs(|| ws.configure()).0.unwrap();
         let data = OpenMWConfig::load(&s.openmw_cfg).unwrap().data;
         let voices = s.voices_dir();
         assert_eq!(
             data[data.len() - 3..],
-            [s.generated_dir.clone(), voices.join("Mod.esp"), voices.join("Morrowind.esm")]
+            [s.generated_dir.clone(), voices.join("Mod.esp.voices"), voices.join("Morrowind.esm.voices")]
         );
+    }
+
+    /// Up to mwpipe 1.11, the directory of a source had the name of the plugin: plox and gocoverify took the
+    /// data= line for a plugin. `configure` gives the directory the new name.
+    #[rstest]
+    fn configure_renames_the_directories_of_the_sources(dir: TempDir) {
+        let s = setup(dir.path());
+        touch(&s.voices_dir().join("Morrowind.esm/Sound/Vo/AIV/nord/m/2.mp3"), b"a");
+        let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+        capture_logs(|| ws.configure()).0.unwrap();
+        assert!(!s.voices_dir().join("Morrowind.esm").exists());
+        assert!(s.voices_dir().join("Morrowind.esm.voices/Sound/Vo/AIV/nord/m/2.mp3").is_file());
+        assert_eq!(voice_data(&s), ["Morrowind.esm.voices"]);
     }
 
     /// The setup of `setup`, with voiced lines in the game: three clips of the nord men, and three clips of the
