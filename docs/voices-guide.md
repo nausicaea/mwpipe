@@ -247,8 +247,9 @@ as it clones the voices of the game. A designed voice can also replace the voice
 character that has voice files.
 
 1. Install one or more voice-design models in LocalAI. `scripts/import-voicedesign-models.sh` downloads
-   Maya1, MOSS-VoiceGenerator and FireRedTTS3-Instruct (and on request Qwen3-TTS VoiceDesign) and writes their
-   LocalAI configuration. Run `scripts/import-voicedesign-models.sh --help` for the options.
+   Qwen3-TTS VoiceDesign (and on request Maya1, MOSS-VoiceGenerator and FireRedTTS3-Instruct) and writes their
+   LocalAI configuration. Qwen3-TTS VoiceDesign gave the most reliable voices in tests. The page selects it
+   first. Run `scripts/import-voicedesign-models.sh --help` for the options.
 
    ```sh
    scripts/import-voicedesign-models.sh --models-dir ~/.localai/models
@@ -264,6 +265,17 @@ character that has voice files.
    character that is not a letter, a digit or `_`: `t_val_imga-m.wav` for `t_val_imga/m`.
    For MOSS-VoiceGenerator, keep the sample text shorter than 200 characters. MOSS makes a longer text in
    parts, and each part gets a different voice. The page shows a warning.
+   For FireRedTTS3, the language must agree with the sample text. A wrong language breaks the speech. The page
+   shows the 24 languages and the Chinese dialects of FireRedTTS3. "Automatic" finds the language from the
+   script of the text. For a text in Latin letters (other than English or Vietnamese), select the language.
+   Maya1 speaks only English: for a text in a different language, the page shows a warning.
+   The page removes the silence at the start and at the end of each sample (some models, for example Maya1,
+   add some seconds of silence).
+   For an accent, write the sample text in the language of the accent (for example Russian), and write the
+   description without the accent. The voice-design models do not apply an accent from the description.
+   mwpipe clones the voice for the English lines, and the clone keeps some of the accent. To hear an English
+   line before the voices step, save a profile and use "Test" with the clone model of mwpipe. The page saves
+   the profile without a language, as mwpipe does.
 5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
    different folder), and run the voices step again.
 

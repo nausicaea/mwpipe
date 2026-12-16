@@ -498,8 +498,8 @@ fn voices_cost_multiplies_the_hours(
 // -- scripts/import-voicedesign-models.sh ----------------------------------------------------------------
 
 #[rstest]
-#[case::defaults(&[], 0, &["audio-cpp-maya1.yaml", "audio-cpp-moss-voicegen.yaml", "audio-cpp-fireredtts3-instruct.yaml"])]
-#[case::one_model(&["qwen3"], 0, &["audio-cpp-qwen3-tts-voicedesign.yaml"])]
+#[case::defaults(&[], 0, &["audio-cpp-qwen3-tts-voicedesign.yaml"])]
+#[case::other_models(&["maya1", "moss", "firered"], 0, &["audio-cpp-maya1.yaml", "audio-cpp-moss-voicegen.yaml", "audio-cpp-fireredtts3-instruct.yaml"])]
 #[case::unknown_model(&["nothing"], 1, &[])]
 #[case::unknown_option(&["--nothing"], 1, &[])]
 fn import_voicedesign_models_dry_run(#[case] args: &[&str], #[case] code: i32, #[case] yamls: &[&str]) {
