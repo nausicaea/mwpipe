@@ -124,6 +124,10 @@
   <section id="exportSec" hidden>
     <h2>4. Export to mwpipe</h2>
     <p id="selectedInfo"></p>
+    <label>Effect <select id="fxPreset"><option value="">None</option></select></label>
+    <p class="hint" id="fxHint"></p>
+    <audio id="fxAudio" controls hidden></audio>
+    <p class="status" id="fxStatus"></p>
     <p>Files: <code id="exportFiles"></code></p>
     <p class="hint">Put the files in the designed_dir of mwpipe (default ./designed-voices next to mwpipe.sh).
       In Chrome and Edge, select the folder one time. Other browsers download the files: move them into the folder.</p>
@@ -227,7 +231,7 @@ function restoreKw(kw) {
   $('kwWhisper').checked = kw.whisper;
   buildKw();
 }
-const state = { takes: [], selected: null, profileUri: null, nextId: 1, targets: [], target: null, dir: null };
+const state = { takes: [], selected: null, profileUri: null, nextId: 1, targets: [], target: null, dir: null, fx: null };
 // The length of a designed voice that mwpipe accepts, in seconds.
 const MWPIPE_SECONDS = [3, 60];
 
@@ -581,12 +585,11 @@ const SILENCE_WINDOW = 0.02;
 const SILENCE_LEVEL = 0.03;
 const SILENCE_MARGIN = 0.15;
 
-async function trimSilence(blob) {
-  const buf = await blob.arrayBuffer();
+// The format and the samples of a WAV file: PCM (8 to 32 bits) or 32-bit float. null for other files.
+function parseWav(buf) {
   const v = new DataView(buf);
   const tag = (o) => String.fromCharCode(...new Uint8Array(buf, o, 4));
-  const none = { blob, seconds: 0 };
-  if (buf.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return none;
+  if (buf.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
 
   let fmt = null, dataAt = -1, dataLen = 0;
   for (let o = 12; o + 8 <= buf.byteLength; ) {
@@ -603,11 +606,11 @@ async function trimSilence(blob) {
     }
     o += 8 + len + (len % 2);
   }
-  if (!fmt || dataAt < 0 || !fmt.channels || !fmt.rate) return none;
+  if (!fmt || dataAt < 0 || !fmt.channels || !fmt.rate) return null;
   const bytes = fmt.bits / 8;
   const isPcm = fmt.code === 1 && [8, 16, 24, 32].includes(fmt.bits);
   const isFloat = fmt.code === 3 && fmt.bits === 32;
-  if ((!isPcm && !isFloat) || fmt.block !== bytes * fmt.channels) return none;
+  if ((!isPcm && !isFloat) || fmt.block !== bytes * fmt.channels) return null;
 
   // The value of a sample, from -1 to 1.
   const sample = (o) => {
@@ -617,7 +620,16 @@ async function trimSilence(blob) {
     if (fmt.bits === 24) return ((v.getUint8(o + 2) << 24 | v.getUint8(o + 1) << 16 | v.getUint8(o) << 8) >> 8) / 8388608;
     return v.getInt32(o, true) / 2147483648;
   };
-  const frames = Math.floor(dataLen / fmt.block);
+  return { ...fmt, bytes, dataAt, frames: Math.floor(dataLen / fmt.block), sample };
+}
+
+async function trimSilence(blob) {
+  const buf = await blob.arrayBuffer();
+  const none = { blob, seconds: 0 };
+  const w = parseWav(buf);
+  if (!w) return none;
+  const { dataAt, frames, sample, bytes } = w;
+  const fmt = w;
   const win = Math.max(1, Math.round(fmt.rate * SILENCE_WINDOW));
   const levels = [];
   for (let f = 0; f < frames; f += win) {
@@ -644,6 +656,310 @@ async function trimSilence(blob) {
   ov.setUint32(4, out.length - 8, true);
   ov.setUint32(dataAt - 4, (end - start) * fmt.block, true);
   return { blob: new Blob([out], { type: 'audio/wav' }), seconds: (frames - (end - start)) / fmt.rate };
+}
+
+// -- Effects --------------------------------------------------------------------------------------------------
+// The voice-design models make human voices. For a creature, the page can change the sample with an effect
+// before the export and before "Save profile". The clone model then learns the changed voice for each line. In
+// listening tests, this worked better than an effect on each line, and low voices sounded best. A change of the
+// sound colour (pitch, formants, resonance, crunch) survives cloning best; a change in time (tremolo, vibrato)
+// survives less. The presets copy ffmpeg filter chains of these tests (asetrate with atempo, equalizer,
+// acrusher, tremolo, vibrato, afreqshift, amix, loudnorm, alimiter).
+
+// Read a WAV file in mono (the mean of the channels), as numbers from -1 to 1.
+function decodeWav(buf) {
+  const w = parseWav(buf);
+  if (!w) throw new Error('The effects need a PCM or float WAV file.');
+  const x = new Float32Array(w.frames);
+  for (let i = 0; i < w.frames; i++) {
+    let s = 0;
+    for (let c = 0; c < w.channels; c++) s += w.sample(w.dataAt + i * w.block + c * w.bytes);
+    x[i] = s / w.channels;
+  }
+  return { rate: w.rate, x };
+}
+
+// Write a 16-bit mono WAV file.
+function encodeWav(rate, x) {
+  const out = new DataView(new ArrayBuffer(44 + x.length * 2));
+  const put = (o, s) => [...s].forEach((ch, i) => out.setUint8(o + i, ch.charCodeAt(0)));
+  put(0, 'RIFF'); out.setUint32(4, 36 + x.length * 2, true); put(8, 'WAVE');
+  put(12, 'fmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  put(36, 'data'); out.setUint32(40, x.length * 2, true);
+  for (let i = 0; i < x.length; i++) out.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, x[i])) * 32767), true);
+  return new Blob([out.buffer], { type: 'audio/wav' });
+}
+
+// A second-order filter (RBJ audio EQ cookbook): lowpass, highpass, peaking (gain in dB) or highshelf.
+function biquad(x, sr, type, f0, q, gainDb = 0) {
+  const w = 2 * Math.PI * f0 / sr, cw = Math.cos(w), al = Math.sin(w) / (2 * q), A = 10 ** (gainDb / 40);
+  let b0, b1, b2, a0, a1, a2;
+  if (type === 'lowpass') [b0, b1, b2, a0, a1, a2] = [(1 - cw) / 2, 1 - cw, (1 - cw) / 2, 1 + al, -2 * cw, 1 - al];
+  else if (type === 'highpass') [b0, b1, b2, a0, a1, a2] = [(1 + cw) / 2, -(1 + cw), (1 + cw) / 2, 1 + al, -2 * cw, 1 - al];
+  else if (type === 'peaking') [b0, b1, b2, a0, a1, a2] = [1 + al * A, -2 * cw, 1 - al * A, 1 + al / A, -2 * cw, 1 - al / A];
+  else {
+    const s = 2 * Math.sqrt(A) * al;
+    [b0, b1, b2] = [A * ((A + 1) + (A - 1) * cw + s), -2 * A * ((A - 1) + (A + 1) * cw), A * ((A + 1) + (A - 1) * cw - s)];
+    [a0, a1, a2] = [(A + 1) - (A - 1) * cw + s, 2 * ((A - 1) - (A + 1) * cw), (A + 1) - (A - 1) * cw - s];
+  }
+  const y = new Float32Array(x.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = (b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+    x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v;
+  }
+  return y;
+}
+const lowpass = (x, sr, f) => biquad(x, sr, 'lowpass', f, Math.SQRT1_2);
+const highpass = (x, sr, f) => biquad(x, sr, 'highpass', f, Math.SQRT1_2);
+const peak = (x, sr, f, q, db) => biquad(x, sr, 'peaking', f, q, db);
+
+// Play the signal f times faster (cubic interpolation): the pitch and the formants go up by f.
+function speedUp(x, sr, f) {
+  if (f > 1) x = lowpass(x, sr, 0.45 * sr / f); // no aliasing
+  const n = Math.floor((x.length - 2) / f), y = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = i * f, k = Math.floor(p), t = p - k;
+    const xm = x[k - 1] ?? x[k], x0 = x[k], x1 = x[k + 1], x2 = x[k + 2] ?? x1;
+    y[i] = x0 + 0.5 * t * (x1 - xm + t * (2 * xm - 5 * x0 + 4 * x1 - x2 + t * (3 * (x0 - x1) + x2 - xm)));
+  }
+  return y;
+}
+
+// Change the length to n samples but not the pitch (WSOLA: overlap-add of 40 ms frames that fit together).
+function stretch(y, sr, n) {
+  const W = 2 * Math.round(0.02 * sr), hs = W / 2, ha = hs * Math.max(0, y.length - W) / Math.max(1, n - W);
+  const tol = Math.round(0.01 * sr), last = y.length - W;
+  if (last < 0) return Float32Array.from({ length: n }, (_, i) => y[i] || 0);
+  const win = Float32Array.from({ length: W }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / W));
+  const out = new Float32Array(n + W), norm = new Float32Array(n + W);
+  let prev = 0;
+  for (let k = 0, o = 0; o < n; k++, o += hs) {
+    const nominal = Math.min(last, Math.round(k * ha));
+    let pos = nominal;
+    if (k > 0) {
+      const nat = Math.min(last, prev + hs);
+      let best = -Infinity;
+      for (let p = Math.max(0, nominal - tol); p <= Math.min(last, nominal + tol); p++) {
+        let c = 0;
+        for (let i = 0; i < W; i += 4) c += y[p + i] * y[nat + i];
+        if (c > best) { best = c; pos = p; }
+      }
+    }
+    for (let i = 0; i < W; i++) { out[o + i] += win[i] * y[pos + i]; norm[o + i] += win[i]; }
+    prev = pos;
+  }
+  const r = new Float32Array(n);
+  for (let i = 0; i < n; i++) r[i] = norm[i] > 1e-3 ? out[i] / norm[i] : 0;
+  return r;
+}
+
+// Pitch and formants up (f > 1) or down (f < 1), same length (ffmpeg: asetrate, aresample, atempo).
+const shift = (x, sr, f) => stretch(speedUp(x, sr, f), sr, x.length);
+const semitones = (s) => 2 ** (s / 12);
+
+// Amplitude modulation from 1 - d to 1 (ffmpeg tremolo).
+const tremolo = (x, sr, f, d) => x.map((v, i) => v * (1 - d / 2 + (d / 2) * Math.sin(2 * Math.PI * f * i / sr)));
+
+// A delay that changes from 0 to d * 5 ms (ffmpeg vibrato).
+function vibrato(x, sr, f, d) {
+  const width = d * 0.005 * sr;
+  return x.map((_, i) => {
+    const p = i - width * (0.5 + 0.5 * Math.sin(2 * Math.PI * f * i / sr)), k = Math.floor(p), t = p - k;
+    return (x[k] || 0) * (1 - t) + (x[k + 1] || 0) * t;
+  });
+}
+
+// Less resolution (ffmpeg acrusher): lin rounds the value, log rounds the logarithm of the size. mix: 0 to 1.
+function crush(x, bits, mode, mix) {
+  const steps = 2 ** (bits - 1), perNeper = 2 ** bits / 16;
+  return x.map((v) => {
+    const c = mode === 'lin' ? Math.round(v * steps) / steps
+      : v === 0 ? 0 : Math.sign(v) * Math.exp(Math.round(Math.log(Math.abs(v)) * perNeper) / perNeper);
+    return mix * c + (1 - mix) * v;
+  });
+}
+
+// Copies of the signal after short delays (ffmpeg aecho, no feedback): short delays give a hollow resonance.
+function echo(x, sr, inGain, outGain, delaysMs, decays) {
+  const d = delaysMs.map((ms) => Math.round(ms * sr / 1000));
+  return x.map((v, i) => outGain * (v * inGain + d.reduce((s, n, j) => s + (x[i - n] || 0) * decays[j], 0)));
+}
+
+const ringMod = (x, sr, hz) => x.map((v, i) => v * Math.sin(2 * Math.PI * hz * i / sr));
+const delay = (x, sr, ms) => { const y = new Float32Array(x.length + Math.round(ms * sr / 1000)); y.set(x, y.length - x.length); return y; };
+
+// Mix signals with weights, scaled by the sum of the weights (ffmpeg amix).
+function mix(parts) {
+  const n = Math.max(...parts.map(([x]) => x.length)), sum = parts.reduce((s, [, w]) => s + w, 0);
+  const y = new Float32Array(n);
+  for (const [x, w] of parts) for (let i = 0; i < x.length; i++) y[i] += x[i] * w / sum;
+  return y;
+}
+
+// A complex FFT in place (radix 2). inverse: also divides by n.
+function fft(re, im, inverse) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (inverse ? 2 : -2) * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2, tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        [cr, ci] = [cr * wr - ci * wi, cr * wi + ci * wr];
+      }
+    }
+  }
+  if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+
+// Move all frequencies by hz (ffmpeg afreqshift): the harmonics are no longer multiples of the pitch.
+function freqShift(x, sr, hz) {
+  let n = 1;
+  while (n < x.length) n <<= 1;
+  const re = new Float64Array(n), im = new Float64Array(n);
+  re.set(x);
+  fft(re, im, false);
+  for (let k = 1; k < n / 2; k++) { re[k] *= 2; im[k] *= 2; }
+  for (let k = n / 2 + 1; k < n; k++) { re[k] = 0; im[k] = 0; }
+  fft(re, im, true);
+  return x.map((_, i) => { const p = 2 * Math.PI * hz * i / sr; return re[i] * Math.cos(p) - im[i] * Math.sin(p); });
+}
+
+// Integrated loudness in LUFS (ITU-R BS.1770: K-weighting, 400 ms blocks, absolute and relative gate).
+function loudness(x, sr) {
+  const k = biquad(biquad(x, sr, 'highshelf', 1681.974, 0.70718, 3.99984), sr, 'highpass', 38.1355, 0.50033);
+  const blk = Math.round(0.4 * sr), step = Math.round(0.1 * sr), z = [];
+  for (let s = 0; s + blk <= k.length; s += step) {
+    let e = 0;
+    for (let i = s; i < s + blk; i++) e += k[i] * k[i];
+    z.push(e / blk);
+  }
+  const lufs = (m) => -0.691 + 10 * Math.log10(m);
+  const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+  let gated = z.filter((e) => lufs(e) > -70);
+  if (!gated.length) return -70;
+  const rel = lufs(mean(gated)) - 10;
+  gated = gated.filter((e) => lufs(e) > rel);
+  return lufs(mean(gated));
+}
+
+// Set the loudness to -18 LUFS, then limit the peaks to -2 dBFS (5 ms look-ahead, 50 ms release).
+function normalize(x, sr) {
+  const gain = 10 ** ((-18 - loudness(x, sr)) / 20), ceiling = 10 ** (-2 / 20);
+  const y = x.map((v) => v * gain), la = Math.round(0.005 * sr), rel = 1 - Math.exp(-1 / (0.05 * sr));
+  const need = y.map((v) => Math.min(1, ceiling / (Math.abs(v) || 1e-9)));
+  let env = 1;
+  for (let i = 0; i < y.length; i++) {
+    let g = 1;
+    for (let j = Math.max(0, i - la); j <= Math.min(y.length - 1, i + la); j++) g = Math.min(g, need[j]);
+    env = g < env ? g : env + rel * (g - env);
+    y[i] = Math.max(-ceiling, Math.min(ceiling, y[i] * env));
+  }
+  return y;
+}
+
+// The presets. hint: what the effect does. run: the effect on the samples x at the rate sr.
+const FX_PRESETS = {
+  golem: {
+    hint: 'Grinding and very deep: 6 semitones down, a 6-bit crunch, a sub boost, muffled above 4 kHz.',
+    run: (x, sr) => lowpass(peak(crush(shift(x, sr, 0.7), 6, 'log', 0.4), sr, 80, 1, 6), sr, 4000)
+  },
+  toad: {
+    hint: 'Wet and croaking: 4.3 semitones down, a 9 Hz bubbling tremolo, muffled above 3.5 kHz, a throat boost.',
+    run: (x, sr) => peak(lowpass(tremolo(shift(x, sr, 0.78), sr, 9, 0.45), sr, 3500), sr, 150, 1, 6)
+  },
+  corrupted: {
+    hint: 'A corrupted daedra: 5 semitones down, a 40 Hz ring modulator, a second voice 3 semitones lower, grit.',
+    run: (x, sr) => {
+      const y = shift(x, sr, 0.75);
+      return crush(mix([[y, 1], [ringMod(y, sr, 40), 0.6], [delay(shift(y, sr, 0.84), sr, 60), 0.4]]), 7, 'log', 0.3);
+    }
+  },
+  dragon: {
+    hint: 'A growling dragon: 4 semitones down, a crunchy growl an octave lower, a chest boost.',
+    run: (x, sr) => peak(mix([[shift(x, sr, 0.8), 1], [crush(shift(x, sr, 0.5), 5, 'log', 0.5), 0.7]]), sr, 100, 1, 4)
+  },
+  automaton: {
+    hint: 'A machine: a 50 Hz ring modulator, a narrow band, a light bitcrush, a mains hum. The hum and the ring '
+      + 'are changes in time: the clone keeps only some of them.',
+    run: (x, sr) => {
+      const y = crush(lowpass(highpass(mix([[x, 0.3], [ringMod(x, sr, 50), 1]]), sr, 200), sr, 5000), 8, 'lin', 0.5);
+      return y.map((v, i) => v + 0.015 * Math.sign(Math.sin(2 * Math.PI * 100 * i / sr)));
+    }
+  },
+  reptile: {
+    hint: 'A dry, hissing reptile: strong s-sounds, a slight inharmonic shift up, a thin low end.',
+    run: (x, sr) => shift(freqShift(peak(highpass(x, sr, 180), sr, 6500, 1.2, 9), sr, 35), sr, 1.03)
+  },
+  serpent: {
+    hint: 'A hissing serpent: very strong s-sounds, a slow hypnotic vibrato, a 13 Hz tongue flutter.',
+    run: (x, sr) => tremolo(vibrato(peak(highpass(x, sr, 200), sr, 7000, 1, 10), sr, 3, 0.12), sr, 13, 0.25)
+  },
+  gorilla: {
+    hint: 'A huge ape: 5 semitones down, a low layer an octave lower, a chest boost, muffled above 5 kHz.',
+    run: (x, sr) => lowpass(peak(mix([[shift(x, sr, 0.75), 1], [lowpass(shift(x, sr, 0.5), sr, 600), 0.5]]),
+      sr, 90, 1, 5), sr, 5000)
+  },
+  zombie: {
+    hint: 'A rotting corpse: 4 semitones down, a rot crunch, a rattling throat resonance, a slow gurgle, muffled.',
+    run: (x, sr) => lowpass(tremolo(echo(crush(shift(x, sr, 0.8), 7, 'log', 0.35), sr, 0.8, 0.85, [9, 15],
+      [0.35, 0.25]), sr, 6, 0.2), sr, 4000)
+  },
+  crow: {
+    hint: 'A croaking crow: 2 semitones down, a 90 Hz ring modulator, a scratchy crunch, a harsh 2.5 kHz edge.',
+    run: (x, sr) => {
+      const y = shift(x, sr, 0.9);
+      return lowpass(peak(highpass(crush(mix([[y, 0.5], [ringMod(y, sr, 90), 0.6]]), 6, 'log', 0.4), sr, 250),
+        sr, 2500, 1, 5), sr, 6000);
+    }
+  },
+  feline: {
+    hint: 'A purring cat: a 24 Hz purr tremolo, 1 semitone down, a chest boost.',
+    run: (x, sr) => peak(shift(tremolo(x, sr, 24, 0.45), sr, 0.94), sr, 120, 1, 5)
+  }
+};
+
+async function applyEffect(blob, key) {
+  const { rate, x } = decodeWav(await blob.arrayBuffer());
+  return encodeWav(rate, normalize(FX_PRESETS[key].run(x, rate), rate));
+}
+
+const FX_HINT = 'The effect changes the selected sample before the export and before "Save profile". mwpipe then '
+  + 'clones the changed voice. Low effects survive cloning best.';
+
+// The sample for the export and the profile: the selected sample, with the selected effect.
+async function outputSample(t) {
+  const key = $('fxPreset').value;
+  if (!key) return t.blob;
+  const fx = state.fx;
+  if (!fx || fx.take !== t || fx.preset !== key) {
+    const blob = await applyEffect(t.blob, key);
+    if (state.fx) URL.revokeObjectURL(state.fx.url);
+    state.fx = { take: t, preset: key, blob, url: URL.createObjectURL(blob) };
+  }
+  return state.fx.blob;
+}
+
+// Apply the selected effect to the selected sample, and show it in the player.
+async function updateEffect() {
+  const t = state.selected, key = $('fxPreset').value;
+  $('fxHint').textContent = key ? FX_PRESETS[key].hint : FX_HINT;
+  $('fxAudio').hidden = !(t && key);
+  if (!t || !key) return;
+  setStatus($('fxStatus'), 'Applying the effect…', 'busy');
+  await new Promise((r) => setTimeout(r)); // show the status first: the effect takes some seconds
+  await outputSample(t);
+  $('fxAudio').src = state.fx.url;
+  setStatus($('fxStatus'), `The effect "${key}" is applied. The export and "Save profile" use the changed sample.`, 'ok');
 }
 
 function renderTakes() {
@@ -737,6 +1053,7 @@ function selectTake(t) {
   }
   $('exportSec').hidden = false;
   $('saveSec').hidden = false;
+  if (changed) run($('fxPreset'), $('fxStatus'), 'Applying the effect…', updateEffect);
   if (changed) $('exportSec').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -784,13 +1101,14 @@ async function exportVoice() {
   if (problem) throw new Error(problem + ' Change the sample text, then generate again.');
   if (!(await isWav(t.blob))) throw new Error('The server did not send a WAV file. mwpipe reads only WAV files.');
   const base = fileName(target.name);
-  await writeFile(`${base}.wav`, t.blob);
+  await writeFile(`${base}.wav`, await outputSample(t));
   await writeFile(`${base}.txt`, new Blob([t.text + '\n'], { type: 'text/plain' }));
   target.exported = true;
   saveTargets();
   renderTargets();
   const where = state.dir ? `to the folder ${state.dir.name}` : 'as downloads: move them into the designed_dir of mwpipe';
-  setStatus($('exportStatus'), `${base}.wav and ${base}.txt are written ${where}.`, 'ok');
+  const fx = $('fxPreset').value ? ` (effect: ${$('fxPreset').value})` : '';
+  setStatus($('exportStatus'), `${base}.wav${fx} and ${base}.txt are written ${where}.`, 'ok');
 }
 
 async function saveProfile() {
@@ -806,7 +1124,7 @@ async function saveProfile() {
   // lines that mwpipe makes, and with "ar" it fails. The sample text can be in a different language.
   fd.append('transcript', t.text);
   fd.append('consent_confirmed', 'true');
-  fd.append('audio', t.blob, `voice-seed-${t.seed}.wav`);
+  fd.append('audio', await outputSample(t), `voice-seed-${t.seed}.wav`);
 
   const res = await api('/api/voice-profiles', { method: 'POST', body: fd });
   const raw = await res.text();
@@ -853,6 +1171,8 @@ applyMode();
 renderTargets();
 updateTarget();
 $('pickDir').hidden = !window.showDirectoryPicker;
+$('fxPreset').append(...Object.keys(FX_PRESETS).map((k) => new Option(k, k)));
+$('fxHint').textContent = FX_HINT;
 
 $('connectBtn').onclick = (e) => run(e.currentTarget, $('connStatus'), 'Connecting…', connect);
 $('generateBtn').onclick = (e) => run(e.currentTarget, $('genStatus'), 'Generating… This can take some time.', generate);
@@ -863,6 +1183,7 @@ $('saveBtn').onclick = (e) => run(e.currentTarget, $('saveStatus'), 'Saving…',
 $('testBtn').onclick = (e) => run(e.currentTarget, $('testStatus'), 'Generating…', testTarget);
 $('randSeed').onclick = () => { $('seed').value = randomSeed(); };
 $('designModel').onchange = guessMode;
+$('fxPreset').onchange = () => run($('fxPreset'), $('fxStatus'), 'Applying the effect…', updateEffect);
 $('targetModel').onchange = updateYaml;
 document.querySelectorAll('input[name=mode]').forEach((r) => (r.onchange = applyMode));
 $('kwLang').onchange = fillKwOptions;
