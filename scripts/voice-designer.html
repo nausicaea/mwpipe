@@ -108,16 +108,12 @@
       (mwpipe accepts 3 to 60 seconds).</p>
     <div class="row">
       <label>Language
-        <select id="lang">
-          <option value="">Automatic</option>
-          <option value="en" selected>en</option><option value="de">de</option><option value="fr">fr</option>
-          <option value="es">es</option><option value="it">it</option><option value="pt">pt</option>
-          <option value="ru">ru</option><option value="zh">zh</option><option value="ja">ja</option><option value="ko">ko</option>
-        </select>
+        <select id="lang"></select>
       </label>
       <label>Seed <input id="seed" type="number" min="0" step="1"></label>
       <button id="randSeed" type="button">New seed</button>
     </div>
+    <p class="hint" id="langHint"></p>
     <p class="hint">Not all backends use the seed. To check, generate two samples with the same seed and compare them.</p>
     <button id="generateBtn" class="primary">Generate sample</button>
     <p class="status" id="genStatus"></p>
@@ -410,6 +406,7 @@ function applyMode() {
 }
 
 function guessMode() {
+  fillLangs();
   const isOmni = /omnivoice/i.test($('designModel').value);
   document.querySelector(`input[name=mode][value=${isOmni ? 'keywords' : 'text'}]`).checked = true;
   applyMode();
@@ -460,34 +457,92 @@ async function generate() {
 
   const body = { model: take.model, input: text, ...designFields(take) };
   const warning = chunkWarning(take);
+  const auto = isFireRed(take.model) && !take.lang ? ` Language: ${body.params.language} (automatic).` : '';
 
   take.blob = await speech(body);
   take.url = URL.createObjectURL(take.blob);
   take.duration = await audioDuration(take.url);
   state.takes.unshift(take);
   renderTakes();
-  setStatus($('genStatus'), `Sample ${take.id} is ready.` + (warning ? ' Warning: ' + warning : ''), 'ok');
+  setStatus($('genStatus'), `Sample ${take.id} is ready.` + auto + (warning ? ' Warning: ' + warning : ''), 'ok');
 }
+
+// The languages in the menu. The value is the ISO 639 code; for a Chinese dialect of FireRedTTS3 it is the
+// FireRedTTS3 name (ZH_...), and the code is zh.
+const LANGS = ['en', 'de', 'fr', 'es', 'it', 'pt', 'ru', 'zh', 'ja', 'ko'];
+// FireRedTTS3 knows these languages by their English names (case-sensitive), and the dialects by ZH_ names.
+const FIRERED_LANGS = {
+  ar: 'Arabic', yue: 'Cantonese', zh: 'Chinese', cs: 'Czech', nl: 'Dutch', en: 'English', fi: 'Finnish',
+  fr: 'French', de: 'German', el: 'Greek', hi: 'Hindi', id: 'Indonesian', it: 'Italian', ja: 'Japanese',
+  ko: 'Korean', pl: 'Polish', pt: 'Portuguese', ro: 'Romanian', ru: 'Russian', es: 'Spanish', th: 'Thai',
+  tr: 'Turkish', uk: 'Ukrainian', vi: 'Vietnamese'
+};
+const FIRERED_DIALECTS = ['Anhui', 'Fujian', 'Gansu', 'Guizhou', 'Hebei', 'Henan', 'Hubei', 'Hunan', 'Jiangxi',
+  'Liaoning', 'Minnan', 'Ningxia', 'Shaanxi', 'Shandong', 'Shanghai', 'Shanxi', 'Sichuan', 'Tianjin', 'Wenzhou',
+  'Wu', 'Yunnan'].map((d) => 'ZH_' + d);
+
+const isFireRed = (model) => /firered/i.test(model);
+const isoCode = (lang) => (lang.startsWith('ZH_') ? 'zh' : lang);
+
+// Fill the language menu for the design model, and keep the selection if the new menu has it.
+function fillLangs() {
+  const sel = $('lang');
+  const old = sel.options.length ? sel.value : 'en';
+  const fr = isFireRed($('designModel').value);
+  const langs = fr ? Object.keys(FIRERED_LANGS).sort((a, b) => FIRERED_LANGS[a].localeCompare(FIRERED_LANGS[b])) : LANGS;
+  const opts = [new Option('Automatic', ''), ...langs.map((c) => new Option(fr ? FIRERED_LANGS[c] : c, c))];
+  if (fr) {
+    const group = document.createElement('optgroup');
+    group.label = 'Chinese dialects';
+    group.append(...FIRERED_DIALECTS.map((d) => new Option(d.slice(3), d)));
+    opts.push(group);
+  }
+  sel.replaceChildren(...opts);
+  sel.value = [...sel.options].some((o) => o.value === old) ? old : '';
+  $('langHint').textContent = fr
+    ? 'FireRedTTS3 needs the language of the sample text. Automatic finds it from the script of the text ' +
+      '(Arabic, Cyrillic, Greek, Thai, Devanagari, Japanese, Korean, Chinese). For a text in Latin letters, ' +
+      'Automatic gives English or Vietnamese: select the other languages yourself.'
+    : '';
+}
+
+// Find the language of a text from its script, for FireRedTTS3. The result is a key of FIRERED_LANGS.
+function detectLang(text) {
+  const has = (re) => re.test(text);
+  if (has(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/)) return 'ar';
+  if (has(/[\u3040-\u30FF]/)) return 'ja';
+  if (has(/[\uAC00-\uD7AF\u1100-\u11FF]/)) return 'ko';
+  if (has(/[\u4E00-\u9FFF]/)) return 'zh';
+  if (has(/[\u0E00-\u0E7F]/)) return 'th';
+  if (has(/[\u0900-\u097F]/)) return 'hi';
+  if (has(/[\u0370-\u03FF]/)) return 'el';
+  if (has(/[\u0400-\u04FF]/)) return has(/[іїєґІЇЄҐ]/) ? 'uk' : 'ru';
+  if (has(/[ăơưđĂƠƯĐạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/)) return 'vi';
+  return 'en';
+}
+
+// The FireRedTTS3 name of the language of a sample: the selected one, else the one of the text.
+const fireRedLanguage = (t) => (t.lang.startsWith('ZH_') ? t.lang : FIRERED_LANGS[t.lang || detectLang(t.text)]);
 
 // The audio.cpp backend of LocalAI changes the field "instructions" into a request option that the
 // audio.cpp runtime does not know (Maya1: "instructions", FireRedTTS3: "caption"). All audio.cpp models
 // know the option "instruct". Thus, for these models, send the description in params.
 const isAudioCpp = (model) => /^audio-cpp-/i.test(model);
-const languageName = (code) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code);
 
 function designFields(t) {
   const fields = { params: { seed: String(t.seed) } };
-  if (t.lang) fields.language = t.lang;
+  if (t.lang) fields.language = isoCode(t.lang);
   if (!isAudioCpp(t.model)) return { ...fields, instructions: t.desc };
 
   fields.params.instruct = t.desc;
   if (/maya/i.test(t.model)) {
     delete fields.language; // Maya1 has no language option.
-  } else if (/firered/i.test(t.model)) {
-    // FireRedTTS3: the default template is not voice design, and the default language is Chinese.
+  } else if (isFireRed(t.model)) {
+    // FireRedTTS3: the default template is not voice design, and the default language is Chinese. The
+    // language controls the text normalization and the sentence split: a wrong language breaks the speech.
     delete fields.language;
     fields.params.template_name = 'voice_design';
-    fields.params.language = languageName(t.lang || 'en');
+    fields.params.language = fireRedLanguage(t);
   }
   return fields;
 }
@@ -541,6 +596,7 @@ function button(label, onClick) {
 // Put the settings of an earlier sample back in the form.
 function copySettings(t) {
   $('designModel').value = t.model;
+  fillLangs();
   document.querySelector(`input[name=mode][value=${t.mode}]`).checked = true;
   applyMode();
   if (t.kw) restoreKw(t.kw);
@@ -657,7 +713,7 @@ async function saveProfile() {
 
   const fd = new FormData();
   fd.append('name', name);
-  if (t.lang) fd.append('language', t.lang);
+  if (t.lang) fd.append('language', isoCode(t.lang));
   fd.append('transcript', t.text);
   fd.append('consent_confirmed', 'true');
   fd.append('audio', t.blob, `voice-seed-${t.seed}.wav`);
@@ -702,6 +758,7 @@ if (savedToken) { $('token').value = savedToken; $('remember').checked = true; }
 $('seed').value = randomSeed();
 try { state.targets = JSON.parse(store.get('targets') || '[]'); } catch { state.targets = []; }
 fillKwOptions();
+fillLangs();
 applyMode();
 renderTargets();
 updateTarget();

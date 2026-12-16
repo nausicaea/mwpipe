@@ -264,6 +264,9 @@ character that has voice files.
    character that is not a letter, a digit or `_`: `t_val_imga-m.wav` for `t_val_imga/m`.
    For MOSS-VoiceGenerator, keep the sample text shorter than 200 characters. MOSS makes a longer text in
    parts, and each part gets a different voice. The page shows a warning.
+   For FireRedTTS3, the language must agree with the sample text. A wrong language breaks the speech. The page
+   shows the 24 languages and the Chinese dialects of FireRedTTS3. "Automatic" finds the language from the
+   script of the text. For a text in Latin letters (other than English or Vietnamese), select the language.
 5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
    different folder), and run the voices step again.
 
