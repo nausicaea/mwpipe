@@ -914,6 +914,13 @@ const FX_PRESETS = {
     run: (x, sr) => lowpass(tremolo(echo(crush(shift(x, sr, 0.8), 7, 'log', 0.35), sr, 0.8, 0.85, [9, 15],
       [0.35, 0.25]), sr, 6, 0.2), sr, 4000)
   },
+  boar: {
+    hint: 'A tusked boar: 6 semitones down, a low grunt an octave lower, grit, muffled above 2 kHz, a slight snout.',
+    run: (x, sr) => {
+      const y = mix([[shift(x, sr, 0.7), 1], [lowpass(shift(x, sr, 0.5), sr, 500), 0.4]]);
+      return peak(peak(lowpass(crush(y, 6, 'log', 0.4), sr, 2000), sr, 900, 2, 2), sr, 150, 1, 5);
+    }
+  },
   crow: {
     hint: 'A croaking crow: 2 semitones down, a 90 Hz ring modulator, a scratchy crunch, a harsh 2.5 kHz edge.',
     run: (x, sr) => {
