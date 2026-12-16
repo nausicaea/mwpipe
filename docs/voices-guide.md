@@ -270,6 +270,11 @@ character that has voice files.
    Maya1 speaks only English: for a text in a different language, the page shows a warning.
    The page removes the silence at the start and at the end of each sample (some models, for example Maya1,
    add some seconds of silence).
+   For an accent, write the sample text in the language of the accent (for example Russian), and write the
+   description without the accent. The voice-design models do not apply an accent from the description.
+   mwpipe clones the voice for the English lines, and the clone keeps some of the accent. To hear an English
+   line before the voices step, save a profile and use "Test" with the clone model of mwpipe. The page saves
+   the profile without a language, as mwpipe does.
 5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
    different folder), and run the voices step again.
 

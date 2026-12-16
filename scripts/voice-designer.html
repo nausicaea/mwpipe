@@ -800,7 +800,8 @@ async function saveProfile() {
 
   const fd = new FormData();
   fd.append('name', name);
-  if (t.lang) fd.append('language', isoCode(t.lang));
+  // Send no language, as mwpipe does for its profiles. With a language, OmniVoice speaks differently from the
+  // lines that mwpipe makes, and with "ar" it fails. The sample text can be in a different language.
   fd.append('transcript', t.text);
   fd.append('consent_confirmed', 'true');
   fd.append('audio', t.blob, `voice-seed-${t.seed}.wav`);
