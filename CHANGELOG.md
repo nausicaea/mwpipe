@@ -1,3 +1,9 @@
+## v1.16.1 (2026-12-17)
+
+### Fix
+
+- **scripts**: send a User-Agent from runpod-localai.py, and log the answers while it waits (#93)
+
 ## v1.16.0 (2026-12-17)
 
 ### Feat
