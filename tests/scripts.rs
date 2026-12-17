@@ -530,6 +530,8 @@ const NEW_DB: &str = r#"{"authEnabled":true,"hasUsers":false}"#;
 const OLD_DB: &str = r#"{"authEnabled":true,"hasUsers":true}"#;
 const ADMIN: &str = r#"{"user":{"role":"admin"}}"#;
 const USER: &str = r#"{"user":{"role":"user"}}"#;
+/// An answer of LocalAI 5.2.0 (HTTP 400).
+const WEAK: &str = r#"{"error":"password is too easy to guess","error_code":"password_too_weak","overridable":true}"#;
 
 /// The answers of the fake LocalAI. `None` makes curl fail (HTTP error or no connection).
 #[derive(Clone, Copy)]
@@ -615,11 +617,13 @@ fn guard_signs_in_to_a_known_database_without_a_registration() {
 
 /// A security control: LocalAI is never started for other computers when the admin account is not certain.
 #[rstest]
-#[case::stranger_is_the_admin(Answers { login: Some(r#"{"error":"invalid email or password"}"#), ..KNOWN_ADMIN }, "not those of an admin account")]
+#[case::stranger_is_the_admin(Answers { login: Some(r#"{"error":"invalid email or password"}"#), ..KNOWN_ADMIN }, "BOOTSTRAP_ADMIN_*: invalid email or password.")]
 #[case::login_fails(Answers { login: None, ..KNOWN_ADMIN }, "did not accept the admin account")]
-#[case::account_is_no_admin(Answers { login: Some(USER), ..KNOWN_ADMIN }, "not those of an admin account")]
+#[case::account_is_no_admin(Answers { login: Some(USER), ..KNOWN_ADMIN }, "BOOTSTRAP_ADMIN_EMAIL is not an admin")]
 #[case::new_account_is_no_admin(Answers { register: Some(USER), ..NEW_ADMIN }, "did not make the new account an admin")]
 #[case::registration_fails(Answers { register: None, ..NEW_ADMIN }, "did not register")]
+#[case::weak_password(Answers { register: Some(WEAK), ..NEW_ADMIN }, "admin account: (password_too_weak) password is too easy to guess")]
+#[case::registration_without_message(Answers { register: Some("{}"), ..NEW_ADMIN }, "admin account: no error message")]
 #[case::no_user_authentication(Answers { status: Some(r#"{"authEnabled":false,"hasUsers":true}"#), ..KNOWN_ADMIN }, "did not turn on user authentication")]
 #[case::never_ready(Answers { status: None, ..KNOWN_ADMIN }, "was not ready")]
 fn guard_stops_if_the_admin_account_is_not_certain(#[case] answers: Answers, #[case] message: &str) {
@@ -635,6 +639,7 @@ fn guard_stops_if_the_admin_account_is_not_certain(#[case] answers: Answers, #[c
 #[case::no_password(&[("BOOTSTRAP_ADMIN_PASSWORD", "")], "BOOTSTRAP_ADMIN_PASSWORD is empty")]
 #[case::missing_runpod_secret(&[("BOOTSTRAP_ADMIN_PASSWORD", "{{ RUNPOD_SECRET_localai_admin_password }}")], "RunPod secret")]
 #[case::short_password(&[("BOOTSTRAP_ADMIN_PASSWORD", "short-password-123")], "fewer than 20")]
+#[case::long_password(&[("BOOTSTRAP_ADMIN_PASSWORD", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1b")], "more than 72")]
 #[case::quote_in_password(&[("BOOTSTRAP_ADMIN_PASSWORD", "test-only-password-0123456789\"")], "not permitted")]
 #[case::bad_email(&[("BOOTSTRAP_ADMIN_EMAIL", "owner\"@example.test")], "not a valid email")]
 #[case::email_without_at(&[("BOOTSTRAP_ADMIN_EMAIL", "owner.example.test")], "not a valid email")]

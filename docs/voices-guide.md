@@ -199,7 +199,8 @@ models of `LOCALAI_MODELS`. If this takes more than 30 minutes, increase `LOCALA
 1. In the RunPod console, open **Secrets**.
 2. Make the secret `localai_admin_email` with the email address of the admin account.
 3. Make the secret `localai_admin_password` with the output of `openssl rand -base64 32`. The script accepts
-   only letters, digits and `+/=._~-`, and 20 characters or more.
+   only letters, digits and `+/=._~-`, and 20 to 72 characters. LocalAI also refuses a password that is easy
+   to guess. If LocalAI refuses the password, the log of the pod shows the reason.
 4. Make a pod template with these settings:
    - Container image: `ghcr.io/nausicaea/mwpipe-localai:<tag>` (for example `v5.2.0-gpu-nvidia-cuda-12`).
    - HTTP port: `8080`. Do not expose other ports. Do not start SSH or Jupyter.
