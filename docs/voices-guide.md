@@ -163,6 +163,11 @@ If a server does not answer at the start, the step logs a warning and uses the o
 during the step, its line goes back to the queue and the other servers make it. The step stops only if no
 server answers.
 
+If the connection breaks during a line, or a proxy answers with HTTP 429, 502, 503 or 504, mwpipe sends the
+line again to the same server, after 2 and then 4 seconds, while the server answers. It tries each line 3
+times. This helps with a pod behind a proxy (RunPod) that closes some connections. An HTTP 500 is an error of
+the line, and mwpipe does not send it again.
+
 The keys go in `secrets/tts_api_key`, one line for each server, as `name=key`. The name is the `name` of the
 server, or the host name of its endpoint. A line without a name is the key of the first server (`[tts]`).
 Thus an old file with one key stays correct. mwpipe sends each key only to its server.
