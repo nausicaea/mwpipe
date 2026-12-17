@@ -84,7 +84,8 @@ You can use `pipx run --spec commitizen cz commit` to write the message.
 ## Procedure: make a release
 
 1. Make sure that CI passes on `main`.
-2. Increase the version in `Cargo.toml` and `Cargo.lock` and update the changelog:
+2. Increase the version in `Cargo.toml` and `Cargo.lock`, set the same version as the image tag in
+   `compose.yaml`, and update the changelog:
 
    ```bash
    pipx run --spec commitizen cz bump
