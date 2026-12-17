@@ -1,3 +1,14 @@
+## v1.14.0 (2026-12-17)
+
+### Feat
+
+- **voices**: select the sources of the lines with plugins in [lines] (#88)
+
+### Fix
+
+- **compose**: update the OCI image to v1.14.0
+- **docker**: show why LocalAI refuses the admin account in localai-guard.sh (#86)
+
 ## v1.13.0 (2026-12-17)
 
 ### Feat
