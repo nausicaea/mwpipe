@@ -47,6 +47,8 @@ case $password in
     *[!A-Za-z0-9+/=._~-]*) fail "BOOTSTRAP_ADMIN_PASSWORD has a character that is not permitted. Use the output of 'openssl rand -base64 32'." ;;
 esac
 [ "${#password}" -ge 20 ] || fail "BOOTSTRAP_ADMIN_PASSWORD has fewer than 20 characters."
+# LocalAI refuses a password with more than 72 characters (the limit of bcrypt).
+[ "${#password}" -le 72 ] || fail "BOOTSTRAP_ADMIN_PASSWORD has more than 72 characters. Use the output of 'openssl rand -base64 32'."
 
 case ${LOCALAI_REGISTRATION_MODE:-invite} in
     invite) ;;
@@ -68,6 +70,14 @@ case $port in
 esac
 local_url=http://127.0.0.1:$port
 credentials="{\"email\":\"$email\",\"password\":\"$password\",\"name\":\"admin\"}"
+
+# The error message and code in an answer of LocalAI, for example: (password_too_weak) password is too easy to guess.
+# The answers of LocalAI do not contain the password.
+reason() {
+    code=$(printf '%s' "$1" | sed -n 's/.*"error_code":"\([^"]*\)".*/\1/p')
+    message=$(printf '%s' "$1" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')
+    printf '%s' "${code:+($code) }${message:-no error message}"
+}
 
 # The body goes through stdin: the arguments of a process are visible to all users of the container.
 post() {
@@ -97,14 +107,16 @@ case $status in
         answer=$(post /api/auth/register) || fail "LocalAI did not register the admin account."
         case $answer in
             *'"role":"admin"'*) ;;
-            *) fail "LocalAI did not make the new account an admin." ;;
+            *'"role":"'*) fail "LocalAI did not make the new account an admin." ;;
+            *) fail "LocalAI did not register the admin account: $(reason "$answer")" ;;
         esac
         ;;
 esac
 answer=$(post /api/auth/login) || fail "LocalAI did not accept the admin account."
 case $answer in
     *'"role":"admin"'*) say "the admin account is correct" ;;
-    *) fail "the email and password of BOOTSTRAP_ADMIN_* are not those of an admin account. Another person may have registered first: remove the database and start again." ;;
+    *'"role":"'*) fail "the account of BOOTSTRAP_ADMIN_EMAIL is not an admin. Another person may have registered first: remove the database and start again." ;;
+    *) fail "LocalAI did not accept the email and password of BOOTSTRAP_ADMIN_*: $(reason "$answer"). If another person registered first, remove the database and start again." ;;
 esac
 
 kill "$pid"
