@@ -172,6 +172,7 @@ impl Workspace {
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
+        check_plugins(&order, &vcfg)?;
         report_actors(&order);
         let (references, copies) = references(&order, &mut vcfg, data_dirs, &archives)?;
         let hashes = reference_hashes(&references, &copies);
@@ -191,6 +192,22 @@ impl Workspace {
         voices::report_macros(&removed);
         Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
     }
+}
+
+/// Stop if `plugins` in `[lines]` has a name that is not a source of the load order, else log the selection.
+fn check_plugins(order: &LoadOrder, vcfg: &VoiceConfig) -> Result<()> {
+    let unknown = voices::unknown_plugins(order, vcfg);
+    if !unknown.is_empty() {
+        bail!(
+            "plugins in [lines] of voices.toml has {}, but no dialogue line of the load order comes first from it. \
+             Use the file name of a plugin in openmw.cfg that adds dialogue lines",
+            unknown.join(", ")
+        );
+    }
+    if !vcfg.lines.plugins.is_empty() {
+        log::info!("voices: only the lines of these sources: {}", vcfg.lines.plugins.join(", "));
+    }
+    Ok(())
 }
 
 /// Log the files that the voice `skip` removes, for each race and sex.
@@ -525,6 +542,15 @@ mod tests {
 
     /// The output of `setup` on computer A, exported and imported on computer B.
     #[rstest]
+    fn plugins_make_only_the_lines_of_their_sources(dir: TempDir) {
+        let s = setup(dir.path());
+        fs::write(s.config_dir.join("voices.toml"), CONFIG.replace("[tts]", "plugins = [\"mod.ESP\"]\n[tts]")).unwrap();
+        run(&s, &FakeTts::default()).unwrap();
+        assert_eq!(output(&s), [("nord/m/3.mp3".to_string(), "New line.".to_string())]);
+        assert_eq!(voice_data(&s), ["Mod.esp.voices"]);
+    }
+
+    #[rstest]
     fn import_puts_the_voices_of_an_export_into_place_without_tts(dir: TempDir) {
         let a = setup(&dir.path().join("a"));
         run(&a, &FakeTts::default()).unwrap();
@@ -647,6 +673,7 @@ mod tests {
     #[case::no_vov("", "Voices of Vvardenfell")]
     #[case::no_voice(&format!("{LINES}[tts]\nendpoint = \"http://tts/v1\"\n[voices]\n\"nord/f\" = \"x\"\n"), "nord/m: 2 files")]
     #[case::no_config("-", "needs")]
+    #[case::unknown_plugin(&format!("{LINES}plugins = [\"Mod.esp\", \"Md.esp\"]\n[tts]\nendpoint = \"http://tts/v1\"\n[voices]\ndefault = \"n\"\n"), "has md.esp, but")]
     fn stops_before_generation(dir: TempDir, #[case] config: &str, #[case] message: &str) {
         let s = setup(dir.path());
         match config {

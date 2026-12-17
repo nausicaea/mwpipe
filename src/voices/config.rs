@@ -204,6 +204,10 @@ pub struct LineConfig {
     /// The most texts that one run makes (0: no limit), for a test run.
     #[serde(default)]
     pub limit: usize,
+    /// Make only the lines whose source (the plugin that adds the line first) is in this list. Empty: all
+    /// sources. The names are in lower case after `parse`.
+    #[serde(default)]
+    pub plugins: Vec<String>,
 }
 
 /// The contents of voices.toml. The keys of the tables are in lower case after `load`.
@@ -271,6 +275,7 @@ impl Default for LineConfig {
             skip_macros: SkipMacros::All(false),
             player_ranks: false,
             limit: 0,
+            plugins: Vec::new(),
         }
     }
 }
@@ -315,6 +320,12 @@ impl VoiceConfig {
             map.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
         };
         cfg.voices = lower(&cfg.voices);
+        cfg.lines.plugins = cfg.lines.plugins.iter().map(|p| p.trim().to_lowercase()).collect();
+        if cfg.lines.plugins.iter().any(String::is_empty) {
+            bail!(
+                "plugins in [lines] has an empty name. Give the file name of each plugin, for example \"Morrowind.esm\""
+            );
+        }
         cfg.actors = lower(&cfg.actors);
         let mine: BTreeMap<String, String> =
             cfg.macros.iter().map(|(k, v)| (k.trim_start_matches('%').to_lowercase(), v.clone())).collect();
@@ -393,6 +404,15 @@ mod tests {
         assert_eq!(cfg.tts.concurrency, 1);
         assert_eq!((cfg.macros["pcrace"].as_str(), cfg.macros["cell"].as_str()), ("stranger", "here"));
         assert!(cfg.lines.regenerate_changed);
+    }
+
+    #[rstest]
+    #[case::names("[\"Morrowind.esm\", \" Cyr_Main.ESM \"]", Some(&["morrowind.esm", "cyr_main.esm"][..]))]
+    #[case::none("[]", Some(&[][..]))]
+    #[case::empty_name("[\"Morrowind.esm\", \" \"]", None)]
+    fn plugins_are_lower_case_names(#[case] value: &str, #[case] expected: Option<&[&str]>) {
+        let cfg = VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://x\"\n[lines]\nplugins = {value}\n"));
+        assert_eq!(cfg.ok().map(|c| c.lines.plugins), expected.map(|e| e.iter().map(|p| p.to_string()).collect()));
     }
 
     #[test]

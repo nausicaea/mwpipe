@@ -31,7 +31,7 @@ use crate::util::{Result, file_name, game_path, resolve_ci, sorted_dir, walk_fil
 use records::read_load_order;
 
 pub use jobs::{ReferenceHashes, make_jobs, report, report_macros};
-pub use plan::{Plan, plan};
+pub use plan::{Plan, plan, unknown_plugins};
 
 /// A directory below Sound/Vo/AIV, as lower-case parts. A target adds the info ID as the last part.
 pub type Dir = Vec<String>;

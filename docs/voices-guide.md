@@ -65,6 +65,26 @@ Up to mwpipe 1.11, the directory of a source had the name of the plugin (`Genera
 and gocoverify took these `data=` entries for plugins. The next `run`, `voices` or `voices import` adds `.voices`
 to the names of these directories and changes the `data=` entries.
 
+### Make the lines of some plugins first
+
+To make the lines of some sources only, list their plugins in `plugins` in `[lines]`. The source of a line is
+the plugin that adds the line first (see above). For example:
+
+```toml
+[lines]
+plugins = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
+```
+
+- The names are the file names of the plugins in `openmw.cfg`. Upper and lower case are the same.
+- The step stops if a name is not the source of a dialogue line in the load order. A wrong name would select no
+  lines.
+- The estimate of a dry run gives only the listed sources. Use it with `scripts/voices-cost.sh` to see the cost of
+  these plugins.
+- `GeneratedVoices/` then has only the files of the listed sources. The step removes the files of the other
+  sources, but their audio stays in the cache: when you add a plugin to the list again, the step copies its files
+  from the cache and does not send them to the server again.
+- To make all sources, remove `plugins`, or add the other plugins to the list.
+
 ### Estimate the time and the cost
 
 The log of the step gives the files, texts and characters for each source. A text can be the audio of many
@@ -102,6 +122,8 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 - `greetings_only = true` in `[lines]`: only the greetings. VoV's greetings-only mode needs no more. Set `false`
   to make all lines.
 - `player_ranks = false` in `[lines]`: no files for each rank of the player (see below).
+- `plugins` in `[lines]` is not set: the step makes the lines of all sources. See
+  [Make the lines of some plugins first](#make-the-lines-of-some-plugins-first).
 - `model = "omnivoice-cpp-hq"` in `[tts]`: OmniVoice HQ, the model that gave the closest voices in listening
   tests (Dark Elf and Khajiit men). It needs about 13 s for one line on an AMD RX 6600 (Vulkan) and about 32 s on
   an Apple M4. `qwen3-tts-llamacpp` (Qwen3-TTS) needs 3 to 5 s, but its voices are less close.

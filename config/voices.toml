@@ -38,6 +38,10 @@ player_ranks = false       # true: a file for each rank of the player for lines 
 limit = 100                # the most texts that one run makes (0: no limit). For a test, for example 50:
                            # one line of each voice first, then a sample of all sources. The run measures
                            # the rate for the estimate of the time. The next run continues from the cache.
+# plugins = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
+                           # make only the lines of these sources (the plugin that adds a line first). Not
+                           # set: all sources. The files of the other sources go away; their audio stays in
+                           # the cache
 
 # The voice for each race and sex. The race is the race ID in lower case ("dark elf", "high elf", "wood elf",
 # "khajiit", "argonian", "breton", "imperial", "nord", "orc", "redguard", and the IDs of races from mods). The
