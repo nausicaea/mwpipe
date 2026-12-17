@@ -173,6 +173,79 @@ only the text of these lines.
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 The design is in [docs/design/voices.md](design/voices.md).
 
+## LocalAI on a rented GPU
+
+You can rent a GPU for LocalAI, for example a pod on RunPod. The pod has a public URL. Thus you must make sure
+that only your accounts can use LocalAI. Use the image `ghcr.io/nausicaea/mwpipe-localai` (from
+`docker/localai/`) for this. It is the LocalAI image with a guard script before the entrypoint.
+
+LocalAI makes the first account that registers the admin, also when registration needs an invite. On a new
+database, a stranger could register first. The guard script prevents this. Before LocalAI accepts connections
+from other computers, the script does these steps:
+
+1. It stops if `BOOTSTRAP_ADMIN_EMAIL` or `BOOTSTRAP_ADMIN_PASSWORD` is empty, not valid, or the text of a
+   RunPod secret that does not exist.
+2. It starts LocalAI on `127.0.0.1` only, with user authentication (`LOCALAI_AUTH=true`) and registration by
+   invite only (`LOCALAI_REGISTRATION_MODE=invite`).
+3. If LocalAI has no users, it registers the admin account with this email and password.
+4. It signs in with this email and password. If the account is not an admin, it stops.
+5. It starts LocalAI again on `LOCALAI_ADDRESS` (default `0.0.0.0:8080`), without the two variables.
+
+Each start takes some seconds more because of these steps. On the first start, LocalAI also downloads the
+models of `LOCALAI_MODELS`. If this takes more than 30 minutes, increase `LOCALAI_GUARD_TIMEOUT` (seconds).
+
+### Procedure: prepare the RunPod template
+
+1. In the RunPod console, open **Secrets**.
+2. Make the secret `localai_admin_email` with the email address of the admin account.
+3. Make the secret `localai_admin_password` with the output of `openssl rand -base64 32`. The script accepts
+   only letters, digits and `+/=._~-`, and 20 characters or more.
+4. Make a pod template with these settings:
+   - Container image: `ghcr.io/nausicaea/mwpipe-localai:<tag>` (for example `v5.2.0-gpu-nvidia-cuda-12`).
+   - HTTP port: `8080`. Do not expose other ports. Do not start SSH or Jupyter.
+   - Volume: a pod volume (not a network volume) at `/data`. The user database of LocalAI is a SQLite file,
+     and SQLite is not reliable on a network file system.
+   - Environment variables:
+
+     ```text
+     BOOTSTRAP_ADMIN_EMAIL={{ RUNPOD_SECRET_localai_admin_email }}
+     BOOTSTRAP_ADMIN_PASSWORD={{ RUNPOD_SECRET_localai_admin_password }}
+     LOCALAI_MODELS=omnivoice-cpp-hq
+     LOCALAI_MODELS_PATH=/data/models
+     LOCALAI_BACKENDS_PATH=/data/backends
+     LOCALAI_CONFIG_DIR=/data/configuration
+     LOCALAI_DATA_PATH=/data/state
+     LOCALAI_ADDONS_ENABLED=false
+     ```
+
+5. Keep the template private.
+
+Put all data folders under `/data`. The entrypoint of LocalAI gives `/data` to the user of LocalAI (uid
+10001). LocalAI cannot write to a volume at another path, and then it does not start.
+
+### Procedure: make the key for mwpipe
+
+The admin account has all permissions. Do not give its password or its keys to mwpipe.
+
+1. Start the pod. Wait until the log shows `localai-guard: starting LocalAI on 0.0.0.0:8080`.
+2. Open `https://<pod-id>-8080.proxy.runpod.net` and sign in with the admin account.
+3. Make an invite link, and register the account `mwpipe` with it. This account has the role `user`: it can
+   make speech and voice profiles, but it cannot change models, backends or settings.
+4. Sign in as `mwpipe`, and make an API key on the **API keys** page.
+5. Put the key in `secrets/tts_api_key`, and set the endpoint in `config/voices.toml`:
+
+   ```toml
+   [tts]
+   endpoint = "https://<pod-id>-8080.proxy.runpod.net/v1"
+   ```
+
+If the log shows `the email and password of BOOTSTRAP_ADMIN_* are not those of an admin account`, the pod does
+not start LocalAI for other computers. Examine the secrets. If they are correct, another person registered first
+on an old database: remove `/data/state/database.db`, and start the pod again.
+
+Stop the pod when the step is complete. RunPod charges for a pod while it runs. To compare the cost of GPUs,
+use `scripts/voices-cost.sh` (see [Estimate the time and the cost](#estimate-the-time-and-the-cost)).
+
 ## Original voices
 
 The voice `original` (the default of the example `voices.toml`) makes the new lines sound like the voice
