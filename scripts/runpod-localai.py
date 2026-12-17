@@ -26,6 +26,7 @@ import argparse
 import datetime
 import getpass
 import json
+import logging
 import os
 import re
 import secrets
@@ -46,15 +47,12 @@ TIMEOUT = float(os.environ.get("RUNPOD_LOCALAI_TIMEOUT", "3600"))  # seconds unt
 KEY_FILE = Path(os.environ.get("TTS_KEY_FILE", ROOT / "secrets" / "tts_api_key"))
 CONFIG = Path(os.environ.get("VOICES_CONFIG", ROOT / "config" / "voices.toml"))
 ENDPOINT = re.compile(r'^\s*endpoint\s*=\s*"https://[a-z0-9]*-8080\.proxy\.runpod\.net/v1"', re.MULTILINE)
+LOG = logging.getLogger("runpod-localai")
 CAPACITY = re.compile(r"no longer any instances|not available|no available|capacity|could not be placed", re.I)
 
 
 class Stop(Exception):
     """An error that stops the script with its message."""
-
-
-def log(message: str) -> None:
-    print(f"runpod-localai: {message}", file=sys.stderr, flush=True)
 
 
 class Answer:
@@ -94,6 +92,7 @@ class Answer:
 
 
 def request(method: str, url: str, body=None, headers: dict | None = None) -> Answer:
+    """Send an HTTP request with an optional JSON body, and return the answer. A network error gives status 0."""
     data = None if body is None else json.dumps(body).encode()
     all_headers = {"Accept": "application/json", **(headers or {})}
     if data is not None:
@@ -109,6 +108,8 @@ def request(method: str, url: str, body=None, headers: dict | None = None) -> An
 
 
 class RunPod:
+    """The RunPod API v2. Only these requests get the RunPod key."""
+
     def __init__(self, key: str):
         self._headers = {"Authorization": f"Bearer {key}"}
 
@@ -132,7 +133,6 @@ class Session:
         return answer
 
 
-# -- 1. the pod --------------------------------------------------------------------------------------------------
 
 def retry_later(answer: Answer) -> bool:
     """True if no GPU is free (400 with that reason) or RunPod had a short failure."""
@@ -142,7 +142,8 @@ def retry_later(answer: Answer) -> bool:
 
 
 def wait_for_queue(runpod: RunPod, queued: str) -> str:
-    log(f"no GPU is free: the pod waits in the queue of RunPod (queued pod {queued})")
+    """Wait until RunPod deploys the queued pod, and return the ID of the pod."""
+    LOG.info(f"no GPU is free: the pod waits in the queue of RunPod (queued pod {queued})")
     while True:
         answer = runpod("GET", f"/v2/queued-pods/{queued}")
         if answer.status != 200:
@@ -156,6 +157,7 @@ def wait_for_queue(runpod: RunPod, queued: str) -> str:
 
 
 def make_pod(args, runpod: RunPod) -> str:
+    """Make a pod from the template and return its ID. Wait in the queue or try again if --wait says so."""
     mounts: dict = {"persistent": {"size": args.volume, "path": "/data"}}
     centers: list = []
     if args.network_volume:
@@ -185,23 +187,23 @@ def make_pod(args, runpod: RunPod) -> str:
         answer = runpod("POST", "/v2/pods", body)
         if answer.status == 201 and answer.get("id"):
             pod = answer.get("id")
-            log(f"made the pod {pod} ({args.gpu}, {args.cloud}, {answer.get('dataCenterId', default='?')})")
+            LOG.info(f"made the pod {pod} ({args.gpu}, {args.cloud}, {answer.get('dataCenterId', default='?')})")
             return pod
         if answer.status == 202 and answer.get("id"):
             pod = wait_for_queue(runpod, answer.get("id"))
-            log(f"RunPod made the pod {pod}")
+            LOG.info(f"RunPod made the pod {pod}")
             return pod
         if args.wait and args.cloud == "COMMUNITY" and retry_later(answer):
-            log(f"no {args.gpu} is free on Community Cloud: next try in {RETRY:g} seconds")
+            LOG.info(f"no {args.gpu} is free on Community Cloud: next try in {RETRY:g} seconds")
             time.sleep(RETRY)
             continue
         raise Stop(f"RunPod did not make the pod (HTTP {answer.status}): {answer.reason()}")
 
 
-# -- 2. wait for LocalAI ---------------------------------------------------------------------------------------
 
 def wait_for_localai(base: str, pod: str) -> None:
-    log(f"waiting for LocalAI on {base} (the first start downloads the models: about 10 minutes)")
+    """Wait until LocalAI accepts connections with user authentication and an admin account (the guard is done)."""
+    LOG.info(f"waiting for LocalAI on {base} (the first start downloads the models: about 10 minutes)")
     start = time.monotonic()
     while True:
         answer = request("GET", f"{base}/api/auth/status")
@@ -215,9 +217,9 @@ def wait_for_localai(base: str, pod: str) -> None:
         time.sleep(INTERVAL)
 
 
-# -- 3. the account mwpipe and its key --------------------------------------------------------------------------
 
 def make_key(base: str, email: str, password: str) -> str:
+    """Make the account mwpipe (role user) again with the admin account, and return a new API key of it."""
     admin = Session(base)
     answer = admin("POST", "/api/auth/login", {"email": email, "password": password})
     if answer.status != 200:
@@ -234,7 +236,7 @@ def make_key(base: str, email: str, password: str) -> str:
             answer = admin("DELETE", f"/api/auth/admin/users/{user.get('id')}")
             if answer.status != 200:
                 raise Stop(f"cannot remove the old account {USER_EMAIL} (HTTP {answer.status}): {answer.reason()}")
-            log(f"removed the old account {USER_EMAIL} and its API keys")
+            LOG.info(f"removed the old account {USER_EMAIL} and its API keys")
 
     answer = admin("POST", "/api/auth/admin/invites", {"expiresInHours": 1})
     if answer.status != 201 or not answer.get("code"):
@@ -253,9 +255,9 @@ def make_key(base: str, email: str, password: str) -> str:
     return answer.get("key")
 
 
-# -- 4. check the key, and write it -----------------------------------------------------------------------------
 
 def write_key(name: str, key: str) -> None:
+    """Write the line NAME=key to the key file (mode 600). The other lines stay."""
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     old = KEY_FILE.read_text().splitlines() if KEY_FILE.exists() else []
     lines = [line for line in old if line.split("=", 1)[0].strip() != name or "=" not in line]
@@ -264,23 +266,24 @@ def write_key(name: str, key: str) -> None:
     with os.fdopen(fd, "w") as file:
         file.write("\n".join(lines) + "\n")
     os.chmod(KEY_FILE, 0o600)
-    log(f"wrote the key of {name} to {KEY_FILE}")
+    LOG.info(f"wrote the key of {name} to {KEY_FILE}")
 
 
 def write_endpoint(name: str, endpoint: str) -> None:
+    """Write the endpoint to voices.toml if it has exactly one endpoint on proxy.runpod.net, else log it."""
     text = CONFIG.read_text() if CONFIG.is_file() else ""
     if len(ENDPOINT.findall(text)) == 1:
         CONFIG.write_text(ENDPOINT.sub(lambda _: f'endpoint = "{endpoint}"', text))
-        log(f"wrote the endpoint {endpoint} to {CONFIG}")
+        LOG.info(f"wrote the endpoint {endpoint} to {CONFIG}")
     else:
-        log(f'set the endpoint of the server {name} in {CONFIG}: endpoint = "{endpoint}"')
+        LOG.info(f'set the endpoint of the server {name} in {CONFIG}: endpoint = "{endpoint}"')
     if not re.search(rf'^\s*name\s*=\s*"{re.escape(name)}"', text, re.MULTILINE):
-        log(f'the server needs name = "{name}" in voices.toml ([tts] or [[tts.servers]])')
+        LOG.info(f'the server needs name = "{name}" in voices.toml ([tts] or [[tts.servers]])')
 
 
-# -- the arguments ----------------------------------------------------------------------------------------------
 
 def hours(text: str) -> float:
+    """A number of hours more than 0 (argparse type)."""
     value = float(text)
     if not value > 0:
         raise ValueError(text)
@@ -288,6 +291,7 @@ def hours(text: str) -> float:
 
 
 def parse_args(argv: list[str]):
+    """Parse and check the arguments. An error stops the script with exit code 2 before any request."""
     parser = argparse.ArgumentParser(
         prog="runpod-localai.py",
         description="Make a LocalAI pod on RunPod for the voices step, and make the key of mwpipe for it.",
@@ -336,6 +340,7 @@ def parse_args(argv: list[str]):
 
 
 def runpod_key() -> str:
+    """The RunPod API key from RUNPOD_API_KEY or secrets/runpod_api_key."""
     key = os.environ.pop("RUNPOD_API_KEY", "").strip()
     file = ROOT / "secrets" / "runpod_api_key"
     if not key and file.is_file():
@@ -346,6 +351,7 @@ def runpod_key() -> str:
 
 
 def admin_account() -> tuple[str, str]:
+    """The email and the password of the LocalAI admin from the environment, else from a prompt."""
     email = os.environ.pop("LOCALAI_ADMIN_EMAIL", "")
     password = os.environ.pop("LOCALAI_ADMIN_PASSWORD", "")
     try:
@@ -362,6 +368,8 @@ def admin_account() -> tuple[str, str]:
 
 
 def main(argv: list[str]) -> int:
+    """Do the steps of the script, and return the exit code."""
+    logging.basicConfig(format="%(name)s: %(message)s", level=logging.INFO)
     args = parse_args(argv)
     try:
         runpod = RunPod(runpod_key())
@@ -376,10 +384,10 @@ def main(argv: list[str]) -> int:
         models = ", ".join(m.get("id", "?") for m in answer.get("data", default=[]) if isinstance(m, dict))
         write_key(args.name, key)
         write_endpoint(args.name, f"{base}/v1")
-        log(f"LocalAI on the pod {pod} is ready. Models: {models}")
+        LOG.info(f"LocalAI on the pod {pod} is ready. Models: {models}")
         return 0
     except Stop as err:
-        log(str(err))
+        LOG.error("%s", err)
         return 1
     except KeyboardInterrupt:
         return 130

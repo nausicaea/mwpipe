@@ -33,6 +33,7 @@ Needs Python 3.9 or later, and no other packages.
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import platform
 import shutil
@@ -58,6 +59,7 @@ MODELS = {
 }
 DEFAULT_SELECTION = ["qwen3"]
 CHUNK = 1 << 20
+LOG = logging.getLogger("import-voicedesign-models")
 
 DONE = """
 Done. Restart LocalAI if the new models do not show in the model list.
@@ -109,16 +111,19 @@ def download(url: str, dest: Path, tries: int = 3) -> None:
         except (urllib.error.URLError, OSError) as err:
             if attempt == tries:
                 raise Stop(f"cannot download {url}: {err}") from None
-        print(f"  download stopped, try {attempt + 1} of {tries}", file=sys.stderr)
+        LOG.warning("the download stopped: try %d of %d", attempt + 1, tries)
         time.sleep(2 * attempt)
 
 
 def yaml_text(backend: str, name: str, model_path: str) -> str:
+    """The LocalAI model config of a model for the audio-cpp backend."""
     return (f"backend: {backend}\nknown_usecases:\n    - tts\nname: {name}\noptions:\n    - backend:best\n"
             f"parameters:\n    model: {model_path}\n")
 
 
 def main(argv: list[str]) -> int:
+    """Download the selected models and write their configs, and return the exit code."""
+    logging.basicConfig(format="%(name)s: %(message)s", level=logging.INFO)
     parser = argparse.ArgumentParser(
         prog="import-voicedesign-models.py",
         description=__doc__.split("\n\n", 1)[1].split("\nUsage:", 1)[0].strip(),
@@ -168,7 +173,7 @@ def main(argv: list[str]) -> int:
                 yaml.write_text(yaml_text(args.backend, name, model_path))
                 print(f"  Config written: {yaml}")
     except Stop as err:
-        print(f"ERROR: {err}", file=sys.stderr)
+        LOG.error("%s", err)
         return 1
     except KeyboardInterrupt:
         return 130

@@ -17,20 +17,25 @@ Needs Python 3.9 or later, and no other packages.
 from __future__ import annotations
 
 import argparse
+import logging
 import re
 import sys
 
 LINE = re.compile(r"voices: ((rate|estimate):.*)$")
 HOURS = re.compile(r"(\d+(?:\.\d+)?) hours\b")
+LOG = logging.getLogger("voices-cost")
 
 
 def price(text: str) -> float:
+    """A price: a number without a sign (argparse type)."""
     if not re.fullmatch(r"\d+(\.\d*)?|\.\d+", text):
         raise ValueError(text)
     return float(text)
 
 
 def main(argv: list[str]) -> int:
+    """Print the rate and each estimate line with its cost, and return the exit code."""
+    logging.basicConfig(format="%(name)s: %(message)s", level=logging.INFO)
     parser = argparse.ArgumentParser(
         prog="voices-cost.py",
         description="Calculate the cost of the voices step from the estimate in the log of mwpipe.",
@@ -42,14 +47,14 @@ def main(argv: list[str]) -> int:
     try:
         stream = sys.stdin if args.log == "-" else open(args.log, encoding="utf-8", errors="replace")
     except OSError as err:
-        print(f"voices-cost.py: cannot read {args.log}: {err.strerror}", file=sys.stderr)
+        LOG.error("cannot read %s: %s", args.log, err.strerror)
         return 1
     found = missing = False
     with stream:
         for line in stream:
             line = line.rstrip("\n")
             if "no estimate of the time" in line:
-                print(line.split("voices: ", 1)[-1], file=sys.stderr)
+                LOG.warning("%s", line.split("voices: ", 1)[-1])
                 missing = True
                 continue
             match = LINE.search(line)
@@ -66,7 +71,7 @@ def main(argv: list[str]) -> int:
     if found:
         return 0
     if not missing:
-        print("No estimate in the log.", file=sys.stderr)
+        LOG.error("no estimate in the log")
     return 1
 
 
