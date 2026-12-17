@@ -38,6 +38,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 USER_EMAIL = "mwpipe@mwpipe.invalid"
+# The proxy of RunPod (Cloudflare, error 1010) refuses the default User-Agent of urllib with HTTP 403.
+USER_AGENT = "mwpipe-runpod-localai"
 # The settings below are for tests.
 API = os.environ.get("RUNPOD_API_URL", "https://api.runpod.io")
 LOCALAI_URL = os.environ.get("LOCALAI_URL", "https://{pod}-8080.proxy.runpod.net")
@@ -94,7 +96,7 @@ class Answer:
 def request(method: str, url: str, body=None, headers: dict | None = None) -> Answer:
     """Send an HTTP request with an optional JSON body, and return the answer. A network error gives status 0."""
     data = None if body is None else json.dumps(body).encode()
-    all_headers = {"Accept": "application/json", **(headers or {})}
+    all_headers = {"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
     if data is not None:
         all_headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=all_headers)
@@ -205,6 +207,7 @@ def wait_for_localai(base: str, pod: str) -> None:
     """Wait until LocalAI accepts connections with user authentication and an admin account (the guard is done)."""
     LOG.info(f"waiting for LocalAI on {base} (the first start downloads the models: about 10 minutes)")
     start = time.monotonic()
+    last = None
     while True:
         answer = request("GET", f"{base}/api/auth/status")
         if answer.status == 200:
@@ -212,6 +215,11 @@ def wait_for_localai(base: str, pod: str) -> None:
                 raise Stop(f"LocalAI on {base} has no user authentication: stop the pod")
             if answer.get("hasUsers") is True:
                 return
+        if answer.status != last:
+            # each new answer once, so that a refusal does not look like a slow start
+            text = "no connection" if answer.status == 0 else f"HTTP {answer.status}"
+            LOG.info(f"LocalAI is not ready: {text}{': ' + answer.reason() if answer.reason() else ''}")
+            last = answer.status
         if time.monotonic() - start >= TIMEOUT:
             raise Stop(f"LocalAI did not start in {TIMEOUT:g} seconds: look at the log of the pod {pod}")
         time.sleep(INTERVAL)

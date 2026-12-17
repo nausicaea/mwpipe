@@ -640,7 +640,7 @@ impl FakeHttp {
                 reader.read_line(&mut line).unwrap();
                 let mut parts = line.split_whitespace();
                 let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
-                let (mut length, mut cookie, mut auth) = (0, String::new(), String::new());
+                let (mut length, mut cookie, mut auth, mut agent) = (0, String::new(), String::new(), String::new());
                 loop {
                     let mut header = String::new();
                     reader.read_line(&mut header).unwrap();
@@ -653,6 +653,7 @@ impl FakeHttp {
                         "content-length" => length = value.trim().parse().unwrap_or(0),
                         "cookie" => cookie = format!("[{}] ", value.trim()),
                         "authorization" => auth = format!("[{}] ", value.trim()),
+                        "user-agent" => agent = value.trim().to_string(),
                         _ => {}
                     }
                 }
@@ -661,6 +662,8 @@ impl FakeHttp {
                 let route = format!("{method} {path}");
                 log.lock().unwrap().push(format!("{route} {cookie}{auth}{}", String::from_utf8_lossy(&body)));
                 let (code, answer) = match table.get_mut(&route) {
+                    // as the proxy of RunPod (Cloudflare, error 1010)
+                    _ if agent.starts_with("Python-urllib") => (403, CLOUDFLARE_1010.to_string()),
                     Some(list) if list.len() > 1 => list.pop_front().unwrap(),
                     Some(list) => list[0].clone(),
                     None => (404, r#"{"error":"not found"}"#.to_string()),
@@ -685,6 +688,9 @@ impl FakeHttp {
         self.requests.lock().unwrap().clone()
     }
 }
+
+/// The answer of the proxy of RunPod to the default User-Agent of urllib.
+const CLOUDFLARE_1010: &str = r#"{"title":"Error 1010: Access denied","status":403,"detail":"The site owner has blocked access based on your browser's signature."}"#;
 
 /// The answers of the fake RunPod API (/runpod) and LocalAI on the pod abc123 (/abc123).
 const POD_ANSWERS: &[(&str, u16, &str)] = &[
@@ -873,6 +879,7 @@ fn runpod_localai_sets_up_an_existing_pod_without_a_new_one() {
 #[case::no_gpu_free(&["--template", "t", "G"], &[("POST /runpod/v2/pods", 400, BUSY)], "no longer any instances", 1)]
 #[case::bad_template(&["--template", "t", "G"], &[("POST /runpod/v2/pods", 404, r#"{"detail":"template not found: \"t\"","status":404,"title":"Not Found"}"#)], "template not found", 1)]
 #[case::open_localai(&["--pod", "abc123"], &[("GET /abc123/api/auth/status", 200, r#"{"authEnabled":false,"hasUsers":false}"#)], "no user authentication", 1)]
+#[case::refused_by_the_proxy(&["--pod", "abc123"], &[("GET /abc123/api/auth/status", 403, CLOUDFLARE_1010)], "LocalAI is not ready: HTTP 403: The site owner has blocked access", 1)]
 #[case::not_started(&["--pod", "abc123"], &[("GET /abc123/api/auth/status", 0, "")], "did not start", 1)]
 #[case::not_admin(&["--pod", "abc123"], &[("POST /abc123/api/auth/login", 200, r#"{"user":{"role":"user"}}"#)], "is not an admin", 1)]
 #[case::wrong_password(&["--pod", "abc123"], &[("POST /abc123/api/auth/login", 401, r#"{"error":"invalid email or password"}"#)], "invalid email or password", 1)]
