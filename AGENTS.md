@@ -42,7 +42,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `tests.rs` in a module folder | The unit tests of that module. |
 | `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `compose.yaml`, the `Dockerfile` and the workflows. |
 | `docker/localai/` | The LocalAI image for a rented GPU: `localai-guard.sh` makes or checks the admin account before LocalAI accepts connections (ADR-0015). |
-| `scripts/` | Scripts for the user on the host (`voices-cost.sh`: the cost from the estimate of the voices step; `import-voicedesign-models.sh` and `voice-designer.html`: the designed voices). |
+| `scripts/` | Scripts for the user on the host (`voices-cost.sh`: the cost from the estimate of the voices step; `runpod-localai.sh`: a LocalAI pod on RunPod and the key of mwpipe for it; `import-voicedesign-models.sh` and `voice-designer.html`: the designed voices). |
 | `data/` | Files that the binary contains (Lumenaire defaults, fallback keys, the pin of the mlox rules). |
 | `modlists/`, `config/` | The mod lists of the maintainer and the example configuration. |
 

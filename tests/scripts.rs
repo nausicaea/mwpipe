@@ -103,9 +103,13 @@ impl Wrapper {
 
 #[test]
 fn scripts_have_valid_syntax() {
-    for script in
-        ["mwpipe.sh", "docker/fetch-gitlab-tool.sh", "docker/update-tool-hashes.sh", "docker/localai/localai-guard.sh"]
-    {
+    for script in [
+        "mwpipe.sh",
+        "docker/fetch-gitlab-tool.sh",
+        "docker/update-tool-hashes.sh",
+        "docker/localai/localai-guard.sh",
+        "scripts/runpod-localai.sh",
+    ] {
         let output = Command::new("sh").arg("-n").arg(root(script)).output().unwrap();
         assert!(output.status.success(), "{script}: {}", stderr(&output));
     }
@@ -495,6 +499,201 @@ fn voices_cost_multiplies_the_hours(
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.lines().all(|l| l.starts_with("rate:") || l.starts_with("estimate:")), "{stdout}");
     assert!(stdout.contains(expected), "{stdout}");
+}
+
+// -- scripts/runpod-localai.sh ------------------------------------------------------------------------
+
+/// The answers of the fake RunPod API and LocalAI: "METHOD path" -> (HTTP status, body).
+const POD_ANSWERS: &[(&str, &str, &str)] = &[
+    ("POST v2/pods", "201", r#"{"id":"abc123","dataCenterId":"EU-RO-1"}"#),
+    ("GET v2/queued-pods/q1", "200", r#"{"id":"q1","status":"DEPLOYED","podId":"abc123"}"#),
+    ("GET v2/network-volumes/nv1", "200", r#"{"id":"nv1","dataCenter":"EUR-IS-1"}"#),
+    ("GET api/auth/status", "200", r#"{"authEnabled":true,"hasUsers":true}"#),
+    ("POST api/auth/login", "200", r#"{"user":{"role":"admin"}}"#),
+    (
+        "GET api/auth/admin/users",
+        "200",
+        r#"{"users":[{"id":"u1","email":"mwpipe@mwpipe.invalid"},{"id":"a1","email":"owner@example.test"}]}"#,
+    ),
+    ("DELETE api/auth/admin/users/u1", "200", r#"{"message":"user deleted"}"#),
+    ("POST api/auth/admin/invites", "201", r#"{"code":"INVITE"}"#),
+    ("POST api/auth/register", "201", r#"{"user":{"role":"user"}}"#),
+    ("POST api/auth/api-keys", "201", r#"{"key":"lai-NEWKEY"}"#),
+    ("GET v1/models", "200", r#"{"data":[{"id":"omnivoice-cpp-hq"}]}"#),
+];
+
+const OLD_CONFIG: &str = "[tts]\nendpoint = \"https://old111-8080.proxy.runpod.net/v1\"\nname = \"runpod\"\n";
+
+/// Run scripts/runpod-localai.sh with a fake curl. `changed` replaces answers of POD_ANSWERS (an empty status
+/// removes the answer; a route that ends with " once" gives its answer to the first request only). Return the output, the requests ("METHOD host/path body") and the directory.
+fn runpod_localai(args: &[&str], changed: &[(&str, &str, &str)]) -> (Output, String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, answers) = (dir.path().join("bin"), dir.path().join("answers"));
+    fs::create_dir_all(&answers).unwrap();
+    for (route, code, body) in POD_ANSWERS.iter().chain(changed) {
+        let file = answers.join(route.replace('/', "_").replace(" once", ".once"));
+        if code.is_empty() {
+            let _ = fs::remove_file(file);
+        } else {
+            fs::write(file, format!("{code}\n{body}")).unwrap();
+        }
+    }
+    executable(
+        &bin.join("curl"),
+        "#!/bin/sh\nmethod=GET out=/dev/null url= body=\nwhile [ $# -gt 0 ]; do case $1 in\n\
+         -X) method=$2; shift 2;; -o) out=$2; shift 2;; -w|-m|-b|-c|-H) shift 2;;\n\
+         --data-binary) body=$(cat); shift 2;; -*) shift;; *) url=$1; shift;; esac; done\n\
+         host=${url#https://}; path=${host#*/}; host=${host%%/*}\n\
+         printf '%s %s/%s %s\\n' \"$method\" \"$host\" \"$path\" \"$body\" >> \"$FAKE_DIR/requests\"\n\
+         file=\"$FAKE_DIR/answers/$method $(printf %s \"$path\" | tr / _)\"\n\
+         [ -f \"$file.once\" ] && { mv \"$file.once\" \"$FAKE_DIR/used\"; file=$FAKE_DIR/used; }\n\
+         [ -f \"$file\" ] || { printf '{\"error\":\"not found\"}' > \"$out\"; printf 404; exit 0; }\n\
+         tail -n +2 \"$file\" > \"$out\"; head -n 1 \"$file\" | tr -d '\\n'\n",
+    );
+    fs::write(dir.path().join("keys"), "other=x\nrunpod=OLDKEY\n").unwrap();
+    fs::write(dir.path().join("voices.toml"), OLD_CONFIG).unwrap();
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (fake, keys, config) = (path(""), path("keys"), path("voices.toml"));
+    let env = [
+        ("FAKE_DIR", fake.as_str()),
+        ("TTS_KEY_FILE", keys.as_str()),
+        ("VOICES_CONFIG", config.as_str()),
+        ("RUNPOD_API_KEY", "rp-SECRETKEY"),
+        ("LOCALAI_ADMIN_EMAIL", "owner@example.test"),
+        ("LOCALAI_ADMIN_PASSWORD", PASSWORD),
+        ("RUNPOD_LOCALAI_INTERVAL", "0"),
+        ("RUNPOD_LOCALAI_RETRY", "0"),
+        ("RUNPOD_LOCALAI_TIMEOUT", "0"),
+    ];
+    let output = sh(&root("scripts/runpod-localai.sh"), args, &bin, &env, None);
+    let requests = fs::read_to_string(dir.path().join("requests")).unwrap_or_default();
+    (output, requests, dir)
+}
+
+/// The JSON body of the first request to `route` ("METHOD host/path").
+fn request_body(requests: &str, route: &str) -> serde_json::Value {
+    let line = requests.lines().find(|l| l.starts_with(&format!("{route} "))).unwrap_or_else(|| panic!("{requests}"));
+    serde_json::from_str(&line[route.len() + 1..]).unwrap()
+}
+
+#[test]
+fn runpod_localai_makes_a_pod_and_a_new_key_for_mwpipe() {
+    let (output, requests, dir) = runpod_localai(&["--template", "tpl1", "NVIDIA RTX A4000"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let pod = request_body(&requests, "POST api.runpod.io/v2/pods");
+    assert_eq!(pod["templateId"], "tpl1");
+    assert_eq!(pod["gpu"], serde_json::json!({"id": "NVIDIA RTX A4000", "count": 1}));
+    assert_eq!(pod["cloud"], "COMMUNITY");
+    assert_eq!(pod["mounts"], serde_json::json!({"persistent": {"size": 20, "path": "/data"}}));
+    assert_eq!(pod["restarts"]["policy"], "ON_FAILURE");
+    assert!(pod.get("queue").is_none() && pod.get("stopAt").is_none(), "{pod}");
+    let localai: Vec<&str> = requests
+        .lines()
+        .filter(|l| l.contains("abc123-8080.proxy.runpod.net/"))
+        .map(|l| l.split(' ').take(2).collect::<Vec<_>>()[1].trim_start_matches("abc123-8080.proxy.runpod.net/"))
+        .collect();
+    let expected = [
+        "api/auth/status",
+        "api/auth/login",
+        "api/auth/admin/users",
+        "api/auth/admin/users/u1",
+        "api/auth/admin/invites",
+        "api/auth/register",
+        "api/auth/api-keys",
+        "v1/models",
+    ];
+    assert_eq!(localai, expected);
+    let register = request_body(&requests, "POST abc123-8080.proxy.runpod.net/api/auth/register");
+    assert_eq!((&register["email"], &register["inviteCode"]), (&"mwpipe@mwpipe.invalid".into(), &"INVITE".into()));
+    assert_eq!(register["password"].as_str().map(str::len), Some(64));
+    assert_eq!(fs::read_to_string(dir.path().join("keys")).unwrap(), "other=x\nrunpod=lai-NEWKEY\n");
+    let config = fs::read_to_string(dir.path().join("voices.toml")).unwrap();
+    assert_eq!(config, OLD_CONFIG.replace("old111", "abc123"));
+    // no secret on the terminal, and the RunPod key not in a request body
+    let all = format!("{}{}", String::from_utf8_lossy(&output.stdout), stderr(&output));
+    for secret in ["lai-NEWKEY", "rp-SECRETKEY", PASSWORD, "INVITE"] {
+        assert!(!all.contains(secret), "{all}");
+    }
+    assert!(!requests.contains("rp-SECRETKEY"), "{requests}");
+}
+
+#[rstest]
+#[case::queue_on_secure(&["--cloud", "SECURE", "--wait"], &[("POST v2/pods", "202", r#"{"id":"q1"}"#)], r#"{}"#, "")]
+#[case::network_volume(&["--cloud", "SECURE", "--network-volume", "nv1", "--stop-after", "1.5"], &[], "", "EUR-IS-1")]
+fn runpod_localai_waits_in_the_queue_or_uses_a_network_volume(
+    #[case] args: &[&str],
+    #[case] changed: &[(&str, &str, &str)],
+    #[case] queue: &str,
+    #[case] center: &str,
+) {
+    let mut all = vec!["--template", "tpl1"];
+    all.extend(args);
+    all.push("NVIDIA RTX A4000");
+    let (output, requests, _dir) = runpod_localai(&all, changed);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let pod = request_body(&requests, "POST api.runpod.io/v2/pods");
+    assert_eq!(pod["cloud"], "SECURE");
+    if queue.is_empty() {
+        assert!(pod.get("queue").is_none() && pod["stopAt"].is_string(), "{pod}");
+        assert_eq!(pod["mounts"]["network"][0], serde_json::json!({"volumeId": "nv1", "path": "/data"}));
+        assert_eq!(pod["dataCenterIds"], serde_json::json!([center]));
+    } else {
+        assert_eq!(pod["queue"], serde_json::from_str::<serde_json::Value>(queue).unwrap());
+        assert!(pod.get("restarts").is_none(), "{pod}");
+        assert!(requests.contains("GET api.runpod.io/v2/queued-pods/q1"), "{requests}");
+    }
+    assert!(requests.contains("abc123-8080.proxy.runpod.net/v1/models"), "{requests}");
+}
+
+#[rstest]
+#[case::community_tries_again(&["--wait"], 2, true)]
+#[case::community_without_wait(&[], 1, false)]
+#[case::secure_without_queue(&["--cloud", "SECURE"], 1, false)]
+fn runpod_localai_tries_again_when_no_community_gpu_is_free(
+    #[case] args: &[&str],
+    #[case] tries: usize,
+    #[case] success: bool,
+) {
+    let busy = ("POST v2/pods once", "400", r#"{"detail":"There are no longer any instances available","status":400}"#);
+    let mut all = vec!["--template", "tpl1"];
+    all.extend(args);
+    all.push("NVIDIA RTX A4000");
+    let (output, requests, _dir) = runpod_localai(&all, &[busy]);
+    assert_eq!(output.status.success(), success, "{}", stderr(&output));
+    assert_eq!(requests.matches("POST api.runpod.io/v2/pods ").count(), tries, "{requests}");
+}
+
+#[test]
+fn runpod_localai_sets_up_an_existing_pod_without_a_new_one() {
+    let (output, requests, _dir) = runpod_localai(&["--pod", "abc123"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!requests.contains("api.runpod.io"), "{requests}");
+    assert!(requests.contains("POST abc123-8080.proxy.runpod.net/api/auth/api-keys"), "{requests}");
+}
+
+#[rstest]
+#[case::no_template(&["NVIDIA RTX A4000"], &[], "needs --template", false)]
+#[case::network_on_community(&["--template", "t", "--network-volume", "nv1", "G"], &[], "needs --cloud SECURE", false)]
+#[case::queue_with_stop(&["--template", "t", "--cloud", "SECURE", "--wait", "--stop-after", "2", "G"], &[], "does not take --stop-after", false)]
+#[case::gpu_and_pod(&["--pod", "abc123", "G"], &[], "not both", false)]
+#[case::small_volume(&["--template", "t", "--volume", "5", "G"], &[], "10 GB or more", false)]
+#[case::no_gpu_free(&["--template", "t", "G"], &[("POST v2/pods", "400", r#"{"detail":"There are no longer any instances available","status":400}"#)], "no longer any instances", true)]
+#[case::open_localai(&["--pod", "abc123"], &[("GET api/auth/status", "200", r#"{"authEnabled":false,"hasUsers":false}"#)], "no user authentication", true)]
+#[case::not_started(&["--pod", "abc123"], &[("GET api/auth/status", "", "")], "did not start", true)]
+#[case::not_admin(&["--pod", "abc123"], &[("POST api/auth/login", "200", r#"{"user":{"role":"user"}}"#)], "is not an admin", true)]
+#[case::wrong_password(&["--pod", "abc123"], &[("POST api/auth/login", "401", r#"{"error":"invalid email or password"}"#)], "invalid email or password", true)]
+#[case::key_without_models(&["--pod", "abc123"], &[("GET v1/models", "401", r#"{"error":"unauthorized"}"#)], "does not give the models", true)]
+fn runpod_localai_stops_on_errors(
+    #[case] args: &[&str],
+    #[case] changed: &[(&str, &str, &str)],
+    #[case] message: &str,
+    #[case] requested: bool,
+) {
+    let (output, requests, dir) = runpod_localai(args, changed);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains(message), "{}", stderr(&output));
+    assert_eq!(!requests.is_empty(), requested, "{requests}");
+    assert_eq!(fs::read_to_string(dir.path().join("keys")).unwrap(), "other=x\nrunpod=OLDKEY\n");
 }
 
 // -- scripts/import-voicedesign-models.sh ----------------------------------------------------------------

@@ -261,6 +261,41 @@ the owner of a file, but LocalAI can write to it. You can ignore these lines.
 Put all data folders under `/data`. On a pod volume, the entrypoint of LocalAI gives `/data` to the user of
 LocalAI (uid 10001). LocalAI cannot write to a pod volume at another path, and then it does not start.
 
+### Procedure: make the pod and the key with the script
+
+`scripts/runpod-localai.sh` does the steps of the next procedure for you. It runs on your computer and needs
+`curl` and `jq`. It makes a pod from the template (or uses a pod that you give with `--pod`), waits until
+LocalAI accepts connections, and then makes the account `mwpipe` (role `user`) and an API key for it. It
+removes the account `mwpipe` of an earlier run, with its keys. Then it checks that the key gives the models,
+writes the key to `secrets/tts_api_key` (the line `runpod=<key>`), and writes the endpoint of the pod to
+`config/voices.toml`.
+
+1. Make a RunPod API key with read and write access, and put it in `secrets/runpod_api_key`. Alternatively,
+   set `RUNPOD_API_KEY`.
+2. Set `name = "runpod"` in `[tts]` of `config/voices.toml` (or give another name with `--name`).
+3. Run the script with the ID of the template and the GPU type:
+
+   ```sh
+   scripts/runpod-localai.sh --template <template-id> "NVIDIA RTX A4000"
+   scripts/runpod-localai.sh --template <template-id> --wait --stop-after 24 "NVIDIA GeForce RTX 4090"
+   scripts/runpod-localai.sh --template <template-id> --cloud SECURE --network-volume <volume-id> "NVIDIA RTX A4000"
+   scripts/runpod-localai.sh --pod <pod-id>          # a pod that already runs, for example from the queue
+   ```
+
+4. Type the email and the password of the admin account when the script asks for them: the values of the
+   secrets `localai_admin_email` and `localai_admin_password`. Alternatively, set `LOCALAI_ADMIN_EMAIL` and
+   `LOCALAI_ADMIN_PASSWORD`.
+
+The script makes a Community Cloud pod with a pod volume of 20 GB at `/data` (`--cloud`, `--volume`). Without a
+network volume, each new pod downloads the models again and has a new user database. Thus run the script for
+each new pod. With `--wait`, the script waits until a GPU is free: on Secure Cloud in the queue of RunPod, on
+Community Cloud with a new try each 5 minutes. `--stop-after` stops the pod after the given hours; the queue of
+RunPod does not accept it.
+
+The script does not write a key or a password to the terminal or on a command line. On Community Cloud, the
+owner of the host can read the container, its environment and `/data`. Use an admin password that you use for
+nothing else.
+
 ### Procedure: make the key for mwpipe
 
 The admin account has all permissions. Do not give its password or its keys to mwpipe.
