@@ -366,6 +366,13 @@ actors of the game. The TTS model must clone a voice from a reference clip, for 
 3. It gives the clip to the TTS service, with the `method` of `[cloning]`:
    - `localai`: a LocalAI voice profile (`POST /api/voice-profiles`). mwpipe keeps the profiles in
      `state/voice-profiles.json` and makes a new one only if the clip changes or the server lost it.
+     LocalAI gives a user who is not an administrator at most 20 profiles (and 100 MiB of clips). With more
+     cloned voices than `max_profiles` (default 20) in `[cloning]`, the step makes the lines in groups of
+     voices, one group after the other. If the server has no room for a new profile (HTTP 409), mwpipe
+     removes the profiles that it made for earlier groups, and makes the profile again. Profiles that you
+     made yourself on the server, for example with the voice designer, also use the limit: if the step
+     stops with HTTP 409, remove some of them, or set a lower `max_profiles`. With the key of an
+     administrator, set `max_profiles = 0` (no limit).
    - `directory`: `<name>.wav` and `<name>.txt` in a folder that the server reads. `compose.yaml` mounts
      `TTS_REFERENCE_DIR` (default `./references`) at `/references`. Give your server the same folder.
    - `inline`: the clip in each speech request, in JSON fields that you set in `[cloning.fields]`.

@@ -301,6 +301,10 @@ impl Speaker {
 pub trait Cloner {
     /// The speaker of a reference on one server.
     fn speaker(&self, cfg: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker>;
+
+    /// Start a new group of voices (`max_profiles` in `[cloning]`): the speakers of the earlier groups are not
+    /// used now. The cloner can remove them when the server has no room for a new one.
+    fn new_group(&self) {}
 }
 
 /// Return true if the value of `VOICE_CLONING_CONSENT` gives the consent.
@@ -549,16 +553,25 @@ pub(crate) mod tests {
         pub references: Mutex<Vec<String>>,
         /// The words of each reference, by name.
         pub texts: Mutex<BTreeMap<String, String>>,
+        /// The references of each group (`new_group`).
+        pub groups: Mutex<Vec<Vec<String>>>,
     }
 
     impl Cloner for FakeCloner {
         fn speaker(&self, _: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker> {
             self.references.lock().unwrap().push(reference.name.clone());
             self.texts.lock().unwrap().insert(reference.name.clone(), reference.text.clone());
+            if let Some(group) = self.groups.lock().unwrap().last_mut() {
+                group.push(reference.name.clone());
+            }
             // the first server gives the names of the tests; each other server has voices of its own
             let first = server.name == "tts";
             let prefix = if first { String::new() } else { format!("{}:", server.name) };
             Ok(Speaker::named(&format!("{prefix}clone-{}", reference.file_name())))
+        }
+
+        fn new_group(&self) {
+            self.groups.lock().unwrap().push(Vec::new());
         }
     }
 

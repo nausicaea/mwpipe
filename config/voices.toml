@@ -106,6 +106,8 @@ unique_min_seconds = 10  # ... if they give at least this many seconds; else the
 designed_dir = "/designed-voices"
 # How mwpipe gives the clip to the TTS service:
 # - "localai": a LocalAI voice profile (POST /api/voice-profiles). mwpipe makes it once and uses it again.
+#   LocalAI gives a user who is not an administrator at most 20 profiles. With more cloned voices, mwpipe
+#   makes the lines in groups of max_profiles voices, and removes its profiles of the earlier groups.
 # - "directory": mwpipe writes <name>.wav and <name>.txt to `directory`. The TTS service must read the same
 #   folder (compose.yaml mounts TTS_REFERENCE_DIR, default ./references, at /references). `voice` gives the
 #   voice of the requests, for example "voices/{name}.wav" for LocalAI, or "{name}" for a server that knows
@@ -113,6 +115,7 @@ designed_dir = "/designed-voices"
 # - "inline": mwpipe sends the clip in each speech request, in the JSON fields of [cloning.fields].
 #   {audio_base64} is the WAV clip, {text} its words, {name} the name of the voice.
 method = "localai"
+max_profiles = 20        # localai: at most this many profiles at one time; 0 is no limit
 # directory = "/references"
 # voice = "{name}"
 # [cloning.fields]
