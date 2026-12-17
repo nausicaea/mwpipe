@@ -1,3 +1,14 @@
+## v1.15.0 (2026-12-17)
+
+### Feat
+
+- **voices**: send a line again after a broken connection or a proxy error (#90)
+- **scripts**: make a LocalAI pod on RunPod with runpod-localai.py, and write the host scripts in Python (#89)
+
+### Fix
+
+- **compose**: update the OCI image to v1.15.0
+
 ## v1.14.0 (2026-12-17)
 
 ### Feat
