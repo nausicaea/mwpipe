@@ -111,11 +111,25 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
     result
 }
 
-/// Return true if VoV can play the line: not a voice or journal entry, and not empty.
+/// Return true if VoV can play the line (not a voice or journal entry, and not empty), and `[lines]` selects it.
 fn wanted(info: &Info, cfg: &VoiceConfig) -> bool {
     !matches!(info.kind, Kind::Voice | Kind::Journal)
         && (!cfg.lines.greetings_only || info.kind == Kind::Greeting)
+        && selected_source(&info.source, cfg)
         && !info.text.trim().is_empty()
+}
+
+/// Return true if `plugins` in `[lines]` is empty or has the source (the names are in lower case).
+fn selected_source(source: &str, cfg: &VoiceConfig) -> bool {
+    let plugins = &cfg.lines.plugins;
+    plugins.is_empty() || plugins.contains(&source.to_lowercase())
+}
+
+/// Return the names in `plugins` of `[lines]` that are not the source of a line in the load order. A wrong name
+/// would select no lines, and the step would then remove the files of all sources.
+pub fn unknown_plugins<'a>(order: &LoadOrder, cfg: &'a VoiceConfig) -> Vec<&'a str> {
+    let sources: HashSet<String> = order.infos.values().map(|info| info.source.to_lowercase()).collect();
+    cfg.lines.plugins.iter().filter(|p| !sources.contains(*p)).map(String::as_str).collect()
 }
 
 /// The speaker groups of the load order, for all lines.
@@ -418,6 +432,29 @@ a = \"hero\"\n"),
             vec![line("1", &[("race", "nord"), ("sex", "m")]), line("2", &[("race", "dark elf"), ("sex", "m")])];
         let plan = plan(&order(infos, &[]), &VoiceIndex::new(), &cfg("[actors]\na = \"hero\"\n"), &HashMap::new());
         assert_eq!(targets(&plan), ["dark elf/m/2", "nord/m/a/1"]);
+    }
+
+    #[rstest]
+    #[case::all_sources("", &["nord/m/1", "nord/m/2", "nord/m/3"])]
+    #[case::one_source("[lines]\nplugins = [\"Tribunal.esm\"]\n", &["nord/m/2"])]
+    #[case::case_of_the_name("[lines]\nplugins = [\"tribunal.ESM\", \"Morrowind.esm\"]\n", &["nord/m/1", "nord/m/2"])]
+    fn plugins_select_the_sources(#[case] extra: &str, #[case] expected: &[&str]) {
+        let infos = vec![
+            line("1", &[("race", "nord"), ("sex", "m")]),
+            line("2", &[("race", "nord"), ("sex", "m"), ("source", "Tribunal.esm")]),
+            line("3", &[("race", "nord"), ("sex", "m"), ("source", "TR_Mainland.esm")]),
+        ];
+        let plan = plan(&order(infos, &[]), &VoiceIndex::new(), &cfg(extra), &HashMap::new());
+        assert_eq!(targets(&plan), expected);
+    }
+
+    #[rstest]
+    #[case::none("", &[])]
+    #[case::known("[lines]\nplugins = [\"MORROWIND.ESM\"]\n", &[])]
+    #[case::unknown("[lines]\nplugins = [\"Morrowind.esm\", \"Tribnal.esm\"]\n", &["tribnal.esm"])]
+    fn unknown_plugins_are_found(#[case] extra: &str, #[case] expected: &[&str]) {
+        let cfg = cfg(extra);
+        assert_eq!(unknown_plugins(&order(vec![line("1", &[])], &[]), &cfg), expected);
     }
 
     #[test]
