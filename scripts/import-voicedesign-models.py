@@ -121,8 +121,8 @@ def yaml_text(backend: str, name: str, model_path: str) -> str:
             f"parameters:\n    model: {model_path}\n")
 
 
-def main(argv: list[str]) -> int:
-    """Download the selected models and write their configs, and return the exit code."""
+def main() -> None:
+    """Download the selected models and write their configs."""
     logging.basicConfig(format="%(name)s: %(message)s", level=logging.INFO)
     parser = argparse.ArgumentParser(
         prog="import-voicedesign-models.py",
@@ -138,7 +138,7 @@ def main(argv: list[str]) -> int:
                         help="LocalAI backend name (default: metal-audio-cpp on macOS, else audio-cpp)")
     parser.add_argument("--force", action="store_true", help="replace YAML files that exist")
     parser.add_argument("--dry-run", action="store_true", help="show what the script does, but do not change files")
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
     selection = args.models or DEFAULT_SELECTION
     unknown = [m for m in selection if m not in MODELS]
     if unknown:
@@ -174,12 +174,11 @@ def main(argv: list[str]) -> int:
                 print(f"  Config written: {yaml}")
     except Stop as err:
         LOG.error("%s", err)
-        return 1
+        sys.exit(1)
     except KeyboardInterrupt:
-        return 130
+        sys.exit(130)
     print(DONE, end="")
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    main()

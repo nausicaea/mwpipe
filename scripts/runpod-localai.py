@@ -290,7 +290,7 @@ def hours(text: str) -> float:
     return value
 
 
-def parse_args(argv: list[str]):
+def parse_args():
     """Parse and check the arguments. An error stops the script with exit code 2 before any request."""
     parser = argparse.ArgumentParser(
         prog="runpod-localai.py",
@@ -315,7 +315,7 @@ def parse_args(argv: list[str]):
     parser.add_argument("--name", default="runpod",
                         help="the name of the server in the key file and in voices.toml (default runpod)")
     parser.add_argument("--pod", metavar="ID", help="make no pod: set up LocalAI on this pod")
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
 
     if args.volume < 10:
         parser.error("--volume must be 10 GB or more")
@@ -367,10 +367,10 @@ def admin_account() -> tuple[str, str]:
     return email, password
 
 
-def main(argv: list[str]) -> int:
-    """Do the steps of the script, and return the exit code."""
+def main() -> None:
+    """Do the steps of the script."""
     logging.basicConfig(format="%(name)s: %(message)s", level=logging.INFO)
-    args = parse_args(argv)
+    args = parse_args()
     try:
         runpod = RunPod(runpod_key())
         email, password = admin_account()
@@ -385,13 +385,12 @@ def main(argv: list[str]) -> int:
         write_key(args.name, key)
         write_endpoint(args.name, f"{base}/v1")
         LOG.info(f"LocalAI on the pod {pod} is ready. Models: {models}")
-        return 0
     except Stop as err:
         LOG.error("%s", err)
-        return 1
+        sys.exit(1)
     except KeyboardInterrupt:
-        return 130
+        sys.exit(130)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    main()

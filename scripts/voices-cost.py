@@ -33,8 +33,8 @@ def price(text: str) -> float:
     return float(text)
 
 
-def main(argv: list[str]) -> int:
-    """Print the rate and each estimate line with its cost, and return the exit code."""
+def main() -> None:
+    """Print the rate and each estimate line with its cost."""
     logging.basicConfig(format="%(name)s: %(message)s", level=logging.INFO)
     parser = argparse.ArgumentParser(
         prog="voices-cost.py",
@@ -42,13 +42,13 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("price", type=price, metavar="PRICE", help="the price for one hour of all TTS servers")
     parser.add_argument("log", nargs="?", default="-", metavar="LOG", help="the log of mwpipe (default: stdin)")
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
 
     try:
         stream = sys.stdin if args.log == "-" else open(args.log, encoding="utf-8", errors="replace")
     except OSError as err:
         LOG.error("cannot read %s: %s", args.log, err.strerror)
-        return 1
+        sys.exit(1)
     found = missing = False
     with stream:
         for line in stream:
@@ -68,12 +68,11 @@ def main(argv: list[str]) -> int:
             if hours:
                 print(f"{text} -> cost {float(hours.group(1)) * args.price:.2f}")
                 found = True
-    if found:
-        return 0
-    if not missing:
-        LOG.error("no estimate in the log")
-    return 1
+    if not found:
+        if not missing:
+            LOG.error("no estimate in the log")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    main()
