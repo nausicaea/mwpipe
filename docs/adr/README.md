@@ -32,3 +32,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0012](0012-record-architecture-decisions.md) | Record the architecture decisions in the MADR format | Accepted |
 | [0013](0013-voices-command.md) | Make the voices step a command of its own | Accepted |
 | [0014](0014-voices-by-source.md) | Put the voice files of each source plugin into a data directory of its own | Accepted |
+| [0015](0015-localai-admin-guard.md) | Make the admin account of a rented LocalAI before LocalAI accepts connections | Proposed |
