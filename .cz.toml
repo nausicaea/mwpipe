@@ -4,5 +4,7 @@ tag_format = "v$version"
 legacy_tag_formats = ["$version"]  # releases up to 1.1.0 have tags without "v"
 version_scheme = "semver2"
 version_provider = "cargo"
+# cz bump also sets the tag of the mwpipe image in compose.yaml (the line that matches the regex).
+version_files = ["compose.yaml:image: ghcr\\.io/nausicaea/mwpipe:"]
 update_changelog_on_bump = true
 major_version_zero = true

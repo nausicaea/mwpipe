@@ -1048,6 +1048,15 @@ fn renovate_ignores_the_commits_of_the_hash_workflow() {
 
 // -- container hardening (the README promises these limits, so a change to them must break a test) --
 
+/// `cz bump` sets the image tag in compose.yaml (version_files in .cz.toml). Thus the tag is the version of mwpipe.
+#[test]
+fn compose_uses_the_image_of_the_current_version() {
+    let cargo = read("Cargo.toml");
+    let version = Regex::new(r#"(?m)^version = "([^"]+)"$"#).unwrap().captures(&cargo).unwrap()[1].to_string();
+    assert!(read("compose.yaml").contains(&format!("    image: ghcr.io/nausicaea/mwpipe:{version}\n")));
+    assert!(read(".cz.toml").contains(r#"version_files = ["compose.yaml:image: ghcr\\.io/nausicaea/mwpipe:"]"#));
+}
+
 #[test]
 fn compose_limits() {
     let compose = read("compose.yaml");
