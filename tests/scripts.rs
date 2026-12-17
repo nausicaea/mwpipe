@@ -439,6 +439,76 @@ fn an_unchanged_mlox_commit_keeps_its_values() {
     assert_eq!(fs::read_to_string(r.repo().join("data/mlox-rules.txt")).unwrap(), pin);
 }
 
+/// A model file with a Hugging Face pin. `commit` is a letter: the commit is 40 times that letter.
+fn models_yaml(commit: char, sha: char) -> String {
+    let (commit, sha) = (commit.to_string().repeat(40), sha.to_string().repeat(64));
+    format!(
+        "- name: m\n  # renovate: datasource=git-refs depName=m packageName=https://huggingface.co/o/r branch=main\n  \
+         # M_COMMIT={commit}\n  files:\n    - filename: m/a.gguf\n      sha256: {sha}\n      \
+         uri: huggingface://o/r/a.gguf@{commit}\n    - filename: m/b.gguf\n      sha256: {sha}\n      \
+         uri: huggingface://o/r/sub/b.gguf@{commit}\n"
+    )
+}
+
+#[rstest]
+#[case::new_commit('b', true)]
+#[case::same_commit('a', false)]
+fn a_new_model_commit_gets_its_hashes_from_hugging_face(#[case] commit: char, #[case] changed: bool) {
+    let r = HashRepo::new();
+    let file = r.repo().join("docker/localai/models.yaml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, models_yaml('a', '0')).unwrap();
+    r.git(&["add", "docker"]);
+    r.git(&["commit", "-qm", "models"]);
+    fs::write(&file, models_yaml(commit, '0')).unwrap();
+    // the API answer: the files of the repository at the commit, with their SHA-256 (LFS files only)
+    let answer = r#"{"siblings":[{"rfilename":"a.gguf","lfs":{"sha256":"AAA"}},{"rfilename":"sub/b.gguf","lfs":{"sha256":"BBB"}},{"rfilename":"README.md"}]}"#;
+    fs::write(r.dir.path().join("answer.json"), answer.replace("AAA", &"1".repeat(64)).replace("BBB", &"2".repeat(64)))
+        .unwrap();
+    executable(
+        &r.dir.path().join("bin/curl"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/../curl.log\"\n\
+         while [ $# -gt 0 ]; do [ \"$1\" = -o ] && cp \"$(dirname \"$0\")/../answer.json\" \"$2\"; shift; done\n",
+    );
+    let output = r.run();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = fs::read_to_string(&file).unwrap();
+    let curl = fs::read_to_string(r.dir.path().join("curl.log")).unwrap_or_default();
+    if changed {
+        let b = "b".repeat(40);
+        assert!(
+            text.contains(&format!("sha256: {}\n      uri: huggingface://o/r/a.gguf@{b}\n", "1".repeat(64))),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("sha256: {}\n      uri: huggingface://o/r/sub/b.gguf@{b}\n", "2".repeat(64))),
+            "{text}"
+        );
+        assert!(curl.contains(&format!("https://huggingface.co/api/models/o/r/revision/{b}?blobs=true")), "{curl}");
+    } else {
+        assert_eq!(text, models_yaml('a', '0'));
+        assert_eq!(curl, "");
+    }
+}
+
+#[test]
+fn a_model_file_that_is_not_at_the_new_commit_stops_the_update() {
+    let r = HashRepo::new();
+    let file = r.repo().join("docker/localai/models.yaml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, models_yaml('b', '0')).unwrap();
+    fs::write(r.dir.path().join("answer.json"), r#"{"siblings":[{"rfilename":"a.gguf","lfs":{"sha256":"x"}}]}"#)
+        .unwrap();
+    executable(
+        &r.dir.path().join("bin/curl"),
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && cp \"$(dirname \"$0\")/../answer.json\" \"$2\"; shift; done\n",
+    );
+    let output = r.run();
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("No file sub/b.gguf in o/r"), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&file).unwrap(), models_yaml('b', '0'));
+}
+
 #[test]
 fn the_mlox_pin_file_is_a_git_refs_pin_for_renovate() {
     let text = read("data/mlox-rules.txt");
@@ -989,11 +1059,29 @@ fn guard_stops_if_the_admin_account_is_not_certain(#[case] answers: Answers, #[c
 #[case::open_registration(&[("LOCALAI_REGISTRATION_MODE", "open")], "must be invite")]
 #[case::no_local_auth(&[("LOCALAI_DISABLE_LOCAL_AUTH", "true")], "LOCALAI_DISABLE_LOCAL_AUTH must be false")]
 #[case::no_port(&[("LOCALAI_ADDRESS", "0.0.0.0")], "must end with a port")]
+#[case::gallery_model(&[("LOCALAI_MODELS", "omnivoice-cpp-hq")], "LOCALAI_MODELS has omnivoice-cpp-hq")]
+#[case::gallery_model_in_a_list(&[("LOCALAI_MODELS", "whisper-1,omnivoice-cpp-hq")], "LOCALAI_MODELS has omnivoice-cpp-hq")]
 fn guard_refuses_wrong_settings(#[case] env: &[(&str, &str)], #[case] message: &str) {
     let (output, log) = guard(NEW_ADMIN, env);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains(message), "{}", stderr(&output));
     assert_eq!(log, "", "LocalAI must not start");
+}
+
+#[rstest]
+#[case::other_model("omnivoice-cpp-hq-2,kokoro", false)]
+#[case::old_backend_on_the_volume("", true)]
+fn guard_accepts_other_models_and_warns_about_an_old_backend(#[case] models: &str, #[case] old_backend: bool) {
+    let backends = tempfile::tempdir().unwrap();
+    if old_backend {
+        fs::create_dir(backends.path().join("cuda12-omnivoice-cpp")).unwrap();
+    }
+    let path = backends.path().display().to_string();
+    let (output, log) = guard(KNOWN_ADMIN, &[("LOCALAI_MODELS", models), ("LOCALAI_BACKENDS_PATH", &path)]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(log.lines().last(), Some(PUBLIC_START));
+    let warned = String::from_utf8_lossy(&output.stdout).contains("replaces the pinned backend omnivoice-cpp");
+    assert_eq!(warned, old_backend);
 }
 
 #[test]
@@ -1015,6 +1103,48 @@ fn localai_image_runs_the_guard_on_a_pinned_base() {
         !Regex::new(r"BOOTSTRAP_ADMIN_\w+=").unwrap().is_match(&dockerfile),
         "the secrets come from RunPod, not from the image"
     );
+}
+
+/// The pins of the LocalAI image: one LocalAI version for the base image, the backend and the base config of the
+/// model, and one Hugging Face commit for all model files. Renovate updates them (renovate.json5).
+#[test]
+fn localai_image_pins_one_version_of_localai_and_of_the_model() {
+    let dockerfile = read("docker/localai/Dockerfile");
+    let version = |re: &str, text: &str| Regex::new(re).unwrap().captures(text).map(|c| c[1].to_string());
+    let base = version(
+        r"(?m)^FROM docker\.io/localai/localai:(v[0-9.]+)-gpu-nvidia-cuda-12@sha256:[0-9a-f]{64}$",
+        &dockerfile,
+    );
+    let backend = version(
+        r"(?m)^COPY --from=docker\.io/localai/localai-backends:(v[0-9.]+)-gpu-nvidia-cuda-12-omnivoice-cpp@sha256:[0-9a-f]{64} / /var/lib/local-ai/backends/cuda12-omnivoice-cpp/$",
+        &dockerfile,
+    );
+    assert!(base.is_some());
+    assert_eq!(backend, base, "the backend must have the version of the base image");
+    for env in [
+        "LOCALAI_BACKENDS_SYSTEM_PATH=/var/lib/local-ai/backends",
+        "LOCALAI_PRELOAD_MODELS_CONFIG=/etc/localai/mwpipe-models.yaml",
+    ] {
+        assert!(dockerfile.contains(env), "{env}");
+    }
+    let metadata: serde_json::Value =
+        serde_json::from_str(&read("docker/localai/backends/cuda12-omnivoice-cpp/metadata.json")).unwrap();
+    assert_eq!(metadata["alias"], "omnivoice-cpp");
+
+    let models = read("docker/localai/models.yaml");
+    let config = version(
+        r"# renovate: datasource=github-tags depName=mudler/LocalAI\n  url: github:mudler/LocalAI/gallery/virtual\.yaml@(v[0-9.]+)\n",
+        &models,
+    );
+    assert_eq!(config, base, "the base config of the model must have the version of the base image");
+    let commit = version(
+        r"# renovate: datasource=git-refs depName=omnivoice-gguf packageName=https://huggingface\.co/Serveurperso/OmniVoice-GGUF branch=main\n  # OMNIVOICE_GGUF_COMMIT=([0-9a-f]{40})\n",
+        &models,
+    )
+    .expect("a git-refs pin for Renovate");
+    let files = Regex::new(r"(?m)^      sha256: [0-9a-f]{64}\n      uri: huggingface://Serveurperso/OmniVoice-GGUF/[^@\s]+@([0-9a-f]{40})$").unwrap();
+    let pinned: Vec<&str> = files.captures_iter(&models).map(|c| c.get(1).unwrap().as_str()).collect();
+    assert_eq!(pinned, [commit.as_str(), commit.as_str()], "each file has a SHA-256 and the commit of the pin");
 }
 
 // -- workflows -------------------------------------------------------------------------------------

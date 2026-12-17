@@ -39,19 +39,57 @@
       ],
     },
     {
-      // Git commit pins, which follow the head of a branch (in the Dockerfile, and the mlox rules of plox):
+      // Git commit pins, which follow the head of a branch (in the Dockerfile, the mlox rules of plox, and the
+      // Hugging Face repositories of the LocalAI image):
       //   # renovate: datasource=git-refs depName=x packageName=<git url> branch=<branch>
-      //   ARG SOMETHING_COMMIT=<40 hex chars>     (data/mlox-rules.txt: no "ARG ")
+      //   ARG SOMETHING_COMMIT=<40 hex chars>     (data/mlox-rules.txt: no "ARG "; models.yaml: "# ")
       customType: "regex",
-      managerFilePatterns: ["/(^|/)Dockerfile$/", "/(^|/)data/mlox-rules\\.txt$/"],
+      managerFilePatterns: [
+        "/(^|/)Dockerfile$/",
+        "/(^|/)data/mlox-rules\\.txt$/",
+        "/(^|/)docker/localai/models\\.yaml$/",
+      ],
       datasourceTemplate: "git-refs",
       matchStrings: [
-        "# renovate: datasource=git-refs depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+(?:ARG )?\\w+=(?<currentDigest>[a-f0-9]{40})",
+        "# renovate: datasource=git-refs depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+(?:ARG |# )?\\w+=(?<currentDigest>[a-f0-9]{40})",
+      ],
+    },
+    {
+      // The LocalAI version of the base config in the model file of the LocalAI image:
+      //   # renovate: datasource=github-tags depName=mudler/LocalAI
+      //   url: github:mudler/LocalAI/gallery/virtual.yaml@v5.2.0
+      customType: "regex",
+      managerFilePatterns: ["/(^|/)docker/localai/models\\.yaml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+url: \\S+@(?<currentValue>\\S+)",
       ],
     },
   ],
 
   packageRules: [
+    {
+      // The LocalAI image (docker/localai): the base image, its backend omnivoice-cpp and the base config of the
+      // model must have the same LocalAI version. One pull request updates all three.
+      matchPackageNames: [
+        "localai/localai",
+        "localai/localai-backends",
+        "docker.io/localai/localai",
+        "docker.io/localai/localai-backends",
+        "mudler/LocalAI",
+      ],
+      groupName: "LocalAI",
+      prBodyNotes: [
+        "The base image, the backend omnivoice-cpp and the model file of docker/localai must have the same LocalAI version (a test checks this). Pull requests do not build the image: test it on a pod after the merge. Compare the gallery entry omnivoice-cpp-hq of the new version with docker/localai/models.yaml.",
+      ],
+    },
+    {
+      // The OmniVoice model files of the LocalAI image: the commit in each uri and the SHA-256 values change.
+      matchDatasources: ["git-refs"],
+      matchDepNames: ["omnivoice-gguf"],
+      prBodyNotes: [
+        "The renovate-hashes workflow adds a commit with the new commit and SHA-256 values in docker/localai/models.yaml. Merge only if that commit is present. A new commit can change the voices: test it on a pod.",
+      ],
+    },
     {
       // These tools come from GitLab CI artifacts; a new tag can lack one, and the pinned SHA-256 values change.
       matchDatasources: ["gitlab-tags"],

@@ -58,6 +58,17 @@ case ${LOCALAI_DISABLE_LOCAL_AUTH:-false} in
     false) ;;
     *) fail "LOCALAI_DISABLE_LOCAL_AUTH must be false: the admin account signs in with a password." ;;
 esac
+# The image installs a pinned omnivoice-cpp-hq (models.yaml). The gallery entry of the same name would replace it
+# with the files and the backend of the master branch of LocalAI.
+case ",${LOCALAI_MODELS:-}," in
+    *[,\ ]omnivoice-cpp-hq[,\ ]*) fail "LOCALAI_MODELS has omnivoice-cpp-hq: the image installs a pinned version of it. Remove it from LOCALAI_MODELS." ;;
+esac
+# A backend in LOCALAI_BACKENDS_PATH replaces the pinned backend of the image with the same alias.
+for dir in ${LOCALAI_BACKENDS_PATH:+"$LOCALAI_BACKENDS_PATH"/*omnivoice-cpp*}; do
+    if [ -d "$dir" ]; then
+        say "warning: $dir replaces the pinned backend omnivoice-cpp of the image. Remove it to use the pinned version."
+    fi
+done
 case $timeout$interval in
     *[!0-9]*) fail "LOCALAI_GUARD_TIMEOUT must be a number of seconds." ;;
 esac

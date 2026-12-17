@@ -1,7 +1,7 @@
 name: localai-image
 
-# The LocalAI image for a rented GPU (docker/localai, ADR-0015). The tests of its guard script run in docker.yml.
-# Pull requests do not build it: the base image is large, and the change is only one script.
+# The LocalAI image for a rented GPU (docker/localai, ADR-0015 and ADR-0016). The tests of its guard script run in docker.yml.
+# Pull requests do not build it: the base image and the backend are large. Test a new image on a pod.
 on:
   push:
     branches: [main]

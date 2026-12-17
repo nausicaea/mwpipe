@@ -222,7 +222,31 @@ from other computers, the script does these steps:
 5. It starts LocalAI again on `LOCALAI_ADDRESS` (default `0.0.0.0:8080`), without the two variables.
 
 Each start takes some seconds more because of these steps. On the first start, LocalAI also downloads the
-models of `LOCALAI_MODELS`. If this takes more than 30 minutes, increase `LOCALAI_GUARD_TIMEOUT` (seconds).
+model files of OmniVoice HQ (see the next section). If this takes more than 30 minutes, increase
+`LOCALAI_GUARD_TIMEOUT` (seconds).
+
+### The pinned model
+
+The image always installs the same version of OmniVoice HQ (`omnivoice-cpp-hq`). Thus a new pod makes the same
+voices as the last one:
+
+- The backend `omnivoice-cpp` is in the image, with the LocalAI version of the image. LocalAI does not download
+  the latest build of the backend.
+- `docker/localai/models.yaml` gives the model files with a fixed Hugging Face commit and their SHA-256.
+  LocalAI downloads them at each start if they are missing or different (`LOCALAI_PRELOAD_MODELS_CONFIG`).
+
+Do not put `omnivoice-cpp-hq` in `LOCALAI_MODELS`: the gallery entry of LocalAI with that name changes with
+the master branch of LocalAI. The guard script stops if `LOCALAI_MODELS` has it. You can put other models in
+`LOCALAI_MODELS`.
+
+If `LOCALAI_BACKENDS_PATH` already has a backend `omnivoice-cpp` (for example `cuda12-omnivoice-cpp` on a network
+volume from an earlier pod), that backend replaces the backend of the image. The guard script writes a warning
+to the log. Remove the folder of that backend to use the pinned version.
+
+Renovate makes a pull request for a new LocalAI version (the base image, the backend and the base config of the
+model together) and for a new commit of the model files. The workflow `renovate-hashes` adds the new SHA-256
+values of the model files to that pull request. A new version can change the voices: test it on a pod before
+you start a long run.
 
 ### Procedure: prepare the RunPod template
 
@@ -240,7 +264,6 @@ models of `LOCALAI_MODELS`. If this takes more than 30 minutes, increase `LOCALA
      ```text
      BOOTSTRAP_ADMIN_EMAIL={{ RUNPOD_SECRET_localai_admin_email }}
      BOOTSTRAP_ADMIN_PASSWORD={{ RUNPOD_SECRET_localai_admin_password }}
-     LOCALAI_MODELS=omnivoice-cpp-hq
      LOCALAI_MODELS_PATH=/data/models
      LOCALAI_BACKENDS_PATH=/data/backends
      LOCALAI_CONFIG_DIR=/data/configuration
