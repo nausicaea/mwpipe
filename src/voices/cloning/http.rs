@@ -45,8 +45,10 @@ pub struct HttpCloner<H: Http = UreqHttp> {
     keys: Keys,
     /// The LocalAI profiles that mwpipe made: server endpoint -> file name -> profile.
     state_file: PathBuf,
-    /// The voices of the profiles on each server (read once): server endpoint -> voices.
-    known: Mutex<HashMap<String, HashSet<String>>>,
+    /// The profiles on each server (read once): server endpoint -> voice -> profile ID.
+    known: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// The profiles of the current group (`Cloner::new_group`): (server endpoint, file name).
+    in_use: Mutex<HashSet<(String, String)>>,
 }
 
 impl HttpCloner {
@@ -76,7 +78,7 @@ fn write_if_changed(path: &Path, data: &[u8]) -> Result<()> {
 
 impl<H: Http> HttpCloner<H> {
     pub fn with(http: H, keys: Keys, state_file: PathBuf) -> Self {
-        HttpCloner { http, keys, state_file, known: Mutex::new(HashMap::new()) }
+        HttpCloner { http, keys, state_file, known: Mutex::new(HashMap::new()), in_use: Mutex::new(HashSet::new()) }
     }
 
     /// The profiles of all servers. The old file (one server) belongs to the first server of `[tts]`.
@@ -100,9 +102,9 @@ impl<H: Http> HttpCloner<H> {
         Ok((status, response.read_all()?))
     }
 
-    /// The voices of the profiles on the server.
-    fn server_profiles(&self, server: &Server, base: &str) -> Result<HashSet<String>> {
-        let mut known = self.known.lock().map_err(|_| crate::util::Error::new("lock failed"))?;
+    /// The profiles on the server: voice -> profile ID.
+    fn server_profiles(&self, server: &Server, base: &str) -> Result<HashMap<String, String>> {
+        let mut known = lock(&self.known)?;
         if let Some(found) = known.get(&server.endpoint) {
             return Ok(found.clone());
         }
@@ -118,11 +120,13 @@ impl<H: Http> HttpCloner<H> {
         #[derive(Deserialize)]
         struct Listed {
             #[serde(default)]
+            id: String,
+            #[serde(default)]
             voice: String,
         }
         let list: List = serde_json::from_slice(&body)
             .map_err(|err| crate::util::Error::new(format!("the list of LocalAI voice profiles: {err}")))?;
-        let found: HashSet<String> = list.data.into_iter().map(|p| p.voice).collect();
+        let found: HashMap<String, String> = list.data.into_iter().map(|p| (p.voice, p.id)).collect();
         known.insert(server.endpoint.clone(), found.clone());
         Ok(found)
     }
@@ -131,9 +135,10 @@ impl<H: Http> HttpCloner<H> {
         let base = server.endpoint.strip_suffix("/v1").unwrap_or(&server.endpoint);
         let name = reference.file_name();
         let mut state = self.load_state(cfg)?;
+        lock(&self.in_use)?.insert((server.endpoint.clone(), name.clone()));
         if let Some(profile) =
             state.get(&server.endpoint).and_then(|p| p.get(&name)).filter(|p| p.hash == reference.hash)
-            && self.server_profiles(server, base)?.contains(&profile.voice)
+            && self.server_profiles(server, base)?.contains_key(&profile.voice)
         {
             return Ok(Speaker::named(&profile.voice));
         }
@@ -144,7 +149,21 @@ impl<H: Http> HttpCloner<H> {
             "audio_base64": base64::engine::general_purpose::STANDARD.encode(&reference.wav),
             "consent_confirmed": true,
         });
-        let (status, answer_body) = self.request(server, "POST", format!("{base}/api/voice-profiles"), Some(body))?;
+        let url = format!("{base}/api/voice-profiles");
+        let (mut status, mut answer_body) = self.request(server, "POST", url.clone(), Some(body.clone()))?;
+        // HTTP 409: the user of the key has no room for more profiles
+        if status == 409 && self.make_room(server, base, &mut state)? {
+            (status, answer_body) = self.request(server, "POST", url, Some(body))?;
+        }
+        if status == 409 {
+            bail!(
+                "LocalAI on {} makes no more voice profiles for the key of mwpipe (HTTP 409). {}\nmwpipe removed \
+                 its profiles that it does not use now. Remove the other profiles of this user on the server, or \
+                 set a lower max_profiles in [cloning] of voices.toml, then run the step again.",
+                server.name,
+                answer(&answer_body)
+            );
+        }
         if status >= 400 {
             bail!(
                 "LocalAI on {} did not make the voice profile {name} (HTTP {status}). {}",
@@ -164,6 +183,55 @@ impl<H: Http> HttpCloner<H> {
         save_json(&self.state_file, &state)?;
         Ok(Speaker::named(&made.voice))
     }
+
+    /// Remove the profiles that mwpipe made on the server and that the current group does not use. Return
+    /// false if there are none.
+    fn make_room(&self, server: &Server, base: &str, state: &mut BTreeMap<String, Profiles>) -> Result<bool> {
+        let in_use = lock(&self.in_use)?.clone();
+        let on_server = self.server_profiles(server, base)?;
+        let Some(profiles) = state.get_mut(&server.endpoint) else { return Ok(false) };
+        let unused: Vec<String> = profiles
+            .keys()
+            .filter(|name| !in_use.contains(&(server.endpoint.clone(), (*name).clone())))
+            .cloned()
+            .collect();
+        let mut removed = 0;
+        for name in &unused {
+            let Some(profile) = profiles.remove(name) else { continue };
+            // the server lost it, or the ID is not safe in a URL (LocalAI gives UUIDs)
+            let Some(id) = on_server.get(&profile.voice).filter(|id| safe_id(id)) else { continue };
+            let (status, body) = self.request(server, "DELETE", format!("{base}/api/voice-profiles/{id}"), None)?;
+            if status >= 400 && status != 404 {
+                bail!(
+                    "LocalAI on {} did not remove the voice profile {name} (HTTP {status}). {}",
+                    server.name,
+                    answer(&body)
+                );
+            }
+            if let Some(known) = lock(&self.known)?.get_mut(&server.endpoint) {
+                known.remove(&profile.voice);
+            }
+            removed += 1;
+        }
+        save_json(&self.state_file, &*state)?;
+        if removed > 0 {
+            log::info!(
+                "voices: removed {removed} LocalAI voice profiles of earlier groups on {}, to make room (max_profiles \
+                 in [cloning])",
+                server.name
+            );
+        }
+        Ok(removed > 0)
+    }
+}
+
+/// Return true if a profile ID is not empty and has only letters, digits, `-` and `_`.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
+    mutex.lock().map_err(|_| crate::util::Error::new("lock failed"))
 }
 
 /// The start of an error answer, for a message.
@@ -172,6 +240,12 @@ fn answer(body: &[u8]) -> String {
 }
 
 impl<H: Http> Cloner for HttpCloner<H> {
+    fn new_group(&self) {
+        if let Ok(mut in_use) = self.in_use.lock() {
+            in_use.clear();
+        }
+    }
+
     fn speaker(&self, cfg: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker> {
         let cloning = &cfg.cloning;
         match cloning.method {
@@ -201,10 +275,15 @@ mod tests {
     use rstest::rstest;
     use tempfile::TempDir;
 
+    /// A request: (method, URL).
+    type Key = (String, String);
+
     /// An `Http` that answers each (method, URL) with a status and a body, and records the requests.
     #[derive(Default)]
     pub struct FakeServer {
-        pub answers: HashMap<(String, String), (u16, String)>,
+        pub answers: HashMap<Key, (u16, String)>,
+        /// Answers that come before `answers`, one for each request.
+        pub first: Mutex<HashMap<Key, Vec<(u16, String)>>>,
         pub sent: Mutex<Vec<(String, String, Option<Value>)>>,
     }
 
@@ -215,8 +294,10 @@ mod tests {
                 _ => None,
             };
             self.sent.lock().unwrap().push((request.method.clone(), request.url.clone(), body));
+            let key = (request.method, request.url);
+            let queued = self.first.lock().unwrap().get_mut(&key).filter(|q| !q.is_empty()).map(|q| q.remove(0));
             let (status, text) =
-                self.answers.get(&(request.method, request.url)).cloned().unwrap_or((404, "not found".into()));
+                queued.or_else(|| self.answers.get(&key).cloned()).unwrap_or((404, "not found".into()));
             Ok(Response { status, body: Box::new(std::io::Cursor::new(text.into_bytes())) })
         }
     }
@@ -328,6 +409,53 @@ mod tests {
         let cloner = HttpCloner::with(fake, Keys::new(), dir.path().join("s.json"));
         let err = cloner.speaker(&cfg(""), &first(), &reference()).unwrap_err().to_string();
         assert!(err.contains("HTTP 400") && err.contains("PCM WAV"), "{err}");
+    }
+
+    const FULL: &str =
+        r#"{"error":{"code":409,"message":"voice profile limit reached: at most 20 profiles per user"}}"#;
+
+    /// HTTP 409: mwpipe removes its profiles that the group does not use, then makes the profile again.
+    /// `group`: the reference of the old profile is in the current group.
+    #[rstest]
+    #[case::room_from_an_earlier_group(false, None)]
+    #[case::no_room(true, Some("set a lower max_profiles"))]
+    fn a_full_server_gets_room_from_earlier_groups(dir: TempDir, #[case] group: bool, #[case] error: Option<&str>) {
+        let state = dir.path().join("voice-profiles.json");
+        touch(&state, br#"{"http://tts:8080/v1": {"old": {"hash": "h0", "voice": "localai://voice-profiles/7"}}}"#);
+        let mut fake = server(r#"{"id": "7", "voice": "localai://voice-profiles/7"}"#);
+        let url = "http://tts:8080/api/voice-profiles".to_string();
+        fake.first.lock().unwrap().insert(("POST".into(), url.clone()), vec![(409, FULL.into())]);
+        fake.answers.insert(("DELETE".into(), format!("{url}/7")), (204, String::new()));
+        let cloner = HttpCloner::with(fake, keys(), state.clone());
+        let old = Reference { name: "old".into(), hash: "h0".into(), ..reference() };
+        cloner.new_group();
+        if group {
+            assert_eq!(cloner.speaker(&cfg(""), &first(), &old).unwrap().voice, "localai://voice-profiles/7");
+        }
+        let result = cloner.speaker(&cfg(""), &first(), &reference());
+        let deleted = cloner.http.sent.lock().unwrap().iter().any(|(method, _, _)| method == "DELETE");
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        match error {
+            None => {
+                assert_eq!(result.unwrap().voice, "localai://voice-profiles/9");
+                assert!(deleted);
+                assert!(saved["http://tts:8080/v1"].get("old").is_none(), "{saved}");
+            }
+            Some(message) => {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains("HTTP 409") && err.contains(message), "{err}");
+                assert!(!deleted && saved["http://tts:8080/v1"].get("old").is_some());
+            }
+        }
+    }
+
+    #[rstest]
+    #[case::uuid("0b6c-4f1e_9", true)]
+    #[case::empty("", false)]
+    #[case::path("../users", false)]
+    #[case::query("7?all=1", false)]
+    fn only_safe_ids_go_into_a_url(#[case] id: &str, #[case] expected: bool) {
+        assert_eq!(safe_id(id), expected);
     }
 
     #[rstest]

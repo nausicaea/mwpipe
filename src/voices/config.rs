@@ -145,6 +145,21 @@ pub struct CloningConfig {
     /// ("race/sex" or an actor ID, as `cloning::file_name`). A designed voice replaces the clips of the game.
     #[serde(default)]
     pub designed_dir: Option<PathBuf>,
+    /// `localai`: the most voice profiles that mwpipe keeps on a server at one time. With more cloned voices, the
+    /// step makes the lines in groups of this many voices. LocalAI gives a user who is not an administrator at
+    /// most 20 profiles. 0 is no limit.
+    #[serde(default = "default_max_profiles")]
+    pub max_profiles: usize,
+}
+
+impl CloningConfig {
+    /// The most cloned voices that the step makes at one time: `max_profiles`, for `localai` only.
+    pub fn group_size(&self) -> usize {
+        match (self.method, self.max_profiles) {
+            (Method::Localai, n) if n > 0 => n,
+            _ => usize::MAX,
+        }
+    }
 }
 
 /// A sound file of `[cloning.references]` as the clips name it: relative to `Sound`, `game_path` form.
@@ -247,6 +262,9 @@ fn default_reference_seconds() -> f32 {
 fn default_unique_min_seconds() -> f32 {
     10.0
 }
+fn default_max_profiles() -> usize {
+    20
+}
 fn default_voice_template() -> String {
     "{name}".into()
 }
@@ -263,6 +281,7 @@ impl Default for CloningConfig {
             fields: BTreeMap::new(),
             references: BTreeMap::new(),
             designed_dir: None,
+            max_profiles: default_max_profiles(),
         }
     }
 }

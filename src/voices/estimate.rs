@@ -57,6 +57,22 @@ impl Rate {
         })
     }
 
+    /// One rate from the rates of the groups of a run (`max_profiles`), weighted by their measured texts. None
+    /// if there are no rates.
+    pub fn combine(rates: &[Rate]) -> Option<Rate> {
+        let first = rates.first()?;
+        let texts: usize = rates.iter().map(|r| r.texts).sum();
+        let mean =
+            |value: fn(&Rate) -> f64| rates.iter().map(|r| value(r) * r.texts as f64).sum::<f64>() / texts as f64;
+        Some(Rate {
+            model: first.model.clone(),
+            servers: first.servers.clone(),
+            texts,
+            seconds_per_text: mean(|r| r.seconds_per_text),
+            seconds_per_character: mean(|r| r.seconds_per_character),
+        })
+    }
+
     /// The estimated wall time of texts with this number of characters (one text, or the sum of many texts).
     pub fn seconds(&self, texts: usize, chars: usize) -> f64 {
         self.seconds_per_text * texts as f64 + self.seconds_per_character * chars as f64

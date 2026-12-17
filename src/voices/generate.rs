@@ -175,7 +175,7 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
     }
 }
 
-fn cached(cache: &Path, job: &Job) -> std::path::PathBuf {
+pub fn cached(cache: &Path, job: &Job) -> std::path::PathBuf {
     cache.join(format!("{}.mp3", job.key))
 }
 

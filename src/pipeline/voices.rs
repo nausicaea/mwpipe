@@ -1,5 +1,6 @@
 //! The voices step: generate Voices of Vvardenfell files for the lines that have none (see `crate::voices`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -272,33 +273,73 @@ impl Inputs {
         estimate::report(rate, &self.vcfg.tts.model, &todo);
     }
 
-    /// Make the missing audio with the servers that answer. Return the texts that failed.
+    /// Make the missing audio with the servers that answer. Return the texts that failed. With more cloned
+    /// voices than `max_profiles` of `[cloning]`, make the lines in groups of voices, one group after the other.
     fn generate(&self, services: Services) -> Result<(Vec<String>, Option<Rate>)> {
         let Services { tts, cloner, consent } = services;
-        let servers =
-            if needs_generation(&self.jobs, &self.cache) { live_servers(tts, &self.vcfg)? } else { Vec::new() };
-        let mut backends = Vec::new();
-        for server in servers {
-            let speakers = self.speakers(cloner, consent, &server)?;
-            backends.push(Backend { server, speakers });
+        if !needs_generation(&self.jobs, &self.cache) {
+            return run_jobs(&self.jobs, &self.vcfg, &self.cache, tts, &[]);
         }
-        run_jobs(&self.jobs, &self.vcfg, &self.cache, tts, &backends)
+        let servers = live_servers(tts, &self.vcfg)?;
+        let groups = self.groups(consent)?;
+        if groups.len() > 1 {
+            log::info!(
+                "voices: {} cloned voices, more than max_profiles ({}) in [cloning]: the step makes the lines in {} \
+                 groups of voices",
+                groups.iter().map(Vec::len).sum::<usize>(),
+                self.vcfg.cloning.max_profiles,
+                groups.len()
+            );
+        }
+        let selected: HashSet<&str> =
+            voices::generate::select(&self.jobs, &self.vcfg, &self.cache).jobs().map(|job| job.key.as_str()).collect();
+        let cloned: HashSet<&str> = groups.iter().flatten().map(String::as_str).collect();
+        let (mut failed, mut rates) = (Vec::new(), Vec::new());
+        for (n, group) in groups.iter().enumerate() {
+            if groups.len() > 1 {
+                log::info!("voices: group {} of {}: {} cloned voices", n + 1, groups.len(), group.len());
+            }
+            cloner.new_group();
+            let mut backends = Vec::new();
+            for server in &servers {
+                let speakers = self.speakers(cloner, server, group)?;
+                backends.push(Backend { server: server.clone(), speakers });
+            }
+            // the first group also makes the voices that are not cloned. Keep the files in the cache (they show
+            // the voices that work) and the texts of the selection (thus `limit` of [lines] is for all groups).
+            let in_group = |job: &Job| {
+                let voice = job.voice.as_str();
+                (group.iter().any(|v| v == voice) || (n == 0 && !cloned.contains(voice)))
+                    && (selected.contains(job.key.as_str()) || voices::generate::cached(&self.cache, job).is_file())
+            };
+            let jobs: Cow<IndexMap<voices::Dir, Job>> = if groups.len() == 1 {
+                Cow::Borrowed(&self.jobs)
+            } else {
+                Cow::Owned(
+                    self.jobs.iter().filter(|(_, job)| in_group(job)).map(|(k, j)| (k.clone(), j.clone())).collect(),
+                )
+            };
+            let (group_failed, rate) = run_jobs(&jobs, &self.vcfg, &self.cache, tts, &backends)?;
+            failed.extend(group_failed);
+            rates.extend(rate);
+        }
+        Ok((failed, Rate::combine(&rates)))
     }
 
-    /// The speakers of the cloned voices that have lines to make: give their references to the TTS service.
-    /// Stop if the user did not give the consent.
-    fn speakers(&self, cloner: &dyn Cloner, consent: bool, server: &Server) -> Result<Speakers> {
+    /// The cloned voices that have lines to make, in groups of at most `max_profiles` of `[cloning]`. One empty
+    /// group if there are none. Stop if the user did not give the consent.
+    fn groups(&self, consent: bool) -> Result<Vec<Vec<String>>> {
         let prefix = format!("{ORIGINAL}:");
         let selection = voices::generate::select(&self.jobs, &self.vcfg, &self.cache);
-        let mut todo = selection
+        let mut todo: Vec<String> = selection
             .jobs()
-            .filter_map(|job| job.voice.strip_prefix(&prefix).map(|name| (job.voice.clone(), name.to_string())))
-            .collect::<Vec<_>>();
+            .filter(|job| job.voice.strip_prefix(&prefix).is_some_and(|name| self.references.contains_key(name)))
+            .map(|job| job.voice.clone())
+            .collect();
         todo.sort();
         todo.dedup();
-        let mut speakers = Speakers::new();
         if todo.is_empty() {
-            return Ok(speakers);
+            return Ok(vec![Vec::new()]);
         }
         if !consent {
             bail!(
@@ -307,9 +348,18 @@ impl Inputs {
                  again. Or set other voices in voices.toml."
             );
         }
-        for (voice, name) in todo {
-            let Some(reference) = self.references.get(&name) else { continue };
-            speakers.insert(voice, cloner.speaker(&self.vcfg, server, reference)?);
+        Ok(todo.chunks(self.vcfg.cloning.group_size()).map(<[String]>::to_vec).collect())
+    }
+
+    /// The speakers of the cloned voices of a group: give their references to the TTS service.
+    fn speakers(&self, cloner: &dyn Cloner, server: &Server, group: &[String]) -> Result<Speakers> {
+        let prefix = format!("{ORIGINAL}:");
+        let mut speakers = Speakers::new();
+        for voice in group {
+            let Some(reference) = voice.strip_prefix(&prefix).and_then(|name| self.references.get(name)) else {
+                continue;
+            };
+            speakers.insert(voice.clone(), cloner.speaker(&self.vcfg, server, reference)?);
         }
         Ok(speakers)
     }
@@ -866,6 +916,24 @@ mod tests {
             run_with(&s, &FakeTts::default(), &FakeCloner::default(), true).unwrap();
         }
         assert_eq!(output(&s).len(), 3);
+    }
+
+    #[rstest]
+    #[case::one_group("", &[&["a", "nord/m"][..]], 3)]
+    #[case::no_limit("max_profiles = 0", &[&["a", "nord/m"][..]], 3)]
+    #[case::two_groups("max_profiles = 1", &[&["a"][..], &["nord/m"]], 3)]
+    #[case::limit_for_all_groups("max_profiles = 1\n[lines]\nlimit = 1", &[&["nord/m"][..]], 1)]
+    fn max_profiles_makes_the_lines_in_groups(
+        dir: TempDir,
+        #[case] config: &str,
+        #[case] groups: &[&[&str]],
+        #[case] calls: usize,
+    ) {
+        let s = setup_cloning(dir.path(), &format!("{config}\n[voices]\ndefault = \"original\""));
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        run_with(&s, &tts, &cloner, true).unwrap();
+        assert_eq!(*cloner.groups.lock().unwrap(), groups);
+        assert_eq!(tts.calls.lock().unwrap().len(), calls);
     }
 
     #[rstest]
