@@ -1,3 +1,9 @@
+## v1.16.0 (2026-12-17)
+
+### Feat
+
+- **localai**: pin the OmniVoice model and its backend in the LocalAI image (#91)
+
 ## v1.15.0 (2026-12-17)
 
 ### Feat
