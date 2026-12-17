@@ -34,7 +34,7 @@ from the cache. It also replaces the old `data=` line.
 
 With `limit` in `[lines]`, a run takes a sample from all parts of the load order, not the first texts. Each
 run measures the time of its texts and saves the rate in `<state>/voices-rate.json`. A dry run uses this rate
-to estimate the hours for each source. `scripts/voices-cost.sh` multiplies the hours by a price.
+to estimate the hours for each source. `scripts/voices-cost.py` multiplies the hours by a price.
 
 ## Consequences
 
