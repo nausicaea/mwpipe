@@ -40,9 +40,9 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `tests/architecture.rs` | The rules for the dependencies between the modules (ADR-0009). Add a rule when you add a boundary. |
 | `src/testutil.rs` | Test helpers: `FakeClient` (no network), the fixture `dir`, `pipeline()`, `make_zip()`. |
 | `tests.rs` in a module folder | The unit tests of that module. |
-| `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `compose.yaml`, the `Dockerfile` and the workflows. |
+| `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `scripts/`, `compose.yaml`, the `Dockerfile` and the workflows. |
 | `docker/localai/` | The LocalAI image for a rented GPU: `localai-guard.sh` makes or checks the admin account before LocalAI accepts connections (ADR-0015). |
-| `scripts/` | Scripts for the user on the host (`voices-cost.sh`: the cost from the estimate of the voices step; `runpod-localai.sh`: a LocalAI pod on RunPod and the key of mwpipe for it; `import-voicedesign-models.sh` and `voice-designer.html`: the designed voices). |
+| `scripts/` | Python scripts (3.9 or later, standard library only) for the user on the host (`voices-cost.py`: the cost from the estimate of the voices step; `runpod-localai.py`: a LocalAI pod on RunPod and the key of mwpipe for it; `import-voicedesign-models.py` and `voice-designer.html`: the designed voices). |
 | `data/` | Files that the binary contains (Lumenaire defaults, fallback keys, the pin of the mlox rules). |
 | `modlists/`, `config/` | The mod lists of the maintainer and the example configuration. |
 
@@ -58,6 +58,8 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 - Write a test that checks one function with several inputs as an rstest table: `#[rstest]` with `#[case]`
   (or `#[values]`). Use the fixture `testutil::dir` for a temporary directory.
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
+- Write the scripts in `scripts/` in Python 3.9 or later with the standard library only. macOS has Python 3.9
+  with the Xcode Command Line Tools. `tests/scripts.rs` checks the syntax for Python 3.9.
 - Write `--help` text and log messages in ASD-STE100, as the documentation.
 - Update `README.md` (or `docs/voices-guide.md` for the voices step) when you change the behaviour that a
   user sees.

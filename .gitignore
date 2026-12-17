@@ -4,3 +4,4 @@ secrets/
 references/
 /target/
 .DS_Store
+__pycache__/

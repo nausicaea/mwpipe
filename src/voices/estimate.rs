@@ -128,7 +128,7 @@ pub fn by_source<'a>(texts: impl IntoIterator<Item = &'a Job>) -> (Count, IndexM
 
 /// Log the estimated time of the texts that are not in the cache, in total and for each source. Without a rate
 /// for the model, tell the user how to measure one. The lines with "estimate:" have the hours before the word
-/// "hours" (`scripts/voices-cost.sh` reads them).
+/// "hours" (`scripts/voices-cost.py` reads them).
 pub fn report(rate: Option<&Rate>, model: &str, todo: &[&Job]) {
     if todo.is_empty() {
         return;

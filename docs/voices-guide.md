@@ -78,7 +78,7 @@ plugins = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
 - The names are the file names of the plugins in `openmw.cfg`. Upper and lower case are the same.
 - The step stops if a name is not the source of a dialogue line in the load order. A wrong name would select no
   lines.
-- The estimate of a dry run gives only the listed sources. Use it with `scripts/voices-cost.sh` to see the cost of
+- The estimate of a dry run gives only the listed sources. Use it with `scripts/voices-cost.py` to see the cost of
   these plugins.
 - `GeneratedVoices/` then has only the files of the listed sources. The step removes the files of the other
   sources, but their audio stays in the cache: when you add a plugin to the list again, the step copies its files
@@ -106,11 +106,14 @@ To get the cost on a rented server:
 1. Set the servers that you will rent in `voices.toml`, and set `limit = 100` in `[lines]`.
 2. Run the step once. Its texts stay in the cache: the full run does not make them again.
 3. Do a dry run for each set of settings (for example `greetings_only = true` and `false`). Give the log to
-   `scripts/voices-cost.sh` with the price for one hour of all the servers that you rent together:
+   `scripts/voices-cost.py` with the price for one hour of all the servers that you rent together:
 
    ```sh
-   ./mwpipe.sh --dry-run voices 2>&1 | scripts/voices-cost.sh 0.22
+   ./mwpipe.sh --dry-run voices 2>&1 | scripts/voices-cost.py 0.22
    ```
+
+   The scripts in `scripts/` need Python 3.9 or later, and no other packages. On macOS, install Python with
+   the Xcode Command Line Tools (`xcode-select --install`) if `python3 --version` does not work.
 
 The script writes each estimate line with the cost. The estimate is good only for the servers of the measured
 run: other servers, or a different `concurrency`, need a new test run. The rate is a fit of the measured texts,
@@ -263,8 +266,8 @@ LocalAI (uid 10001). LocalAI cannot write to a pod volume at another path, and t
 
 ### Procedure: make the pod and the key with the script
 
-`scripts/runpod-localai.sh` does the steps of the next procedure for you. It runs on your computer and needs
-`curl` and `jq`. It makes a pod from the template (or uses a pod that you give with `--pod`), waits until
+`scripts/runpod-localai.py` does the steps of the next procedure for you. It runs on your computer and needs
+Python 3.9 or later, and no other packages. It makes a pod from the template (or uses a pod that you give with `--pod`), waits until
 LocalAI accepts connections, and then makes the account `mwpipe` (role `user`) and an API key for it. It
 removes the account `mwpipe` of an earlier run, with its keys. Then it checks that the key gives the models,
 writes the key to `secrets/tts_api_key` (the line `runpod=<key>`), and writes the endpoint of the pod to
@@ -276,10 +279,10 @@ writes the key to `secrets/tts_api_key` (the line `runpod=<key>`), and writes th
 3. Run the script with the ID of the template and the GPU type:
 
    ```sh
-   scripts/runpod-localai.sh --template <template-id> "NVIDIA RTX A4000"
-   scripts/runpod-localai.sh --template <template-id> --wait --stop-after 24 "NVIDIA GeForce RTX 4090"
-   scripts/runpod-localai.sh --template <template-id> --cloud SECURE --network-volume <volume-id> "NVIDIA RTX A4000"
-   scripts/runpod-localai.sh --pod <pod-id>          # a pod that already runs, for example from the queue
+   scripts/runpod-localai.py --template <template-id> "NVIDIA RTX A4000"
+   scripts/runpod-localai.py --template <template-id> --wait --stop-after 24 "NVIDIA GeForce RTX 4090"
+   scripts/runpod-localai.py --template <template-id> --cloud SECURE --network-volume <volume-id> "NVIDIA RTX A4000"
+   scripts/runpod-localai.py --pod <pod-id>          # a pod that already runs, for example from the queue
    ```
 
 4. Type the email and the password of the admin account when the script asks for them: the values of the
@@ -317,7 +320,7 @@ not start LocalAI for other computers. Examine the secrets. If they are correct,
 on an old database: remove `/data/state/database.db`, and start the pod again.
 
 Stop the pod when the step is complete. RunPod charges for a pod while it runs. To compare the cost of GPUs,
-use `scripts/voices-cost.sh` (see [Estimate the time and the cost](#estimate-the-time-and-the-cost)).
+use `scripts/voices-cost.py` (see [Estimate the time and the cost](#estimate-the-time-and-the-cost)).
 
 ## Original voices
 
@@ -392,13 +395,13 @@ design a voice for it with a TTS model that makes a voice from a description. mw
 as it clones the voices of the game. A designed voice can also replace the voice of a race and sex or of a
 character that has voice files.
 
-1. Install one or more voice-design models in LocalAI. `scripts/import-voicedesign-models.sh` downloads
+1. Install one or more voice-design models in LocalAI. `scripts/import-voicedesign-models.py` downloads
    Qwen3-TTS VoiceDesign (and on request Maya1, MOSS-VoiceGenerator and FireRedTTS3-Instruct) and writes their
    LocalAI configuration. Qwen3-TTS VoiceDesign gave the most reliable voices in tests. The page selects it
-   first. Run `scripts/import-voicedesign-models.sh --help` for the options.
+   first. Run `scripts/import-voicedesign-models.py --help` for the options.
 
    ```sh
-   scripts/import-voicedesign-models.sh --models-dir ~/.localai/models
+   scripts/import-voicedesign-models.py --models-dir ~/.localai/models
    ```
 
 2. Run the voices step. If a race has no voice, the step stops and names the voices that are missing, for
