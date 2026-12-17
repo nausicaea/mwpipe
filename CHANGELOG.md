@@ -1,3 +1,9 @@
+## v1.16.2 (2026-12-17)
+
+### Fix
+
+- **voices**: make the lines in groups when LocalAI allows no more voice profiles (#94)
+
 ## v1.16.1 (2026-12-17)
 
 ### Fix
