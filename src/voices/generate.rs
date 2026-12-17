@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Context, Result, file_name, hex, load_json_or_default, safe_join, save_json, sorted_dir};
+use crate::util::{Context, Error, Result, file_name, hex, load_json_or_default, safe_join, save_json, sorted_dir};
 
 use super::Dir;
 use super::cloning::Speaker;
@@ -22,6 +22,9 @@ use super::estimate::{Rate, Sample};
 
 /// The largest audio answer for one line.
 pub const MAX_AUDIO: u64 = 64 << 20;
+
+/// The number of requests for one line when the connection fails or a proxy answers with a temporary error.
+const ATTEMPTS: u32 = 3;
 
 /// One file to make.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,16 +72,60 @@ pub fn auth_headers(keys: &Keys, server: &Server) -> Vec<(String, String)> {
 pub struct HttpTts<H: Http + Sync = UreqHttp> {
     http: H,
     keys: Keys,
+    /// The wait before the next request for a line. Tests do not wait.
+    sleep: fn(Duration),
 }
 
 impl HttpTts {
     /// `keys`: the optional API key of each server (`settings::read_tts_keys`).
     pub fn new(keys: Keys) -> Self {
-        HttpTts { http: UreqHttp::new(), keys }
+        HttpTts { http: UreqHttp::new(), keys, sleep: std::thread::sleep }
+    }
+}
+
+/// The result of one request for a line. `Retry`: the connection failed, or a proxy answered with a temporary
+/// error. Another request can make the line.
+enum Attempt {
+    Done(Result<Vec<u8>>),
+    Retry(Error),
+}
+
+impl<H: Http + Sync> HttpTts<H> {
+    /// One request for a line.
+    fn attempt(&self, request: Request) -> Attempt {
+        let response = match self.http.send(request) {
+            Ok(response) => response,
+            Err(err) => return Attempt::Retry(err),
+        };
+        let status = response.status;
+        let mut audio = Vec::new();
+        if let Err(err) = response.body.take(MAX_AUDIO + 1).read_to_end(&mut audio) {
+            return Attempt::Retry(Error::new(format!("the TTS service did not send all of the audio: {err}")));
+        }
+        if status >= 400 {
+            let answer: String = String::from_utf8_lossy(&audio).chars().take(200).collect();
+            let err = Error::new(format!("the TTS service answered with HTTP {status}: {}", answer.trim()));
+            // 500 is an error of the line (for example a bad voice). The others come from a proxy or a full server.
+            return if matches!(status, 429 | 502..=504) { Attempt::Retry(err) } else { Attempt::Done(Err(err)) };
+        }
+        if audio.len() as u64 > MAX_AUDIO {
+            return Attempt::Done(Err(Error::new(format!(
+                "the audio of one line is larger than {} MiB",
+                MAX_AUDIO >> 20
+            ))));
+        }
+        if !is_mp3(&audio) {
+            return Attempt::Done(Err(Error::new(
+                "the TTS service did not send MP3. Use a server that supports response_format \"mp3\".",
+            )));
+        }
+        Attempt::Done(Ok(audio))
     }
 }
 
 impl<H: Http + Sync> Tts for HttpTts<H> {
+    /// Send the request again when the connection fails or a proxy answers with HTTP 429, 502, 503 or 504, but
+    /// only while the server answers `check`: `work` stops using a server that does not answer.
     fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>> {
         // the fields of the speaker first: they cannot replace the fields of the OpenAI request
         let mut body = speaker.fields.clone();
@@ -89,27 +136,27 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
         let body = serde_json::Value::Object(body);
         let mut headers = auth_headers(&self.keys, server);
         headers.push(("content-type".into(), "application/json".into()));
-        let response = self.http.send(Request {
-            method: "POST".into(),
-            url: format!("{}/audio/speech", server.endpoint),
-            headers,
-            body: Body::Bytes(body.to_string().into_bytes()),
-            timeout: Duration::from_secs(cfg.timeout),
-        })?;
-        let status = response.status;
-        let mut audio = Vec::new();
-        response.body.take(MAX_AUDIO + 1).read_to_end(&mut audio)?;
-        if status >= 400 {
-            let answer: String = String::from_utf8_lossy(&audio).chars().take(200).collect();
-            bail!("the TTS service answered with HTTP {status}: {}", answer.trim());
+        let body = body.to_string().into_bytes();
+        let mut attempt = 1;
+        loop {
+            let request = Request {
+                method: "POST".into(),
+                url: format!("{}/audio/speech", server.endpoint),
+                headers: headers.clone(),
+                body: Body::Bytes(body.clone()),
+                timeout: Duration::from_secs(cfg.timeout),
+            };
+            let err = match self.attempt(request) {
+                Attempt::Done(result) => return result,
+                Attempt::Retry(err) => err,
+            };
+            if attempt == ATTEMPTS || self.check(server).is_err() {
+                return Err(err);
+            }
+            log::debug!("voices: request {attempt} of {ATTEMPTS} to the TTS server {} failed: {err}", server.name);
+            (self.sleep)(Duration::from_secs(2 * u64::from(attempt)));
+            attempt += 1;
         }
-        if audio.len() as u64 > MAX_AUDIO {
-            bail!("the audio of one line is larger than {} MiB", MAX_AUDIO >> 20);
-        }
-        if !is_mp3(&audio) {
-            bail!("the TTS service did not send MP3. Use a server that supports response_format \"mp3\".");
-        }
-        Ok(audio)
     }
 
     fn check(&self, server: &Server) -> Result<()> {
@@ -593,10 +640,35 @@ pub(crate) mod tests {
     /// A request: (method, url, headers, JSON body).
     type Sent = (String, String, Vec<(String, String)>, Option<Value>);
 
-    /// An `Http` that answers with one status and body, and records the requests.
+    /// The answer of `FakeHttp`: a status and a body, or `None` for a failed connection. Status 0: the connection
+    /// fails while the client reads the body.
+    type FakeAnswer = Option<(u16, Vec<u8>)>;
+
+    /// An `Http` that answers with one status and body, and records the requests. The POST requests get the
+    /// answers of `script` first.
     struct FakeHttp {
-        answer: Option<(u16, Vec<u8>)>,
+        answer: FakeAnswer,
+        script: Mutex<VecDeque<FakeAnswer>>,
         sent: Mutex<Vec<Sent>>,
+    }
+
+    impl FakeHttp {
+        fn new(answer: FakeAnswer) -> Self {
+            FakeHttp { answer, script: Mutex::default(), sent: Mutex::default() }
+        }
+    }
+
+    /// A body that fails after the first bytes, as a connection that the peer closes.
+    struct Broken(bool);
+
+    impl Read for Broken {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "peer closed connection"));
+            }
+            buf[..3].copy_from_slice(b"ID3");
+            Ok(3)
+        }
     }
 
     impl Http for FakeHttp {
@@ -605,15 +677,23 @@ pub(crate) mod tests {
                 Body::Bytes(b) => serde_json::from_slice(b).ok(),
                 _ => None,
             };
+            let scripted = if request.method == "POST" { self.script.lock().unwrap().pop_front() } else { None };
             self.sent.lock().unwrap().push((request.method, request.url, request.headers, body));
-            let Some((status, bytes)) = self.answer.clone() else { return Err(Error::new("connection refused")) };
-            Ok(Response { status, body: Box::new(std::io::Cursor::new(bytes)) })
+            match scripted.unwrap_or_else(|| self.answer.clone()) {
+                None => Err(Error::new("connection refused")),
+                Some((0, _)) => Ok(Response { status: 200, body: Box::new(Broken(false)) }),
+                Some((status, bytes)) => Ok(Response { status, body: Box::new(std::io::Cursor::new(bytes)) }),
+            }
         }
     }
 
+    fn fake_tts(http: FakeHttp, keys: Keys) -> HttpTts<FakeHttp> {
+        HttpTts { http, keys, sleep: |_| {} }
+    }
+
     fn http_tts(answer: Option<(u16, &[u8])>, key: Option<&str>) -> HttpTts<FakeHttp> {
-        let http = FakeHttp { answer: answer.map(|(s, b)| (s, b.to_vec())), sent: Mutex::new(Vec::new()) };
-        HttpTts { http, keys: key.map(|k| ("tts".to_string(), k.to_string())).into_iter().collect() }
+        let http = FakeHttp::new(answer.map(|(s, b)| (s, b.to_vec())));
+        fake_tts(http, key.map(|k| ("tts".to_string(), k.to_string())).into_iter().collect())
     }
 
     fn cfg() -> VoiceConfig {
@@ -722,8 +802,8 @@ pub(crate) mod tests {
 
     #[test]
     fn each_server_gets_only_its_own_key() {
-        let http = FakeHttp { answer: Some((200, b"ID3".to_vec())), sent: Mutex::new(Vec::new()) };
-        let tts = HttpTts { http, keys: Keys::from([("b".to_string(), "key-b".to_string())]) };
+        let http = FakeHttp::new(Some((200, b"ID3".to_vec())));
+        let tts = fake_tts(http, Keys::from([("b".to_string(), "key-b".to_string())]));
         for backend in two(1) {
             tts.speak(&cfg().tts, &backend.server, &Speaker::named("v"), "t").unwrap();
         }
@@ -749,6 +829,31 @@ pub(crate) mod tests {
         let without_key = http_tts(Some((200, b"ID3")), None);
         without_key.speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap();
         assert!(without_key.http.sent.lock().unwrap()[0].2.iter().all(|(name, _)| name != "authorization"));
+    }
+
+    #[rstest]
+    #[case::connection_fails_once(&[None], true, true, 2)]
+    #[case::body_breaks_once(&[Some(0)], true, true, 2)]
+    #[case::proxy_errors(&[Some(502), Some(503)], true, true, 3)]
+    #[case::too_many_requests(&[Some(429)], true, true, 2)]
+    #[case::always_fails(&[Some(504), Some(504), Some(504)], true, false, 3)]
+    #[case::server_error_is_not_sent_again(&[Some(500)], true, false, 1)]
+    #[case::bad_request_is_not_sent_again(&[Some(400)], true, false, 1)]
+    #[case::server_down(&[None], false, false, 1)]
+    fn speak_sends_again_after_temporary_errors(
+        #[case] script: &[Option<u16>],
+        #[case] server_answers: bool,
+        #[case] ok: bool,
+        #[case] posts: usize,
+    ) {
+        // `answer`: the answer to `check`, and to the requests after the script
+        let http = FakeHttp::new(server_answers.then(|| (200, b"ID3-audio".to_vec())));
+        http.script.lock().unwrap().extend(script.iter().map(|status| status.map(|s| (s, b"busy".to_vec()))));
+        let tts = fake_tts(http, Keys::new());
+        let result = tts.speak(&cfg().tts, &first(), &Speaker::named("v"), "t");
+        assert_eq!(result.is_ok(), ok, "{result:?}");
+        let sent = tts.http.sent.lock().unwrap();
+        assert_eq!(sent.iter().filter(|s| s.0 == "POST").count(), posts);
     }
 
     fn job(id: &str, text: &str) -> Job {
