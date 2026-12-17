@@ -204,8 +204,7 @@ models of `LOCALAI_MODELS`. If this takes more than 30 minutes, increase `LOCALA
 4. Make a pod template with these settings:
    - Container image: `ghcr.io/nausicaea/mwpipe-localai:<tag>` (for example `v5.2.0-gpu-nvidia-cuda-12`).
    - HTTP port: `8080`. Do not expose other ports. Do not start SSH or Jupyter.
-   - Volume: a pod volume (not a network volume) at `/data`. The user database of LocalAI is a SQLite file,
-     and SQLite is not reliable on a network file system.
+   - Volume mount path: `/data`.
    - Environment variables:
 
      ```text
@@ -221,8 +220,24 @@ models of `LOCALAI_MODELS`. If this takes more than 30 minutes, increase `LOCALA
 
 5. Keep the template private.
 
-Put all data folders under `/data`. The entrypoint of LocalAI gives `/data` to the user of LocalAI (uid
-10001). LocalAI cannot write to a volume at another path, and then it does not start.
+### Storage for `/data`
+
+Use a network volume of 15 GB or more for `/data`. OmniVoice HQ and its CUDA backend use about 6 GB. With a
+second model, for example `qwen3-tts-cpp-1.7b-voicedesign` for the designed voices, they use about 9 GB. A network volume keeps the models, the user database and the voice profiles when you delete the pod. A
+template cannot attach a volume: select the network volume when you make the pod, and mount it at `/data`.
+
+- A network volume is in one data center. A pod with it can start only there. Select a data center that has
+  free GPUs of the type that you want.
+- A pod volume also works, but it stays on one host. If that host has no free GPU, the pod cannot start.
+- Do not use a global volume for `/data`. It has no permission bits and no file locking. LocalAI cannot install
+  its models there, and the SQLite user database can become damaged.
+
+The first start downloads the models and the backends (about 10 minutes). The log of each start shows lines
+such as `chown: changing ownership of '/data/...': Operation not permitted`. The network volume does not keep
+the owner of a file, but LocalAI can write to it. You can ignore these lines.
+
+Put all data folders under `/data`. On a pod volume, the entrypoint of LocalAI gives `/data` to the user of
+LocalAI (uid 10001). LocalAI cannot write to a pod volume at another path, and then it does not start.
 
 ### Procedure: make the key for mwpipe
 
