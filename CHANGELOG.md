@@ -1,3 +1,13 @@
+## v1.13.0 (2026-12-17)
+
+### Feat
+
+- **docker**: add a LocalAI image that makes the admin account before it accepts connections (#85)
+
+### Fix
+
+- **compose**: bump the OCI version to v1.13.0
+
 ## v1.12.0 (2026-12-16)
 
 ### Feat
