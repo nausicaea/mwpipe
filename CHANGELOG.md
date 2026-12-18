@@ -1,3 +1,9 @@
+## v1.17.0 (2026-12-18)
+
+### Feat
+
+- **voices**: remove all LocalAI voice profiles with 'voices purge-profiles' (#96)
+
 ## v1.16.3 (2026-12-18)
 
 ### Fix
