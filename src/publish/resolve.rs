@@ -67,7 +67,7 @@ fn file_choices_hint(client: &dyn Nexus, entry: &ModEntry, mod_name: &str, picke
 fn resolve_one(client: &dyn Nexus, entry: &ModEntry) -> Result<ListedMod> {
     let game = entry.game.as_deref().unwrap_or("");
     let page = client.mod_info(game, entry.mod_id.unwrap_or_default())?;
-    let name = page.name.clone().unwrap_or_else(|| "None".to_string());
+    let name = page.name.clone().unwrap_or_else(|| format!("mod {}", entry.mod_id.unwrap_or_default()));
     let file_id = if let Some(file_id) = entry.file_id {
         file_id
     } else {
@@ -285,15 +285,15 @@ pub fn apply_picks(picks: &[Pick], mods: &mut [ListedMod]) -> Result<()> {
             let ids: Vec<String> = mods
                 .iter()
                 .filter(|m| r.is_nexus() && (&m.entry.game, m.entry.mod_id) == (&r.game, r.mod_id))
-                .map(ListedMod::file_id_str)
+                .map(|m| m.file_id.map_or_else(|| "no file ID".to_string(), |f| f.to_string()))
                 .collect();
             if ids.is_empty() {
                 log::warn!("line {}: '+' of a mod that is not in the collection is ignored: {}", pick.line, r.url);
             } else {
                 // the mod is there, but not that file
-                let file = r.file_id.map_or_else(|| "None".to_string(), |f| f.to_string());
+                let file = r.file_id.map_or_else(|| "the file".to_string(), |f| format!("file {f}"));
                 problems.push(format!(
-                    "line {}: file {file} of that mod is not in the list (it has {}): {}",
+                    "line {}: {file} of that mod is not in the list (it has {}): {}",
                     pick.line,
                     ids.join(", "),
                     r.url

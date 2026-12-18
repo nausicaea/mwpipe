@@ -327,7 +327,7 @@ To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh r
 ## Overrides
 
 Use `config/overrides.json` for settings that a collection cannot express. The key of a mod is
-`<modId>-<fileId>` or the name of the mod in the collection.
+`<modId>-<fileId>` (`<modId>` if the collection gives no file ID) or the name of the mod in the collection.
 
 ```json
 {

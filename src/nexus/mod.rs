@@ -207,7 +207,7 @@ struct GraphQlError {
 
 impl<T> GraphQl<T> {
     fn error(&self) -> Option<String> {
-        self.errors.first().map(|e| e.message.clone().unwrap_or_else(|| "None".to_string()))
+        self.errors.first().map(|e| e.message.clone().unwrap_or_else(|| "no message".to_string()))
     }
 }
 
@@ -324,7 +324,7 @@ pub trait Nexus {
         if !user.is_premium {
             bail!(
                 "Nexus account {} is not Premium. The API only hands out download links to Premium accounts.",
-                user.name.as_deref().unwrap_or("None")
+                user.name.as_deref().unwrap_or("(no name)")
             );
         }
         Ok(())
@@ -530,7 +530,10 @@ impl Nexus for NexusClient {
         };
         let or = |own: String, fallback: &str| if own.is_empty() { fallback.to_string() } else { own };
         Ok(CollectionInfo {
-            id: Id::show(coll.id.as_ref()),
+            id: coll
+                .id
+                .map(|id| id.0)
+                .ok_or_else(|| Error::new(format!("Nexus gave no ID for collection {}", reference.slug)))?,
             name: coll.name,
             slug: or(coll.slug, &reference.slug),
             game: or(coll.game.unwrap_or_default().domain_name, &reference.game),
@@ -605,9 +608,11 @@ impl Nexus for NexusClient {
         let digest = md5sum(path)?;
         let body = json!({"size_bytes": size, "filename": filename, "md5": digest});
         let session = self.api_as::<Data<UploadState>>(&format!("{}/uploads", api_v3()), Some(&body), None)?.data;
-        let id = Id::show(session.id.as_ref());
+        let Some(id) = session.id.map(|id| id.0) else {
+            bail!("Nexus gave no ID for the upload of {}. Try again later.", file_name(path));
+        };
         self.put_presigned(&session.presigned_url, path, filename, &digest)?;
-        let state_of = |answer: Data<UploadState>| answer.data.state.unwrap_or_else(|| "None".to_string());
+        let state_of = |answer: Data<UploadState>| answer.data.state.unwrap_or_else(|| "unknown".to_string());
         let finalise = format!("{}/uploads/{id}/finalise", api_v3());
         let mut state = state_of(self.api_as(&finalise, Some(&json!({})), Some("POST"))?);
         for _ in 0..30 {

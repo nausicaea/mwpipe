@@ -90,10 +90,11 @@ pub fn v3_manifest(info: &Info, mods: &[ListedMod], game: &str) -> V3Manifest {
     let mods = mods
         .iter()
         .map(|m| {
-            let location = match m.entry.mod_id {
-                // a missing file ID was "None" in older versions
-                Some(mod_id) => V3Location::Nexus { mod_id: mod_id.to_string(), file_id: m.file_id_str() },
-                None => V3Location::Url { url: m.entry.url.clone() },
+            let location = match (m.entry.mod_id, m.file_id) {
+                (Some(mod_id), Some(file_id)) => {
+                    V3Location::Nexus { mod_id: mod_id.to_string(), file_id: file_id.to_string() }
+                }
+                _ => V3Location::Url { url: m.entry.url.clone() },
             };
             V3Mod {
                 name: m.name.clone(),

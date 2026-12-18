@@ -103,23 +103,23 @@ impl ListedMod {
         Some(Choices { kind: Some("fomod".to_string()), options })
     }
 
-    fn file_id_str(&self) -> String {
-        self.file_id.map_or_else(|| "None".to_string(), |f| f.to_string())
+    /// The mod ID and the file ID with `sep` between them ("5-7"), or only the mod ID if there is no file ID.
+    /// None for a mod that is not on Nexus.
+    fn nexus_ids(&self, sep: char) -> Option<String> {
+        let mod_id = self.entry.mod_id?;
+        Some(self.file_id.map_or_else(|| mod_id.to_string(), |file_id| format!("{mod_id}{sep}{file_id}")))
     }
 
-    /// The key that collection::Mod uses to find the overrides of this mod.
+    /// The key that collection::Mod uses to find the overrides of this mod (`collection::Mod::key`).
     pub fn override_key(&self) -> String {
-        match self.entry.mod_id {
-            Some(mod_id) => format!("{mod_id}-{}", self.file_id_str()),
-            None => self.name.clone(),
-        }
+        self.nexus_ids('-').unwrap_or_else(|| self.name.clone())
     }
 
     fn cache_key(&self) -> String {
-        let e = &self.entry;
-        match e.mod_id {
-            Some(mod_id) => format!("{}/{mod_id}/{}", e.game.as_deref().unwrap_or("None"), self.file_id_str()),
-            None => e.url.clone(),
+        match (self.entry.game.as_deref(), self.nexus_ids('/')) {
+            (Some(game), Some(ids)) => format!("{game}/{ids}"),
+            (None, Some(ids)) => ids,
+            (_, None) => self.entry.url.clone(),
         }
     }
 
@@ -177,13 +177,9 @@ fn resolve_collection_id(client: &dyn Nexus, game: &str, reference: &str) -> Res
             info.game
         );
     }
-    let revision = info.revision.map_or_else(|| "None".to_string(), |r| r.to_string());
-    log::info!(
-        "collection {} ({:?}, revision {revision}) has the ID {}",
-        info.slug,
-        info.name.as_deref().unwrap_or("None"),
-        info.id
-    );
+    let name = info.name.as_deref().map_or_else(|| "no name".to_string(), |n| format!("{n:?}"));
+    let revision = info.revision.map_or_else(|| "no revision".to_string(), |r| format!("revision {r}"));
+    log::info!("collection {} ({name}, {revision}) has the ID {}", info.slug, info.id);
     Ok((info.id, info.name))
 }
 
@@ -464,13 +460,15 @@ fn upload(
     let created = client.create_collection(&upload_id, collection_data, collection_id.as_deref())?;
     let known_file = settings.state_dir.join("collections.json");
     let mut known: KnownCollections = load_json_or_default(&known_file)?;
-    let created_id = Id::show(created.id.as_ref());
+    let Some(created_id) = created.id.as_ref().map(ToString::to_string) else {
+        bail!("Nexus gave no ID for the new collection. Look at your collections on Nexus.");
+    };
     let record = KnownCollection { name: Some(name), slug: created.slug.clone(), game: Some(game.to_string()) };
     known.insert(created_id.clone(), record);
     save_json(&known_file, &known)?;
     if collection_id.is_none() {
-        let slug = created.slug.as_deref().unwrap_or("None");
-        result.url = Some(format!("https://www.nexusmods.com/games/{game}/collections/{slug}"));
+        result.url =
+            created.slug.as_deref().map(|slug| format!("https://www.nexusmods.com/games/{game}/collections/{slug}"));
     }
     result.collection_id = Some(collection_id.unwrap_or(created_id));
     result.revision = created.revision_number;

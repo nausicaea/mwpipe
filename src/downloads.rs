@@ -4,14 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::Settings;
-use crate::util::{Context, Result, ext_lower, file_name, load_json_or_default, md5sum, save_json, sorted_dir};
+use crate::util::{Context, Result, ext_lower, file_name, load_json, md5sum, save_json, sorted_dir};
 
 /// A file that `DownloadCache::dedupe` removed (or would remove), and the identical file that it kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,28 +20,26 @@ pub struct Duplicate {
     pub kept: PathBuf,
 }
 
-/// The MD5 cache: archive name -> (size, mtime, MD5).
+/// The MD5 cache: archive name -> (size, modification time, MD5).
 type Md5Cache = BTreeMap<String, CachedMd5>;
 
-/// An entry of the MD5 cache. The file stores it as the array `[size, mtime, md5]`.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(from = "(u64, f64, String)", into = "(u64, f64, String)")]
+/// An entry of the MD5 cache: the size and the modification time of the archive, and its MD5.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct CachedMd5 {
     size: u64,
-    mtime: f64,
+    modified: SystemTime,
     md5: String,
 }
 
-impl From<(u64, f64, String)> for CachedMd5 {
-    fn from((size, mtime, md5): (u64, f64, String)) -> Self {
-        CachedMd5 { size, mtime, md5 }
-    }
-}
-
-impl From<CachedMd5> for (u64, f64, String) {
-    fn from(entry: CachedMd5) -> Self {
-        (entry.size, entry.mtime, entry.md5)
-    }
+/// Read the MD5 cache. A file that is not valid (for example, the format of an older version) gives an
+/// empty cache: mwpipe calculates the MD5 values again.
+fn load_md5_cache(path: &Path) -> Md5Cache {
+    load_json(path)
+        .unwrap_or_else(|err| {
+            log::warn!("{err}. mwpipe calculates the MD5 values again.");
+            None
+        })
+        .unwrap_or_default()
 }
 
 /// The archives in the downloads directory, found by MD5 or by file name.
@@ -81,23 +79,22 @@ impl DownloadCache {
 
     /// MD5 with a (size, mtime) cache.
     // The cache file stores mtime as a float (the Python format). The same file gives the same float.
-    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
     pub fn md5(&mut self, path: &Path) -> Result<String> {
         let cache = match &mut self.md5_cache {
             Some(cache) => cache,
-            None => self.md5_cache.insert(load_json_or_default(&self.md5_cache_file)?),
+            None => self.md5_cache.insert(load_md5_cache(&self.md5_cache_file)),
         };
         let meta = fs::metadata(path).ctx(path)?;
-        let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 * 1e-9;
+        let modified = meta.modified().ctx(path)?;
         let name = file_name(path);
         if let Some(entry) = cache.get(&name)
             && entry.size == meta.len()
-            && entry.mtime == mtime
+            && entry.modified == modified
         {
             return Ok(entry.md5.clone());
         }
         let digest = md5sum(path)?;
-        cache.insert(name, CachedMd5 { size: meta.len(), mtime, md5: digest.clone() });
+        cache.insert(name, CachedMd5 { size: meta.len(), modified, md5: digest.clone() });
         save_json(&self.md5_cache_file, cache)?;
         Ok(digest)
     }
@@ -265,8 +262,6 @@ mod tests {
         let archive = d.join("a.7z");
         write_at(&archive, b"abc", 1_000_000_000.5);
         cache.md5(&archive).unwrap();
-        let stored: Value = serde_json::from_str(&fs::read_to_string(&cache.md5_cache_file).unwrap()).unwrap();
-        assert_eq!(stored["a.7z"][1], serde_json::json!(1_000_000_000.5));
         write_at(&archive, content, seconds);
         let expected_file = touch(&dir.path().join("expected"), expected_content.as_bytes());
         assert_eq!(cache.md5(&archive).unwrap(), md5sum(&expected_file).unwrap());
@@ -282,14 +277,32 @@ mod tests {
     }
 
     #[rstest]
-    fn md5_cache_keeps_its_format(dir: TempDir) {
+    fn md5_cache_stores_size_time_and_md5(dir: TempDir) {
         let (mut cache, d) = cache(dir.path());
-        let archive = touch(&d.join("a.7z"), b"abc");
+        let archive = d.join("a.7z");
+        write_at(&archive, b"abc", 1_000_000_000.5);
         let md5 = cache.md5(&archive).unwrap();
         let stored: Value = serde_json::from_str(&fs::read_to_string(&cache.md5_cache_file).unwrap()).unwrap();
-        let entry = stored["a.7z"].as_array().unwrap();
-        assert_eq!((entry.len(), &entry[0], &entry[2]), (3, &serde_json::json!(3), &serde_json::json!(md5)));
-        assert!(entry[1].is_f64());
+        let time = serde_json::json!({"secs_since_epoch": 1_000_000_000, "nanos_since_epoch": 500_000_000});
+        assert_eq!(stored["a.7z"], serde_json::json!({"size": 3, "modified": time, "md5": md5}));
+    }
+
+    #[rstest]
+    #[case::older_version(r#"{"a.7z": [3, 1000000000.5, "00000000000000000000000000000000"]}"#)]
+    #[case::not_json("{")]
+    fn md5_cache_that_is_not_valid_is_made_again(dir: TempDir, #[case] text: &str) {
+        let (mut cache, d) = cache(dir.path());
+        let archive = d.join("a.7z");
+        write_at(&archive, b"abc", 1_000_000_000.5);
+        touch(&cache.md5_cache_file, text.as_bytes());
+        let (md5, logs) = capture_logs(|| cache.md5(&archive));
+        assert_eq!(md5.unwrap(), md5sum(&archive).unwrap());
+        assert!(
+            logs.iter().any(|(level, m)| *level == log::Level::Warn && m.contains("calculates the MD5")),
+            "{logs:?}"
+        );
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&cache.md5_cache_file).unwrap()).unwrap();
+        assert!(stored["a.7z"].is_object());
     }
 
     #[rstest]

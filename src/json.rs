@@ -25,11 +25,6 @@ impl Id {
     pub fn is_set(&self) -> bool {
         !self.0.is_empty() && self.0.parse::<f64>() != Ok(0.0)
     }
-
-    /// The text of an optional ID. "None" for a missing ID: the stored keys of older versions use this text.
-    pub fn show(id: Option<&Id>) -> String {
-        id.map_or_else(|| "None".to_string(), |id| id.0.clone())
-    }
 }
 
 impl fmt::Display for Id {
@@ -88,13 +83,13 @@ pub fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -
     Ok(T::deserialize(Value::deserialize(d)?).unwrap_or_default())
 }
 
-/// The text of a scalar as older versions showed it (numbers as digits, true as "True").
+/// The text of a scalar: a string as it is, a number as digits, a boolean as "true" or "false".
 /// None for null, objects and arrays.
 fn scalar_text(value: Value) -> Option<String> {
     match value {
         Value::String(s) => Some(s),
         Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(if b { "True" } else { "False" }.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
 }
@@ -171,16 +166,15 @@ mod tests {
         assert_eq!(sample(json!({"id": 5})).id, Some(Id::from(5)));
         assert_eq!(sample(json!({"id": "7"})).id.unwrap().as_u64(), Some(7));
         assert_eq!(sample(json!({"id": [1]})).id, None);
-        assert_eq!(Id::show(None), "None");
         assert!(!Id::from(0).is_set() && !Id::from("").is_set() && Id::from("x").is_set());
     }
 
     #[test]
-    fn python_values() {
+    fn values_of_other_types() {
         let s = sample(json!({"flag": "yes", "name": 3, "list": ["a", 1, true, null, {}], "size": " 12 "}));
         assert!(s.flag);
         assert_eq!(s.name.as_deref(), Some("3"));
-        assert_eq!(s.list, ["a", "1", "True"]);
+        assert_eq!(s.list, ["a", "1", "true"]);
         assert_eq!(s.size, Some(12));
         let empty = sample(json!({"flag": 0, "name": "", "list": "a", "size": -1}));
         assert!(!empty.flag && empty.name.is_none() && empty.list.is_empty() && empty.size.is_none());
