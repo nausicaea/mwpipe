@@ -1,3 +1,9 @@
+## v1.16.3 (2026-12-18)
+
+### Fix
+
+- **voices**: stop at a write error before the long run; add mwpipe.sh --detach (#95)
+
 ## v1.16.2 (2026-12-17)
 
 ### Fix
