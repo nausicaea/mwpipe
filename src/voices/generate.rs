@@ -210,9 +210,10 @@ pub struct Backend {
 /// The error of a job that no server made, because all servers stopped answering.
 const NO_SERVER: &str = "no TTS server answers";
 
-/// The jobs of `speak_all` that no worker took, and the number of jobs that workers make now.
+/// The jobs of `speak_all` that no worker took, the number of jobs that workers make now, and whether the run
+/// stopped.
 struct Queue<'a> {
-    state: Mutex<(VecDeque<&'a Job>, usize)>,
+    state: Mutex<(VecDeque<&'a Job>, usize, bool)>,
     changed: Condvar,
 }
 
@@ -222,6 +223,9 @@ impl<'a> Queue<'a> {
     fn take(&self) -> Option<&'a Job> {
         let mut state = self.state.lock().ok()?;
         loop {
+            if state.2 {
+                return None;
+            }
             if let Some(job) = state.0.pop_front() {
                 state.1 += 1;
                 return Some(job);
@@ -241,25 +245,35 @@ impl<'a> Queue<'a> {
         }
         self.changed.notify_all();
     }
+
+    /// Give no more jobs to the workers.
+    fn stop(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.2 = true;
+        }
+        self.changed.notify_all();
+    }
 }
 
 /// Ask the TTS servers for each job, with `concurrency` workers for each server. The workers take the jobs from
 /// one queue, thus a fast server makes more jobs. If a job fails and its server then does not answer, the job goes
 /// back to the queue and the workers of that server stop. This thread writes the answers to the cache. Return the
-/// jobs that failed, with the error text, and the time of each text that the service made.
+/// jobs that failed, with the error text, and the time of each text that the service made. If a file cannot be
+/// written to the cache, stop at once: all other files would fail too, after the work of the service.
 fn speak_all<'a>(
     jobs: &[&'a Job],
     cfg: &VoiceConfig,
     cache: &Path,
     tts: &dyn Tts,
     backends: &[Backend],
-) -> (Vec<(&'a Job, String)>, Vec<Sample>) {
-    let queue = Queue { state: Mutex::new((jobs.iter().copied().collect(), 0)), changed: Condvar::new() };
+) -> Result<Spoken<'a>> {
+    let queue = Queue { state: Mutex::new((jobs.iter().copied().collect(), 0, false)), changed: Condvar::new() };
     let (sender, answers) = mpsc::channel::<Answer>();
     let mut failed = Vec::new();
     let mut samples = Vec::new();
     let mut progress = if jobs.len() > 1 { crate::util::Progress::new("voices", jobs.len()) } else { None };
     let mut done = 0;
+    let mut write_error = None;
     std::thread::scope(|scope| {
         for backend in backends {
             for _ in 0..backend.server.concurrency.min(jobs.len()) {
@@ -270,8 +284,13 @@ fn speak_all<'a>(
         drop(sender);
         for (job, audio, time) in answers {
             done += 1;
-            match audio.and_then(|audio| write_cached(&cached(cache, job), &audio)) {
-                Ok(()) => samples.push(Sample { chars: job.text.chars().count(), seconds: time.as_secs_f64() }),
+            match audio.map(|audio| write_cached(&cached(cache, job), &audio)) {
+                Ok(Ok(())) => samples.push(Sample { chars: job.text.chars().count(), seconds: time.as_secs_f64() }),
+                Ok(Err(err)) => {
+                    write_error = Some(err);
+                    queue.stop();
+                    break; // the workers stop when they cannot send an answer
+                }
                 Err(err) => {
                     log::debug!("voices: {} failed: {err}", job.path.join("/"));
                     failed.push((job, err.to_string()));
@@ -284,11 +303,20 @@ fn speak_all<'a>(
             }
         }
     });
+    if let Some(err) = write_error {
+        bail!(
+            "The TTS service made a line, but mwpipe cannot write it to the cache. mwpipe stops, because all other \
+             lines would fail too: {err}"
+        );
+    }
     // the jobs that are in the queue now: all servers stopped
     let left = queue.state.into_inner().map(|state| state.0).unwrap_or_default();
     failed.extend(left.into_iter().map(|job| (job, NO_SERVER.to_string())));
-    (failed, samples)
+    Ok((failed, samples))
 }
+
+/// The result of `speak_all`: the jobs that failed, with the error text, and the time of each text.
+type Spoken<'a> = (Vec<(&'a Job, String)>, Vec<Sample>);
 
 /// The answer of a worker: the job, the audio and the time of the request.
 type Answer<'a> = (&'a Job, Result<Vec<u8>>, Duration);
@@ -421,7 +449,7 @@ pub fn run_jobs(
     if let Some(job) = probes.first() {
         // one line alone first: an error of the service (not of a voice) then stops the step at once
         log::info!("voices: trying one line for each of {} voices that have no file in the cache", probes.len());
-        if let Some((_, err)) = speak_all(&[job], cfg, cache, tts, backends).0.pop() {
+        if let Some((_, err)) = speak_all(&[job], cfg, cache, tts, backends)?.0.pop() {
             bail!(
                 "The TTS service did not make the first line ({}, voice {:?}): {err}\nLook at the log of the TTS \
                  service, then run the step again.",
@@ -431,7 +459,7 @@ pub fn run_jobs(
         }
     }
     let start = Instant::now();
-    let (rejected, mut samples) = speak_all(probes.get(1..).unwrap_or_default(), cfg, cache, tts, backends);
+    let (rejected, mut samples) = speak_all(probes.get(1..).unwrap_or_default(), cfg, cache, tts, backends)?;
     if !rejected.is_empty() {
         let lines: Vec<String> = rejected
             .iter()
@@ -453,7 +481,7 @@ pub fn run_jobs(
             lines.join("\n")
         );
     }
-    let (failed, more) = speak_all(&rest, cfg, cache, tts, backends);
+    let (failed, more) = speak_all(&rest, cfg, cache, tts, backends)?;
     samples.extend(more);
     let servers = backends.iter().map(|b| b.server.name.clone()).collect();
     let rate = Rate::measure(&samples, start.elapsed().as_secs_f64(), &cfg.tts.model, servers);
@@ -928,6 +956,25 @@ pub(crate) mod tests {
         assert_eq!(made.len(), calls);
         let voices: std::collections::BTreeSet<&str> = made.iter().map(|(v, _)| v.as_str()).collect();
         assert_eq!(voices.len(), calls.min(3), "one line of each voice first: {made:?}");
+    }
+
+    #[rstest]
+    #[case::first_line(false)]
+    #[case::long_run(true)]
+    fn a_write_error_stops_the_run(dir: TempDir, #[case] voice_in_cache: bool) {
+        let list: Vec<Job> = (0..8).map(|n| job(&n.to_string(), &format!("t{n}"))).collect();
+        if voice_in_cache {
+            touch(&dir.path().join("k0.mp3"), b"a"); // no first line alone: the voice has a file
+        }
+        fs::create_dir_all(dir.path().join("k1.tmp")).unwrap(); // not even root can write this file
+        fs::create_dir_all(dir.path().join("k0.tmp")).unwrap();
+        let tts = FakeTts::default();
+        let err = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(1)).unwrap_err().to_string();
+        assert!(err.contains("cannot write it to the cache"), "{err}");
+        assert!(err.contains(".tmp"), "{err}");
+        if !voice_in_cache {
+            assert_eq!(tts.calls.lock().unwrap().len(), 1, "no other lines after the first line");
+        }
     }
 
     #[rstest]

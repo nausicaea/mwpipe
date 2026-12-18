@@ -57,6 +57,8 @@ both read-only in Docker.
 ```
 
 `mwpipe.sh` runs `docker compose run --rm --build mwpipe` with your UID and GID.
+With `-d` (`--detach`) as the first argument, it runs mwpipe in the background, for example
+`./mwpipe.sh -d voices`. The container stays after the run, for its log (`docker logs`).
 To pull a prebuilt image, set `MWPIPE_IMAGE=ghcr.io/<owner>/mwpipe:latest` in `.env`.
 For all options, see `./mwpipe.sh --help` and `./mwpipe.sh run --help`.
 

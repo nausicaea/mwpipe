@@ -31,7 +31,12 @@ docker compose --profile tts up -d localai       # optional: the example LocalAI
 ./mwpipe.sh --dry-run voices                     # count the lines, characters and files to make, make nothing
 ./mwpipe.sh voices                               # make the files (the same as 'voices generate')
 ./mwpipe.sh voices --progress                    # ... with a progress bar
+./mwpipe.sh --detach voices                      # ... in the background (-d); the command shows the log command
 ```
+
+A run can take many hours. To close the shell during the run, use `./mwpipe.sh --detach`. Do not use
+`docker compose run -d`: compose alone runs mwpipe as UID 1000, not as your user, and then mwpipe cannot write
+the cache and the state.
 
 Up to mwpipe 1.6, the step was a part of `run` (`run --voices`, `run --steps voices`), and the transfer
 commands were `export-voices` and `import-voices`. These forms still work, but they log a warning. A later
