@@ -16,12 +16,12 @@ use crate::bail;
 use crate::collection::{HashEntry, Mod};
 use crate::fomod::{FomodInstaller, find_module_config};
 use crate::util::{
-    Context, Error, Result, ext_lower, file_name, move_path, norm_rel, path_str, remove_tree, resolve_ci, safe_join,
-    sorted_dir, split_ext, walk_files,
+    Context, Error, Result, ext_lower, file_name, move_path, norm_rel, remove_tree, resolve_ci, safe_join, sorted_dir,
+    walk_files,
 };
 
-pub const PLUGIN_EXTS: &[&str] = &[".esm", ".esp", ".omwaddon", ".omwgame", ".omwscripts"];
-const ARCHIVE_EXTS: &[&str] = &[".bsa", ".ba2"];
+pub const PLUGIN_EXTS: &[&str] = &["esm", "esp", "omwaddon", "omwgame", "omwscripts"];
+const ARCHIVE_EXTS: &[&str] = &["bsa", "ba2"];
 const ASSET_DIRS: &[&str] = &[
     "meshes",
     "textures",
@@ -101,7 +101,7 @@ pub fn install_from_hashes(tree: &Path, hashes: &[HashEntry], dest: &Path) -> Re
             .flatten()
             .filter(|p| {
                 let rel = p.strip_prefix(tree).unwrap_or(p);
-                norm_rel(&path_str(rel)).to_lowercase().ends_with(&suffix)
+                norm_rel(&rel.to_string_lossy()).to_lowercase().ends_with(&suffix)
             })
             .min_by_key(|p| p.components().count());
         let Some(src) = src else {
@@ -143,7 +143,7 @@ fn folder_hints(module: &Mod, archive_name: &str, tree: &Path, roots: &[PathBuf]
     )];
     for r in roots {
         let mark = if chosen.contains(&canonical(r)) { 'x' } else { ' ' };
-        lines.push(format!("  [{mark}] {}", path_str(r.strip_prefix(tree).unwrap_or(r))));
+        lines.push(format!("  [{mark}] {}", r.strip_prefix(tree).unwrap_or(r).display()));
     }
     lines
 }
@@ -221,7 +221,8 @@ fn install_tree(
         roots = vec![tree.to_path_buf()];
     }
     if roots.len() > 1 {
-        let names: Vec<String> = roots.iter().map(|r| path_str(r.strip_prefix(tree).unwrap_or(r))).collect();
+        let names: Vec<String> =
+            roots.iter().map(|r| r.strip_prefix(tree).unwrap_or(r).display().to_string()).collect();
         log::warn!(
             "{}: {} candidate data folders, adding all of them: {} (to select one, use 'data' in the overrides)",
             module.name,
@@ -277,12 +278,11 @@ pub fn prune_to_plugins(roots: &[PathBuf]) -> Result<()> {
 /// overwrites a file. If another file has the lower-case name, the code keeps both files and writes a warning.
 pub fn lowercase_textures(root: &Path) -> Result<()> {
     for path in walk_files(root) {
-        let name = file_name(&path);
-        let (stem, ext) = split_ext(&name);
-        if ext.to_lowercase() != ".dds" || ext == ".dds" {
+        let Some(ext) = path.extension() else { continue };
+        if !ext.eq_ignore_ascii_case("dds") || ext == "dds" {
             continue;
         }
-        let target = path.with_file_name(format!("{stem}.dds"));
+        let target = path.with_extension("dds");
         if let (Ok(a), Ok(b)) = (fs::metadata(&target), fs::metadata(&path))
             && (a.dev(), a.ino()) != (b.dev(), b.ino())
         {

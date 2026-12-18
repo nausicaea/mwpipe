@@ -8,7 +8,7 @@ use crate::testutil::tes3;
 use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, touch, write_json};
 use crate::tools;
 use crate::tools::tests::FnRunner;
-use crate::util::{file_name, md5sum, path_str};
+use crate::util::{file_name, md5sum};
 use rstest::rstest;
 use serde_json::Value;
 use serde_json::json;
@@ -193,7 +193,7 @@ fn full_offline(dir: TempDir) {
     );
     write_json(
         &s.state_dir.join("current.json"),
-        &json!({"slug": "test", "game": "morrowind", "revision": 1, "name": "Test", "dir": path_str(&coll_dir)}),
+        &json!({"slug": "test", "game": "morrowind", "revision": 1, "name": "Test", "dir": coll_dir.display().to_string()}),
     );
 
     let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
@@ -315,7 +315,7 @@ fn groundcover_tool_gets_no_userdata_token(dir: TempDir) {
     crate::util::capture_logs(|| pipe.run(&[Step::Groundcover], None)).0.unwrap();
     let first = seen.borrow()[0].clone();
     assert!(!first.contains("?userdata?"));
-    assert!(first.contains(&format!("data-local={}", quote(&path_str(&s.data_dir.join("data"))))));
+    assert!(first.contains(&format!("data-local={}", quote(&s.data_dir.join("data").display().to_string()))));
 }
 
 #[rstest]
@@ -329,7 +329,7 @@ fn collection_order_before_base_master_is_kept(dir: TempDir) {
     let order = ["Morrowind.esm", "Tribunal.esm", "Distant_Seafloor_2.00.esm", "Bloodmoon.esm"];
     collection_with_order(&s, &order);
     s.ensure_dirs().unwrap();
-    write_json(&s.state_dir.join("manifest.json"), &json!({"_order": [path_str(&module)]}));
+    write_json(&s.state_dir.join("manifest.json"), &json!({"_order": [module.display().to_string()]}));
     let pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
     crate::util::capture_logs(|| pipe.ws.configure()).0.unwrap();
     assert_eq!(OpenMWConfig::load(&s.openmw_cfg).unwrap().content, order);
@@ -347,7 +347,7 @@ fn groundcover_plugins_are_detected_and_moved_to_groundcover(dir: TempDir) {
     touch(&s.morrowind_data.join("Manual.esp"), &grass); // not from a mod: unchanged
     write_json(&s.config_dir.join("overrides.json"), &json!({"disable": ["Rem_Off.esp"]}));
     s.ensure_dirs().unwrap();
-    write_json(&s.state_dir.join("manifest.json"), &json!({"_order": [path_str(&module)]}));
+    write_json(&s.state_dir.join("manifest.json"), &json!({"_order": [module.display().to_string()]}));
     crate::util::capture_logs(|| Pipeline::new(s.clone(), Options::default()).unwrap().ws.configure()).0.unwrap();
     let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
     assert_eq!(cfg.groundcover, ["Rem_AC.esp"]);

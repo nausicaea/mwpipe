@@ -13,8 +13,7 @@ use crate::collection::{Mod, SourceKind, mod_count};
 use crate::install::{install_mod, lowercase_textures, prune_to_plugins};
 use crate::nexus::{CollectionArchive, CollectionRef, FileId, ModId, filename_from_url};
 use crate::util::{
-    Context, Error, Result, file_name, hex, is_inside, load_json_or_default, md5sum, save_json, sorted_dir, split_ext,
-    walk_files,
+    Context, Error, Result, file_name, hex, is_inside, load_json_or_default, md5sum, save_json, sorted_dir, walk_files,
 };
 
 use super::{Current, Installed, Manifest, Pipeline, collection_dir_name};
@@ -24,7 +23,8 @@ impl Pipeline {
         let client = self.client()?;
         client.require_premium()?; // fail before downloading anything
         let CollectionArchive { url, revision, collection_name: name } = client.collection_archive(reference)?;
-        let suffix = split_ext(&filename_from_url(&url, "x.7z")).1.to_string();
+        let file = filename_from_url(&url, "x.7z");
+        let suffix = Path::new(&file).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let archive = self.ws.settings.downloads_dir.join(format!("collection-{}-{revision}{suffix}", reference.slug));
         let previous = if archive.exists() { Some(md5sum(&archive)?) } else { None };
         client.download(&url, &archive, None)?; // always: Nexus edits a draft revision in place, so a cached copy goes stale

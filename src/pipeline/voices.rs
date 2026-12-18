@@ -192,7 +192,7 @@ impl Workspace {
             .content
             .iter()
             .filter_map(|c| available.get(&c.to_lowercase()))
-            .filter(|p| matches!(ext_lower(p).as_str(), ".esm" | ".esp" | ".omwaddon" | ".omwgame"))
+            .filter(|p| matches!(ext_lower(p).as_str(), "esm" | "esp" | "omwaddon" | "omwgame"))
             .cloned()
             .collect();
         let archives = archives(&cfg.archives, data_dirs);
@@ -664,7 +664,7 @@ mod tests {
         crate::testutil::write_json(
             &s.state_dir.join("current.json"),
             &serde_json::json!({"slug": "test", "game": "morrowind", "revision": 1, "name": "Test",
-                                "dir": crate::util::path_str(&coll_dir)}),
+                                "dir": coll_dir.display().to_string()}),
         );
         install(&s);
         let tts = FakeTts::default();

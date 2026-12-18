@@ -61,21 +61,15 @@ impl Serialize for Id {
     }
 }
 
-/// Python truthiness of a JSON value: null, false, 0, "", [] and {} are false.
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
+/// A flag: `true`, a number that is not 0, or a text that means yes ("true", "yes" or "1"; see
+/// `util::is_yes`). All other values are false.
+pub fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Bool(b) => b,
         Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
-
-/// A flag: any value that is not null, false, 0, "", [] or {} is true.
-pub fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(is_truthy(&Value::deserialize(d)?))
+        Value::String(s) => crate::util::is_yes(&s),
+        _ => false,
+    })
 }
 
 /// The value, or its default if the JSON has another type.
@@ -94,10 +88,13 @@ fn scalar_text(value: Value) -> Option<String> {
     }
 }
 
-/// Text that is not empty: None for null, false, "" and for values that are not scalars.
+/// Text that is not empty: a string or a number. None for "", null, booleans, lists and objects.
 pub fn text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let value = Value::deserialize(d)?;
-    Ok(if is_truthy(&value) { scalar_text(value) } else { None })
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) if !s.is_empty() => Some(s),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
 }
 
 /// A list of texts. Each scalar becomes text; other items and other types are ignored.
@@ -141,13 +138,14 @@ pub fn items<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
     use serde_json::json;
 
     #[derive(Deserialize)]
     struct Sample {
         #[serde(default, deserialize_with = "lenient")]
         id: Option<Id>,
-        #[serde(default, deserialize_with = "truthy")]
+        #[serde(default, deserialize_with = "flag")]
         flag: bool,
         #[serde(default, deserialize_with = "text")]
         name: Option<String>,
@@ -171,12 +169,39 @@ mod tests {
 
     #[test]
     fn values_of_other_types() {
-        let s = sample(json!({"flag": "yes", "name": 3, "list": ["a", 1, true, null, {}], "size": " 12 "}));
-        assert!(s.flag);
+        let s = sample(json!({"name": 3, "list": ["a", 1, true, null, {}], "size": " 12 "}));
         assert_eq!(s.name.as_deref(), Some("3"));
         assert_eq!(s.list, ["a", "1", "true"]);
         assert_eq!(s.size, Some(12));
-        let empty = sample(json!({"flag": 0, "name": "", "list": "a", "size": -1}));
-        assert!(!empty.flag && empty.name.is_none() && empty.list.is_empty() && empty.size.is_none());
+        let empty = sample(json!({"name": "", "list": "a", "size": -1}));
+        assert!(empty.name.is_none() && empty.list.is_empty() && empty.size.is_none());
+    }
+
+    #[rstest]
+    #[case::bool_true(json!(true), true)]
+    #[case::bool_false(json!(false), false)]
+    #[case::one(json!(1), true)]
+    #[case::zero(json!(0), false)]
+    #[case::yes(json!(" Yes "), true)]
+    #[case::text_true(json!("true"), true)]
+    #[case::text_false(json!("false"), false)]
+    #[case::text_no(json!("no"), false)]
+    #[case::empty_text(json!(""), false)]
+    #[case::null(json!(null), false)]
+    #[case::list(json!([1]), false)]
+    #[case::object(json!({"a": 1}), false)]
+    fn flags(#[case] value: Value, #[case] expected: bool) {
+        assert_eq!(sample(json!({"flag": value})).flag, expected);
+    }
+
+    #[rstest]
+    #[case::text(json!("Mod"), Some("Mod"))]
+    #[case::number(json!(0), Some("0"))]
+    #[case::empty(json!(""), None)]
+    #[case::bool_true(json!(true), None)]
+    #[case::bool_false(json!(false), None)]
+    #[case::list(json!(["a"]), None)]
+    fn texts_of_a_field(#[case] value: Value, #[case] expected: Option<&str>) {
+        assert_eq!(sample(json!({"name": value})).name.as_deref(), expected);
     }
 }

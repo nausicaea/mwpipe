@@ -43,7 +43,7 @@ use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, Workspac
 use crate::publish::{BuildOptions, build_collection};
 use crate::settings::{PathOptions, Settings, read_api_key};
 use crate::tools::SystemRunner;
-use crate::util::{Context, Error, Result, file_name, init_logging, split_ext};
+use crate::util::{Context, Error, Result, file_stem, init_logging};
 
 const EPILOG: &str = "These environment variables are equivalent to the path flags: OPENMW_DATA_DIR, OPENMW_CONFIG_DIR, \
     OPENMW_CONFIG, MORROWIND_DATA_FILES, MODS_DIR, DOWNLOADS_DIR, GENERATED_DIR, MWPIPE_CACHE_DIR, MWPIPE_STATE_DIR, \
@@ -302,7 +302,7 @@ impl BuildArgs {
             name = Some(if self.modlist == "-" {
                 "collection".to_string()
             } else {
-                split_ext(&file_name(std::path::Path::new(&self.modlist))).0.to_string()
+                file_stem(std::path::Path::new(&self.modlist))
             });
         }
         BuildOptions {

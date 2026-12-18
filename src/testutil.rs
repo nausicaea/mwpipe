@@ -18,7 +18,7 @@ use crate::nexus::{
 };
 use crate::pipeline::{Options, Pipeline};
 use crate::settings::Settings;
-use crate::util::{Result, file_name, save_json, split_ext};
+use crate::util::{Result, file_stem, save_json};
 
 pub fn tmp() -> TempDir {
     tempfile::tempdir().expect("a temporary directory")
@@ -194,7 +194,7 @@ impl Nexus for FakeClient {
         if let Some(f) = self.download_fn.borrow().as_ref() {
             f(url, dest);
         } else {
-            let stem = split_ext(&file_name(Path::new(url))).0.to_string();
+            let stem = file_stem(Path::new(url));
             touch(dest, &plugin_zip(&stem));
         }
         Ok(dest.to_path_buf())

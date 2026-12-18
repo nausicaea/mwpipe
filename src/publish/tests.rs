@@ -6,7 +6,6 @@ use crate::nexus::ModId;
 use crate::testutil::dir;
 use crate::testutil::{FakeClient, settings, tmp, touch, zip_bytes};
 use crate::tools::tests::FnRunner;
-use crate::util::split_ext;
 use rstest::{fixture, rstest};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -264,7 +263,7 @@ fn variant_folders_are_installed_and_recorded(#[from(env)] e: Env) {
 fn picks_for_several_files_of_one_mod(#[from(env)] e: Env) {
     let variants = || -> crate::testutil::DownloadFn {
         Box::new(|url: &str, dest: &Path| {
-            let stem = split_ext(&file_name(Path::new(url))).0.to_string();
+            let stem = crate::util::file_stem(Path::new(url));
             let (a, b) = (format!("00 {stem}/a.esp"), format!("01 {stem}/b.esp"));
             fs::write(dest, zip_bytes(&[(a.as_str(), "a"), (b.as_str(), "b")])).unwrap();
         })

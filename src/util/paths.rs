@@ -1,7 +1,7 @@
 //! Names and paths: portable names, extensions, and paths that must stay inside their folder.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::{Result, sorted_dir};
 use crate::bail;
@@ -36,44 +36,19 @@ pub fn game_path(path: &str) -> String {
     path.replace('\\', "/").to_lowercase()
 }
 
-/// The string form of a path, with the normalisation of Python's `pathlib`: no repeated or
-/// trailing separators, no "." components.
-pub fn path_str(path: &Path) -> String {
-    let mut out = String::new();
-    for comp in path.components() {
-        match comp {
-            Component::RootDir => out.push('/'),
-            Component::CurDir => {}
-            other => {
-                if !out.is_empty() && !out.ends_with('/') {
-                    out.push('/');
-                }
-                out.push_str(&other.as_os_str().to_string_lossy());
-            }
-        }
-    }
-    if out.is_empty() { ".".to_string() } else { out }
-}
-
 /// The file name of a path as a string ("" if there is none).
 pub fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Split a path into (root, extension), as Python's `os.path.splitext` does.
-/// The extension starts at the last '.' of the last component, unless that component starts with dots only.
-pub fn split_ext(path: &str) -> (&str, &str) {
-    let base_start = path.rfind('/').map_or(0, |i| i + 1);
-    let base = &path[base_start..];
-    match base.rfind('.') {
-        Some(dot) if base[..dot].chars().any(|c| c != '.') => path.split_at(base_start + dot),
-        _ => (path, ""),
-    }
+/// The file name of a path without its extension (`Path::file_stem`), as a string ("" if there is none).
+pub fn file_stem(path: &Path) -> String {
+    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The extension of a file name, in lower case (".esp"), or "".
+/// The extension of a path without the dot (`Path::extension`), in lower case ("esp"), or "".
 pub fn ext_lower(path: &Path) -> String {
-    split_ext(&file_name(path)).1.to_lowercase()
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
 /// Return true if `path` is `base` or below it, after the code resolves '..' and symlinks.
@@ -146,6 +121,7 @@ mod tests {
     use super::*;
     use crate::testutil::dir;
     use rstest::rstest;
+    use std::path::Component;
 
     #[test]
     fn safe_join_keeps_paths_inside() {
@@ -205,11 +181,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::double_dot("tr/lnd/c_01..dds", ("tr/lnd/c_01.", ".dds"))]
+    #[case::plugin("Data Files/Mod.ESP", ("Mod", "esp"))]
+    #[case::double_dot("tr/lnd/c_01..dds", ("c_01.", "dds"))]
+    #[case::two_extensions("a.tar.gz", ("a.tar", "gz"))]
     #[case::hidden_file(".hidden", (".hidden", ""))]
-    #[case::dot_in_folder("a.b/c", ("a.b/c", ""))]
-    fn extensions(#[case] path: &str, #[case] expected: (&str, &str)) {
-        assert_eq!(split_ext(path), expected);
+    #[case::dot_in_folder("a.b/c", ("c", ""))]
+    #[case::no_name("", ("", ""))]
+    fn stems_and_extensions(#[case] path: &str, #[case] expected: (&str, &str)) {
+        let path = Path::new(path);
+        assert_eq!((file_stem(path).as_str(), ext_lower(path).as_str()), expected);
     }
 
     #[rstest]
@@ -223,6 +203,5 @@ mod tests {
     #[test]
     fn normalized_paths() {
         assert_eq!(norm_rel("\\./x/"), "x");
-        assert_eq!(path_str(Path::new("/a//b/./c/")), "/a/b/c");
     }
 }

@@ -13,7 +13,9 @@ use crate::bail;
 use crate::downloads::DownloadCache;
 use crate::modlist::{ModEntry, Pick, PickTarget};
 use crate::nexus::{FileId, ModFile, ModId, Nexus, filename_from_url};
-use crate::util::{Context, Error, Result, UrlParts, file_name, load_json_or_default, save_json, split_ext, unquote};
+use crate::util::{
+    Context, Error, Result, UrlParts, ext_lower, file_name, file_stem, load_json_or_default, save_json, unquote,
+};
 
 /// A readable name for a URL that is not Nexus: the project in a GitLab or GitHub path, or else the file stem.
 pub fn direct_name(url: &str) -> String {
@@ -23,7 +25,7 @@ pub fn direct_name(url: &str) -> String {
         return segments[index - 1].clone();
     }
     if let Some(last) = segments.last().filter(|s| !GENERIC_SEGMENTS.contains(&s.as_str())) {
-        return split_ext(last).0.to_string();
+        return file_stem(Path::new(last));
     }
     let host = parts.hostname();
     if host.is_empty() { "download".to_string() } else { host }
@@ -139,7 +141,7 @@ fn direct_candidates(downloads: &Path, stem: &str) -> Vec<String> {
         .into_iter()
         .filter(|f| f.is_file())
         .map(|f| file_name(&f))
-        .filter(|n| split_ext(n).1 != ".part" && (n == stem || n.starts_with(&format!("{stem}."))))
+        .filter(|n| ext_lower(Path::new(n)) != "part" && (n == stem || n.starts_with(&format!("{stem}."))))
         .collect();
     names.sort();
     names

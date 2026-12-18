@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json::{Id, items, lenient, paths, text, text_map, texts, truthy};
+use crate::json::{Id, flag, items, lenient, paths, text, text_map, texts};
 use crate::util::{Error, Result, load_json, safe_name};
 
 /// The `type` of a mod source.
@@ -110,9 +110,9 @@ pub struct ModOverrides {
     /// The archive folders to install.
     #[serde(default, deserialize_with = "lenient_texts", skip_serializing_if = "Option::is_none")]
     pub data: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "truthy", skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, deserialize_with = "flag", skip_serializing_if = "std::ops::Not::not")]
     pub skip: bool,
-    #[serde(default, deserialize_with = "truthy", skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, deserialize_with = "flag", skip_serializing_if = "std::ops::Not::not")]
     pub include: bool,
 }
 
@@ -218,7 +218,7 @@ pub struct LoadOrderEntry {
     pub id: String,
     #[serde(default, deserialize_with = "lenient")]
     pub name: String,
-    #[serde(default = "yes", deserialize_with = "truthy")]
+    #[serde(default = "yes", deserialize_with = "flag")]
     pub enabled: bool,
 }
 
@@ -245,7 +245,7 @@ struct ModEntry {
     name: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     source: Source,
-    #[serde(default, deserialize_with = "truthy")]
+    #[serde(default, deserialize_with = "flag")]
     optional: bool,
     #[serde(default, deserialize_with = "lenient")]
     phase: f64,

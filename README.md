@@ -345,6 +345,9 @@ Use `config/overrides.json` for settings that a collection cannot express. The k
 }
 ```
 
+`skip` and `include` are true for `true`, a number that is not 0, or the text `"true"`, `"yes"` or `"1"`.
+All other values are false.
+
 mwpipe finds groundcover plugins (for example Remiros' Groundcover) in the installed mods and puts
 them on `groundcover=` lines, not on `content=` lines. A groundcover plugin has only STAT and CELL
 records, and each static uses a model in `meshes/grass/`. This is the rule that OpenMW uses. Use

@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::archives::DEFAULT_LIMIT;
 use crate::bail;
-use crate::json::{Id, items, lenient, number, text, truthy};
+use crate::json::{Id, flag, items, lenient, number, text};
 use crate::util::{Context, Error, Result, UrlParts, file_name, md5sum, redact};
 
 #[cfg(test)]
@@ -128,7 +128,7 @@ pub struct User {
     pub name: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub user_id: Option<Id>,
-    #[serde(default, deserialize_with = "truthy")]
+    #[serde(default, deserialize_with = "flag")]
     pub is_premium: bool,
 }
 
@@ -141,7 +141,7 @@ pub struct ModPage {
     pub version: Option<String>,
     #[serde(default, deserialize_with = "text")]
     pub author: Option<String>,
-    #[serde(default, deserialize_with = "truthy")]
+    #[serde(default, deserialize_with = "flag")]
     pub adult_content: bool,
     /// The primary main file that passed the security scan.
     #[serde(default, deserialize_with = "lenient")]

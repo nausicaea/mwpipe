@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bail;
-use crate::util::{Context, Error, Result, ext_lower, file_name, sorted_dir, split_ext};
+use crate::util::{Context, Error, Result, ext_lower, file_name, file_stem, sorted_dir};
 use crate::voices;
 use crate::voices::cloning::{self, Clip, Reference, Sounds};
 use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, VoiceConfig};
@@ -251,9 +251,9 @@ fn designed_references(
     }
     let names = reference_names(order);
     let mut found = BTreeMap::new();
-    for wav in sorted_dir(dir).into_iter().filter(|p| p.is_file() && ext_lower(p) == ".wav") {
+    for wav in sorted_dir(dir).into_iter().filter(|p| p.is_file() && ext_lower(p) == "wav") {
         let file = file_name(&wav);
-        let name = match names.get(&split_ext(&file).0.to_lowercase()) {
+        let name = match names.get(&file_stem(&wav).to_lowercase()) {
             Some(Some(name)) => copies.get(name).unwrap_or(name),
             Some(None) => bail!(
                 "{}: more than one race and sex or actor ID has this file name. Give the voice to the characters in \

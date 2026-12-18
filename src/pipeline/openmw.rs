@@ -127,7 +127,7 @@ impl Workspace {
             .map(std::string::ToString::to_string)
             .collect();
         for root in mod_roots {
-            archives.extend(sorted_dir(root).iter().filter(|p| ext_lower(p) == ".bsa").map(|p| file_name(p)));
+            archives.extend(sorted_dir(root).iter().filter(|p| ext_lower(p) == "bsa").map(|p| file_name(p)));
         }
         archives
     }
@@ -185,7 +185,7 @@ impl Workspace {
             cfg.content.iter().filter_map(|c| available.get(&c.to_lowercase()).cloned()).collect();
         let mut targets: Vec<PathBuf> = plugins
             .iter()
-            .filter(|p| ext_lower(p) == ".esp" && p.starts_with(&self.settings.mods_dir))
+            .filter(|p| ext_lower(p) == "esp" && p.starts_with(&self.settings.mods_dir))
             .cloned()
             .collect();
         targets.retain(|p| {
@@ -384,7 +384,7 @@ impl PluginSets {
     /// it).
     fn data_order(&self) -> Vec<String> {
         let mut paths: Vec<&PathBuf> = self.available.values().collect();
-        paths.sort_by_key(|p| !matches!(ext_lower(p).as_str(), ".esm" | ".omwgame"));
+        paths.sort_by_key(|p| !matches!(ext_lower(p).as_str(), "esm" | "omwgame"));
         paths.iter().map(|p| file_name(p)).collect()
     }
 
@@ -417,7 +417,7 @@ impl PluginSets {
         for (key, path) in &self.available {
             if !listed.contains(key)
                 && !self.disabled.contains(key)
-                && matches!(ext_lower(path).as_str(), ".omwscripts" | ".omwaddon")
+                && matches!(ext_lower(path).as_str(), "omwscripts" | "omwaddon")
             {
                 content.push(file_name(path));
             }
