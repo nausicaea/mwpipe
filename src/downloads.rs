@@ -69,7 +69,7 @@ impl DownloadCache {
 
     /// The archives in the downloads directory, sorted, without unfinished downloads.
     pub fn files(&self) -> Vec<PathBuf> {
-        sorted_dir(&self.dir).into_iter().filter(|f| f.is_file() && ext_lower(f) != ".part").collect()
+        sorted_dir(&self.dir).into_iter().filter(|f| f.is_file() && ext_lower(f) != "part").collect()
     }
 
     /// Tell the cache that a file was added to the downloads directory.

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::util::{Context, Result, ext_lower, file_name, game_path, path_str, sorted_dir, split_ext, walk_files};
+use crate::util::{Context, Result, ext_lower, file_name, game_path, sorted_dir, walk_files};
 
 const TEXTURE_EXTS: &[&str] = &["dds", "tga", "bmp", "jpg", "png"]; // OpenMW falls back between these
 
@@ -86,7 +86,9 @@ pub fn texture_refs(nif: &[u8]) -> HashSet<String> {
         }
         let first = ext_at.saturating_sub(260);
         let name = clean(&run[first..]);
-        let name = split_ext(&name).0.trim_end_matches(['.', ' ']);
+        let name = Path::new(&name).with_extension("");
+        let name = name.to_string_lossy();
+        let name = name.trim_end_matches(['.', ' ']);
         if !name.is_empty() {
             refs.insert(name.to_string());
         }
@@ -104,7 +106,7 @@ fn child(folder: &Path, name: &str) -> Option<PathBuf> {
 
 /// `data_dirs` are in load order (later directories have priority). `archives` are BSAs that are texture sources.
 pub fn scan_missing_textures(data_dirs: &[PathBuf], archives: &[PathBuf], mods_dir: &Path) -> MissingTextures {
-    let no_ext = |rel: &str| split_ext(rel).0.to_string();
+    let no_ext = |rel: &str| Path::new(rel).with_extension("").to_string_lossy().into_owned();
     let mut available: HashSet<String> = HashSet::new();
     for archive in archives {
         for name in crate::bsa::names(archive) {
@@ -118,12 +120,12 @@ pub fn scan_missing_textures(data_dirs: &[PathBuf], archives: &[PathBuf], mods_d
     for root in data_dirs.iter().filter(|r| r.is_dir()) {
         if let Some(tex) = child(root, "textures").filter(|t| t.is_dir()) {
             for path in walk_files(&tex) {
-                available.insert(no_ext(&path_str(path.strip_prefix(&tex).unwrap_or(&path)).to_lowercase()));
+                available.insert(no_ext(&path.strip_prefix(&tex).unwrap_or(&path).to_string_lossy().to_lowercase()));
             }
         }
         if let Some(mesh_dir) = child(root, "meshes").filter(|m| m.is_dir()) {
-            for path in walk_files(&mesh_dir).into_iter().filter(|p| ext_lower(p) == ".nif") {
-                let rel = path_str(path.strip_prefix(&mesh_dir).unwrap_or(&path)).to_lowercase();
+            for path in walk_files(&mesh_dir).into_iter().filter(|p| ext_lower(p) == "nif") {
+                let rel = path.strip_prefix(&mesh_dir).unwrap_or(&path).to_string_lossy().to_lowercase();
                 meshes.insert(rel, (root.clone(), path));
             }
         }

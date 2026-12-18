@@ -26,6 +26,11 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
+/// Return true for a text that means yes: "true", "yes" or "1" (not case-sensitive, spaces ignored).
+pub fn is_yes(text: &str) -> bool {
+    matches!(text.trim().to_lowercase().as_str(), "true" | "yes" | "1")
+}
+
 /// Decode Windows-1252 text (Morrowind.ini, plugin headers). Undefined bytes become U+FFFD.
 pub fn decode_cp1252(bytes: &[u8]) -> String {
     const HIGH: [char; 32] = [

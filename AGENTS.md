@@ -71,6 +71,6 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 
 ## Old names
 
-mwpipe was a Python program before the Rust rewrite (#40). Some helpers in `src/util/` still split lines,
-paths and URLs as Python does (`split_lines`, `split_ext`, `UrlParts`). Do not add new Python formats to the
+mwpipe was a Python program before the Rust rewrite (#40). Some helpers in `src/util/` still split lines
+and URLs as Python does (`split_lines`, `UrlParts`). Do not add new Python formats to the
 state files: use the formats of `serde` and `serde_json`.

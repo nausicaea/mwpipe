@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bail;
-use crate::util::{Context, LINE_BREAKS, Result, decode_cp1252, path_str, split_lines};
+use crate::util::{Context, LINE_BREAKS, Result, decode_cp1252, split_lines};
 
 /// The OpenMW path token for the user data directory.
 pub const USERDATA: &str = "?userdata?";
@@ -71,7 +71,7 @@ impl OpenMWConfig {
             }
             match partition(line) {
                 Some((key, value)) if key.trim() == "data" => {
-                    cfg.data.push(PathBuf::from(path_str(Path::new(&unquote(value)))));
+                    cfg.data.push(Path::new(&unquote(value)).components().collect());
                 }
                 Some((key, value)) if key.trim() == "fallback-archive" => cfg.archives.push(value.trim().to_string()),
                 Some((key, value)) if key.trim() == "content" => cfg.content.push(value.trim().to_string()),
@@ -111,14 +111,14 @@ impl OpenMWConfig {
                 }
             }
         }
-        let resolve = |value: &str| -> Option<String> {
+        let resolve = |value: &str| -> Option<PathBuf> {
             let rest = value.strip_prefix(USERDATA)?.trim_start_matches(['/', '\\']);
-            Some(path_str(&if rest.is_empty() { userdata.clone() } else { userdata.join(rest) }))
+            Some(if rest.is_empty() { userdata.clone() } else { userdata.join(rest) })
         };
         let mut changed = 0;
         for path in &mut self.data {
-            if let Some(new) = resolve(&path_str(path)) {
-                *path = PathBuf::from(new);
+            if let Some(new) = resolve(&path.to_string_lossy()) {
+                *path = new;
                 changed += 1;
             }
         }
@@ -128,7 +128,7 @@ impl OpenMWConfig {
                 if (key == "data-local" || key == "config")
                     && let Some(new) = resolve(&unquote(value))
                 {
-                    *line = format!("{key}={}", quote(&new));
+                    *line = format!("{key}={}", quote(&new.to_string_lossy()));
                     changed += 1;
                 }
             }
@@ -165,7 +165,7 @@ impl OpenMWConfig {
         let mut lines = self.other.clone();
         lines.push(String::new());
         lines.push(MARKER.to_string());
-        let data: Vec<String> = self.data.iter().map(|p| path_str(p)).collect();
+        let data: Vec<String> = self.data.iter().map(|p| p.display().to_string()).collect();
         for (key, values) in [
             ("fallback-archive", &self.archives),
             ("data", &data),
@@ -269,6 +269,16 @@ mod tests {
     #[case::quote_and_ampersand("odd\"&name")]
     fn quote_roundtrip(#[case] value: &str) {
         assert_eq!(unquote(&quote(value)), value);
+    }
+
+    #[rstest]
+    #[case::clean("/a/b", "/a/b")]
+    #[case::repeated_separators("/a//b", "/a/b")]
+    #[case::trailing_separator("\"/a/b/\"", "/a/b")]
+    #[case::current_folder("/a/./b", "/a/b")]
+    fn data_paths_are_normalised(dir: TempDir, #[case] value: &str, #[case] expected: &str) {
+        let path = touch(&dir.path().join("openmw.cfg"), format!("data={value}\n").as_bytes());
+        assert_eq!(OpenMWConfig::load(&path).unwrap().data, [PathBuf::from(expected)]);
     }
 
     #[rstest]

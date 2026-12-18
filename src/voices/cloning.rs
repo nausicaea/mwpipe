@@ -309,7 +309,7 @@ pub trait Cloner {
 
 /// Return true if the value of `VOICE_CLONING_CONSENT` gives the consent.
 pub fn consent_given(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "yes" | "true" | "1"))
+    value.is_some_and(crate::util::is_yes)
 }
 
 #[cfg(test)]

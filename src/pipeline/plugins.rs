@@ -28,7 +28,7 @@ pub fn plugins_by_name(data_dirs: &[PathBuf]) -> Plugins {
 
 /// Master names from the header of a TES3-format plugin. Empty for anything else (scripts, files that cannot be read).
 pub(super) fn plugin_masters(path: &Path) -> Vec<String> {
-    if !matches!(ext_lower(path).as_str(), ".esp" | ".esm" | ".omwaddon" | ".omwgame") {
+    if !matches!(ext_lower(path).as_str(), "esp" | "esm" | "omwaddon" | "omwgame") {
         return Vec::new();
     }
     let Some((_, data)) = read_header(path) else { return Vec::new() };
@@ -42,7 +42,7 @@ pub(super) fn plugin_masters(path: &Path) -> Vec<String> {
 /// The scan stops at the first record of a different type. Thus the scan of a large normal plugin is fast.
 /// References to IDs that the plugin does not define are permitted: OpenMW ignores them in groundcover.
 pub(super) fn is_groundcover_plugin(path: &Path) -> bool {
-    if !matches!(ext_lower(path).as_str(), ".esp" | ".esm" | ".omwaddon") {
+    if !matches!(ext_lower(path).as_str(), "esp" | "esm" | "omwaddon") {
         return false;
     }
     let Some((mut f, _)) = read_header(path) else { return false };
