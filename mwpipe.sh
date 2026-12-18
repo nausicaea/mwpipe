@@ -5,6 +5,7 @@
 #   ./mwpipe.sh build-collection - --name "My list" < modlist.txt
 #   ./mwpipe.sh voices
 #   ./mwpipe.sh voices export - > voices.zip        ./mwpipe.sh voices import - < voices.zip
+#   ./mwpipe.sh --detach voices     (-d: run in the background; the container stays for its log)
 set -eu
 cd "$(dirname "$0")"
 
@@ -34,6 +35,16 @@ if [ -z "${PUID:-}" ] || [ -z "${PGID:-}" ]; then
     if rootless; then PUID=0 PGID=0; else PUID="$(id -u)" PGID="$(id -g)"; fi
 fi
 export PUID PGID
+# Detached: a long run (for example the voices step) continues when you close the shell. The container stays
+# after the run, so that its log stays available. Use this option, not `docker compose run -d`: compose
+# alone does not use your UID and GID.
+if [ "${1:-}" = -d ] || [ "${1:-}" = --detach ]; then
+    shift
+    name="$(docker compose run -d -T mwpipe "$@")"
+    echo "mwpipe runs in the background, in the container ${name}." >&2
+    echo "Show the log: docker logs -f ${name}    Remove the container after the run: docker rm ${name}" >&2
+    exit 0
+fi
 # No pseudo-terminal if stdin or stdout is a pipe or file (for example, `build-collection - < list.txt` or
 # `voices export - > voices.zip`): a terminal would change the bytes of the output.
 tty=""; [ -t 0 ] && [ -t 1 ] || tty="-T"

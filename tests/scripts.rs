@@ -183,6 +183,18 @@ fn default_passes_arguments_and_ids() {
     assert!(w.log_text().contains(&format!("PUID={} PGID={}", id("-u"), id("-g"))));
 }
 
+#[rstest]
+#[case::short("-d")]
+#[case::long("--detach")]
+fn detach_keeps_the_ids_and_the_container(#[case] flag: &str) {
+    let w = Wrapper::new().with_env_file();
+    let output = w.run(&[flag, "voices", "--progress"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(w.calls(), ["compose run -d -T mwpipe voices --progress"]);
+    assert!(w.log_text().contains(&format!("PUID={} PGID={}", id("-u"), id("-g"))));
+    assert!(stderr(&output).contains("docker logs -f"));
+}
+
 #[test]
 fn rootless_docker_and_podman_use_container_root() {
     for info in [r#"["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]"#, "true"] {
