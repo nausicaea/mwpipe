@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{Context, Result};
+use super::{Context, Error, Result};
 
 /// The entries of a directory, sorted by name. A directory that cannot be read gives no entries.
 pub fn sorted_dir(dir: &Path) -> Vec<PathBuf> {
@@ -71,6 +71,46 @@ pub fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
+/// Make sure that this process can write in `dir` (a new file) and can change the `files` of `dir` that exist.
+/// Call it before long work: a write error after the work loses the work. The error gives the user IDs of the
+/// process and of the owner, because a container that runs with a different UID is the usual cause.
+pub fn check_writable(dir: &Path, files: &[&str]) -> Result<()> {
+    fs::create_dir_all(dir).ctx(dir)?;
+    let mut checks = vec![(dir.to_path_buf(), tempfile::NamedTempFile::new_in(dir).map(drop))];
+    for file in files {
+        let path = dir.join(file);
+        if path.is_file() {
+            let open = fs::OpenOptions::new().append(true).open(&path).map(drop);
+            checks.push((path, open));
+        }
+    }
+    match checks.into_iter().find(|(_, result)| result.is_err()) {
+        Some((path, Err(err))) => Err(Error::new(format!(
+            "{}: {err}
+{}",
+            path.display(),
+            owner_hint(&path)
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The user IDs of this process and of the owner of `path`, for the error of `check_writable`.
+fn owner_hint(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid and getegid cannot fail and change nothing
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let owner = match fs::metadata(path) {
+        Ok(meta) => format!("UID {}, GID {}", meta.uid(), meta.gid()),
+        Err(_) => "unknown".to_string(),
+    };
+    format!(
+        "mwpipe runs as UID {uid}, GID {gid}. The owner of {} is {owner}. Run mwpipe with the UID and GID of the \
+         owner (mwpipe.sh uses your UID and GID, or PUID and PGID), or give the files to the UID of mwpipe.",
+        path.display()
+    )
+}
+
 /// The full path of a program in PATH, as `shutil.which` finds it.
 pub fn which(program: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -81,4 +121,49 @@ pub fn which(program: &str) -> Option<PathBuf> {
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|dir| dir.join(program)).find(|p| is_exe(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rstest::rstest;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::testutil::dir;
+
+    /// Root can write everything: then the checks cannot fail.
+    fn root() -> bool {
+        // SAFETY: geteuid cannot fail and changes nothing
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[rstest]
+    #[case::new_directory("new", &[], true)]
+    #[case::read_only_directory("ro", &[], false)]
+    #[case::read_only_file("rw", &["state.json"], false)]
+    #[case::missing_file("rw", &["other.json"], true)]
+    fn check_writable_finds_what_mwpipe_cannot_write(
+        dir: TempDir,
+        #[case] name: &str,
+        #[case] files: &[&str],
+        #[case] ok: bool,
+    ) {
+        if root() && !ok {
+            return;
+        }
+        let (ro, rw) = (dir.path().join("ro"), dir.path().join("rw"));
+        fs::create_dir_all(&ro).unwrap();
+        fs::create_dir_all(&rw).unwrap();
+        fs::write(rw.join("state.json"), "{}").unwrap();
+        fs::set_permissions(rw.join("state.json"), fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = check_writable(&dir.path().join(name), files);
+        assert_eq!(result.is_ok(), ok, "{result:?}");
+        if let Err(err) = result {
+            assert!(err.to_string().contains("mwpipe runs as UID"), "{err}");
+        }
+        assert_eq!(sorted_dir(&rw).len(), 1, "the check leaves no file");
+    }
 }

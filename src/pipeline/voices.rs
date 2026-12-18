@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use crate::bail;
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
-use crate::util::{Context, Result, ext_lower, file_name, sorted_dir};
+use crate::util::{Context, Result, check_writable, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
@@ -29,12 +29,18 @@ mod references;
 
 use references::{reference_hashes, references};
 
+/// The files of the voices step in the state directory: the LocalAI voice profiles, the manifest of the voice
+/// files, and the measured rate of the TTS service.
+const PROFILES: &str = "voice-profiles.json";
+const MANIFEST: &str = "voices.json";
+const RATE: &str = "voices-rate.json";
+
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
         let vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
         let names: Vec<String> = vcfg.tts.servers.iter().map(|s| s.name.clone()).collect();
         let keys = read_tts_keys()?.for_servers(&names);
-        let cloner = HttpCloner::new(keys.clone(), self.settings.state_dir.join("voice-profiles.json"));
+        let cloner = HttpCloner::new(keys.clone(), self.settings.state_dir.join(PROFILES));
         let consent = cloning::consent_given(std::env::var(CONSENT_VAR).ok().as_deref());
         self.voices_with(&HttpTts::new(keys), &cloner, consent)
     }
@@ -46,7 +52,7 @@ impl Workspace {
 
     /// Write the generated voices to a ZIP file (`-`: stdout), for `voices import` on another computer.
     pub fn export_voices(&self, dest: &str) -> Result<()> {
-        let (manifest, cache) = (self.settings.state_dir.join("voices.json"), self.settings.cache_dir.join("voices"));
+        let (manifest, cache) = (self.settings.state_dir.join(MANIFEST), self.settings.cache_dir.join("voices"));
         let config = self.settings.config_dir.join("voices.toml");
         if self.settings.dry_run {
             let count = transfer::export(&manifest, &cache, &config, std::io::Cursor::new(Vec::new()))?;
@@ -119,7 +125,7 @@ impl Workspace {
         let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| !d.starts_with(&out_dir)).cloned().collect();
         check_vov(&cfg, &data_dirs)?;
         let inputs = self.voice_jobs(&cfg, &data_dirs)?;
-        let rate_file = self.settings.state_dir.join("voices-rate.json");
+        let rate_file = self.settings.state_dir.join(RATE);
         if self.settings.dry_run {
             if services.is_some() {
                 let selection = voices::generate::select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
@@ -131,6 +137,10 @@ impl Workspace {
         }
         let failed = match services {
             Some(services) => {
+                // the run can take hours: find a write error now, not after the work of the TTS service
+                check_writable(&inputs.cache, &[])?;
+                check_writable(&self.settings.state_dir, &[PROFILES, MANIFEST, RATE])?;
+                check_writable(&out_dir, &[])?;
                 let (failed, measured) = inputs.generate(services)?;
                 let rate = match measured {
                     Some(rate) => {
@@ -144,8 +154,7 @@ impl Workspace {
             }
             None => Vec::new(),
         };
-        let (placed, removed) =
-            apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join("voices.json"))?;
+        let (placed, removed) = apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join(MANIFEST))?;
         log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
         report_result(inputs.jobs.len(), placed, &failed, services.is_none());
         // one data directory for each source, with the highest priority
