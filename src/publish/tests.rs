@@ -529,6 +529,24 @@ fn listed(nexus: bool, size: Option<u64>) -> ListedMod {
     module
 }
 
+#[rstest]
+#[case::nexus_mod_and_file(true, Some(FileId(10)), Some("morrowind"), "1-10", "morrowind/1/10")]
+#[case::no_file_id(true, None, Some("morrowind"), "1", "morrowind/1")]
+#[case::no_game(true, Some(FileId(10)), None, "1-10", "1/10")]
+#[case::direct(false, None, None, "Thing", "https://gitlab.example/g/proj/-/package_files/77/download")]
+fn keys_of_a_listed_mod(
+    #[case] nexus: bool,
+    #[case] file_id: Option<FileId>,
+    #[case] game: Option<&str>,
+    #[case] override_key: &str,
+    #[case] cache_key: &str,
+) {
+    let mut module = listed(nexus, None);
+    module.file_id = file_id;
+    module.entry.game = game.map(Into::into);
+    assert_eq!((module.override_key(), module.cache_key()), (override_key.to_string(), cache_key.to_string()));
+}
+
 /// Run `fetch_archives` for one mod with the given archive index. Return the downloaded URLs and the archive.
 fn fetch(e: &Env, module: ListedMod, index: &Value) -> (Vec<String>, PathBuf) {
     e.settings.ensure_dirs().unwrap();

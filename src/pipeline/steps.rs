@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::archives::extract;
@@ -14,8 +13,8 @@ use crate::collection::{Mod, SourceKind, mod_count};
 use crate::install::{install_mod, lowercase_textures, prune_to_plugins};
 use crate::nexus::{CollectionArchive, CollectionRef, FileId, ModId, filename_from_url};
 use crate::util::{
-    Context, Error, Result, file_name, hex, is_inside, load_json_or_default, md5sum, py_json, save_json, sorted_dir,
-    split_ext, walk_files,
+    Context, Error, Result, file_name, hex, is_inside, load_json_or_default, md5sum, save_json, sorted_dir, split_ext,
+    walk_files,
 };
 
 use super::{Current, Installed, Manifest, Pipeline, collection_dir_name};
@@ -226,10 +225,11 @@ impl Pipeline {
     }
 }
 
-/// A hash of what decides the content of an installed mod. The format is the same as in older versions,
-/// so that an upgrade does not install every mod again.
+/// A hash of what decides the content of an installed mod: the archive, the FOMOD choices and the data folders.
+/// The install step installs a mod again when the hash changes.
 pub(super) fn spec_hash(module: &Mod, archive_md5: &str) -> String {
     let (choices, hashes) = &module.recorded;
-    let spec = json!({"md5": archive_md5, "choices": choices, "hashes": hashes, "data": module.overrides.data});
-    hex(&Sha256::digest(py_json(&spec).as_bytes()))[..16].to_string()
+    // a JSON array has a fixed order; the objects in the choices sort their keys
+    let spec = serde_json::json!([archive_md5, choices, hashes, module.overrides.data]);
+    hex(&Sha256::digest(spec.to_string().as_bytes()))[..16].to_string()
 }

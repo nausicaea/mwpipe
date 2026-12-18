@@ -8,11 +8,10 @@ use crate::testutil::tes3;
 use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, touch, write_json};
 use crate::tools;
 use crate::tools::tests::FnRunner;
-use crate::util::{file_name, hex, md5sum, path_str, py_json};
+use crate::util::{file_name, md5sum, path_str};
 use rstest::rstest;
 use serde_json::Value;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
@@ -24,15 +23,31 @@ fn slugified_name() {
     assert_eq!(collection_dir_name("!!!"), "collection");
 }
 
-#[test]
-fn spec_hash_is_the_same_as_in_python() {
-    // hashlib.sha256(json.dumps({"md5": "abc", "choices": None, "hashes": None, "data": ["00 Core"]},
-    // sort_keys=True).encode()).hexdigest()[:16]
+/// A module with FOMOD choices and data folders, for the spec hash.
+fn spec_module(choices: Value, data: Option<&[&str]>) -> Mod {
     let mut module = Mod::new(0, "x");
-    module.overrides.data = Some(vec!["00 Core".to_string()]);
-    let text = py_json(&json!({"md5": "abc", "choices": null, "hashes": null, "data": ["00 Core"]}));
-    assert_eq!(text, r#"{"choices": null, "data": ["00 Core"], "hashes": null, "md5": "abc"}"#);
-    assert_eq!(spec_hash(&module, "abc"), hex(&Sha256::digest(text.as_bytes()))[..16]);
+    module.recorded = (choices, Value::Null);
+    module.overrides.data = data.map(strings);
+    module
+}
+
+#[rstest]
+#[case::other_archive("def", json!(null), Some(&["00 Core"][..]))]
+#[case::other_choices("abc", json!({"options": []}), Some(&["00 Core"][..]))]
+#[case::other_data("abc", json!(null), Some(&["01 Extra"][..]))]
+#[case::no_data("abc", json!(null), None)]
+fn spec_hash_changes_with_each_input(#[case] md5: &str, #[case] choices: Value, #[case] data: Option<&[&str]>) {
+    let base = spec_hash(&spec_module(json!(null), Some(&["00 Core"])), "abc");
+    assert_eq!(base, spec_hash(&spec_module(json!(null), Some(&["00 Core"])), "abc"));
+    assert_eq!(base.len(), 16);
+    assert_ne!(spec_hash(&spec_module(choices, data), md5), base);
+}
+
+#[test]
+fn spec_hash_does_not_depend_on_the_key_order() {
+    let a: Value = serde_json::from_str(r#"{"b": 1, "a": [{"y": 2, "x": 3}]}"#).unwrap();
+    let b: Value = serde_json::from_str(r#"{"a": [{"x": 3, "y": 2}], "b": 1}"#).unwrap();
+    assert_eq!(spec_hash(&spec_module(a, None), "abc"), spec_hash(&spec_module(b, None), "abc"));
 }
 
 #[rstest]

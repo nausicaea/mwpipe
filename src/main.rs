@@ -422,7 +422,7 @@ fn client_factory(cli: &Cli, download_limit: u64) -> Result<ClientFactory> {
         };
         let nexus = NexusClient::new(&key).with_download_limit(download_limit);
         let user = nexus.user()?;
-        log::info!("Nexus account: {}", user.name.as_deref().unwrap_or("None"));
+        log::info!("Nexus account: {}", user.name.as_deref().unwrap_or("(no name)"));
         Ok(Rc::new(nexus))
     }))
 }

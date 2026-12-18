@@ -482,7 +482,7 @@ fn check_missing(missing: &BTreeMap<String, Vec<String>>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::openmw_cfg::OpenMWConfig;
-    use crate::pipeline::Options;
+    use crate::pipeline::{Manifest, Options, Pipeline, Step};
     use crate::settings::Settings;
     use crate::testutil::{dir, settings, touch};
     use crate::util::{capture_logs, walk_files};
@@ -614,6 +614,78 @@ mod tests {
         write_cfg(&s, &["Mod", "Pack"]);
         run(&s, &tts).unwrap();
         assert_eq!(output(&s), [("nord/m/2.mp3".to_string(), "Goodbye.".to_string())]);
+    }
+
+    /// A zip archive with binary files.
+    fn zip(path: &Path, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        touch(path, &zip.finish().unwrap().into_inner())
+    }
+
+    /// Run the install step and point the data= line of Mod.esp to the folder that the install step made.
+    fn install(s: &Settings) -> Vec<(log::Level, String)> {
+        let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
+        let (result, logs) = capture_logs(|| pipe.run(&[Step::Install], None));
+        result.unwrap();
+        let manifest: Manifest = crate::util::load_json(&s.state_dir.join("manifest.json")).unwrap().unwrap();
+        let mut cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
+        cfg.data = [s.morrowind_data.clone(), s.mods_dir.join("VoV")]
+            .into_iter()
+            .chain(manifest.mods.values().flat_map(|m| m.roots.clone()))
+            .chain([s.generated_dir.clone()])
+            .collect();
+        cfg.save(&s.openmw_cfg, None).unwrap();
+        logs
+    }
+
+    /// A new install of all mods (for example, after a change of the spec hash) gives the same plugins. Thus the
+    /// voices step uses its cache and does not send a line to the TTS server again.
+    #[rstest]
+    fn a_new_install_of_the_mods_makes_no_new_lines(dir: TempDir) {
+        let s = setup(dir.path());
+        // Mod.esp comes from the archive of a collection, not from a folder that the test made
+        let esp = fs::read(s.mods_dir.join("Mod/Mod.esp")).unwrap();
+        fs::remove_dir_all(s.mods_dir.join("Mod")).unwrap();
+        let archive = zip(&s.downloads_dir.join("Mod.zip"), &[("Mod.esp", &esp)]);
+        let coll_dir = s.state_dir.join("collections/test-1");
+        crate::testutil::write_json(
+            &coll_dir.join("collection.json"),
+            &serde_json::json!({
+                "info": {"name": "Test"},
+                "mods": [{"name": "Mod", "source": {"type": "nexus", "modId": 1, "fileId": 2,
+                                                    "md5": crate::util::md5sum(&archive).unwrap()}}],
+            }),
+        );
+        crate::testutil::write_json(
+            &s.state_dir.join("current.json"),
+            &serde_json::json!({"slug": "test", "game": "morrowind", "revision": 1, "name": "Test",
+                                "dir": crate::util::path_str(&coll_dir)}),
+        );
+        install(&s);
+        let tts = FakeTts::default();
+        run(&s, &tts).unwrap();
+        assert_eq!(tts.calls.lock().unwrap().len(), 2);
+        let before = output(&s);
+
+        // the spec hash of an older version: the install step installs the mod again
+        let manifest_file = s.state_dir.join("manifest.json");
+        let mut manifest: Manifest = crate::util::load_json(&manifest_file).unwrap().unwrap();
+        for module in manifest.mods.values_mut() {
+            module.spec = "0123456789abcdef".to_string();
+        }
+        crate::util::save_json(&manifest_file, &manifest).unwrap();
+        let logs = install(&s);
+        assert!(logs.iter().any(|(_, m)| m.ends_with("installing Mod")), "{logs:?}");
+
+        tts.calls.lock().unwrap().clear();
+        run(&s, &tts).unwrap();
+        assert!(tts.calls.lock().unwrap().is_empty());
+        assert_eq!(output(&s), before);
     }
 
     /// The output of `setup` on computer A, exported and imported on computer B.

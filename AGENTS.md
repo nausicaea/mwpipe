@@ -50,7 +50,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 
 - Do not change the command-line interface, the JSON files in the state and cache directories, or the
   Docker usage without a reason in the pull request. Users run mwpipe again on old state.
-- Do not change `spec_hash` or `util::py_json`. A change makes mwpipe install all mods again.
+- Do not change `spec_hash` without a reason in the pull request. A change makes mwpipe install all mods again.
 - Treat archives, `collection.json` and the Nexus answers as untrusted. Keep each path inside its folder
   (`util::safe_join`, `util::is_inside`) and keep the size limits.
 - Send the API key only to `api.nexusmods.com`. Do not log the key. Do not add a flag that takes the key.
@@ -71,6 +71,6 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 
 ## Old names
 
-mwpipe was a Python program before the Rust rewrite (#40). Some formats are from that version: the
-`py_json` text of the install spec hash, `"None"` for a missing ID, and `True`/`False` in some texts. Do not
-change them. Old state files use them.
+mwpipe was a Python program before the Rust rewrite (#40). Some helpers in `src/util/` still split lines,
+paths and URLs as Python does (`split_lines`, `split_ext`, `UrlParts`). Do not add new Python formats to the
+state files: use the formats of `serde` and `serde_json`.

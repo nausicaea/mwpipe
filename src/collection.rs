@@ -331,8 +331,10 @@ impl Mod {
     /// The mod as a build-collection mod list shows it.
     pub fn list_url(&self) -> String {
         let s = &self.source;
-        if s.is_nexus() {
-            let url = format!("https://www.nexusmods.com/{}/mods/{}", self.domain, Id::show(s.mod_id.as_ref()));
+        if s.is_nexus()
+            && let Some(mod_id) = &s.mod_id
+        {
+            let url = format!("https://www.nexusmods.com/{}/mods/{mod_id}", self.domain);
             return match s.file_id.as_ref().filter(|f| f.is_set()) {
                 Some(file_id) => format!("{url}?tab=files&file_id={file_id}"),
                 None => url,
@@ -341,10 +343,14 @@ impl Mod {
         s.url.clone().unwrap_or_else(|| self.name.clone())
     }
 
+    /// The key of the mod in the install manifest and in overrides.json: `<modId>-<fileId>` (or `<modId>` if
+    /// there is no file ID) for a Nexus mod, else the file name or the name of the mod.
     pub fn key(&self) -> String {
         let s = &self.source;
-        if s.is_nexus() {
-            return format!("{}-{}", Id::show(s.mod_id.as_ref()), Id::show(s.file_id.as_ref()));
+        if s.is_nexus()
+            && let Some(mod_id) = &s.mod_id
+        {
+            return s.file_id.as_ref().map_or_else(|| mod_id.to_string(), |file_id| format!("{mod_id}-{file_id}"));
         }
         safe_name(if s.logical_filename.is_empty() { &self.name } else { &s.logical_filename }, 60)
     }
@@ -640,6 +646,17 @@ mod tests {
         .unwrap();
         assert_eq!((source.mod_id, source.file_id), (Some(Id::from(1)), Some(Id::from(2))));
         assert_eq!((source.md5.as_deref(), source.logical_filename.as_str()), (Some("x"), "a"));
+    }
+
+    #[rstest]
+    #[case::mod_and_file(json!({"type": "nexus", "modId": 5, "fileId": "7"}), "5-7", "morrowind/mods/5?tab=files&file_id=7")]
+    #[case::no_file_id(json!({"type": "nexus", "modId": 5}), "5", "morrowind/mods/5")]
+    #[case::no_mod_id(json!({"type": "nexus", "logicalFilename": "Lua Mod"}), "Lua Mod", "Some: Mod")]
+    fn key_and_url_of_a_nexus_mod(#[case] source: Value, #[case] key: &str, #[case] url: &str) {
+        let mut m = Mod::new(3, "Some: Mod");
+        m.source = serde_json::from_value(source).unwrap();
+        assert_eq!(m.key(), key);
+        assert!(m.list_url().ends_with(url), "{}", m.list_url());
     }
 
     #[test]
