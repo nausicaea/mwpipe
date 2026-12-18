@@ -230,6 +230,9 @@ enum VoicesCommand {
         /// the ZIP file to read, or - for stdin
         file: String,
     },
+    /// remove all LocalAI voice profiles that the key of mwpipe can see on the servers of [tts] in voices.toml,
+    /// also the profiles that mwpipe did not make. The next 'voices generate' makes the profiles again
+    PurgeProfiles,
 }
 
 /// The arguments of `run`.
@@ -399,6 +402,9 @@ fn run(cli: Cli) -> Result<()> {
         Command::Voices { command: Some(VoicesCommand::Import { file }) } | Command::ImportVoices { file } => {
             Workspace::new(settings, Options::default())?.import_voices(&file)
         }
+        Command::Voices { command: Some(VoicesCommand::PurgeProfiles) } => {
+            Workspace::new(settings, Options::default())?.purge_voice_profiles()
+        }
         Command::BuildCollection(build) => cmd_build_collection(&settings, client()?, &build),
         Command::Run(args) => cmd_run(settings, client, args),
     }
@@ -535,6 +541,7 @@ mod tests {
     #[rstest]
     #[case::alone(&["voices"], None)]
     #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate))]
+    #[case::purge(&["--dry-run", "voices", "purge-profiles"], Some(VoicesCommand::PurgeProfiles))]
     fn voices_generates_by_default(#[case] args: &[&str], #[case] expected: Option<VoicesCommand>) {
         let Command::Voices { command } = parse(args).unwrap().command else { panic!("not voices") };
         assert_eq!(command, expected);

@@ -32,6 +32,7 @@ docker compose --profile tts up -d localai       # optional: the example LocalAI
 ./mwpipe.sh voices                               # make the files (the same as 'voices generate')
 ./mwpipe.sh voices --progress                    # ... with a progress bar
 ./mwpipe.sh --detach voices                      # ... in the background (-d); the command shows the log command
+./mwpipe.sh voices purge-profiles                # remove all LocalAI voice profiles of the key of mwpipe
 ```
 
 A run can take many hours. To close the shell during the run, use `./mwpipe.sh --detach`. Do not use
@@ -378,6 +379,9 @@ actors of the game. The TTS model must clone a voice from a reference clip, for 
      made yourself on the server, for example with the voice designer, also use the limit: if the step
      stops with HTTP 409, remove some of them, or set a lower `max_profiles`. With the key of an
      administrator, set `max_profiles = 0` (no limit).
+     `./mwpipe.sh voices purge-profiles` removes all profiles that the key of mwpipe can see on the servers
+     of `[tts]`, also the profiles that you made yourself. The next run makes the profiles of mwpipe again.
+     Add `--dry-run` to count the profiles first: `./mwpipe.sh --dry-run voices purge-profiles`.
    - `directory`: `<name>.wav` and `<name>.txt` in a folder that the server reads. `compose.yaml` mounts
      `TTS_REFERENCE_DIR` (default `./references`) at `/references`. Give your server the same folder.
    - `inline`: the clip in each speech request, in JSON fields that you set in `[cloning.fields]`.

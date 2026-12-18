@@ -16,7 +16,7 @@ use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
 use crate::voices::generate::{
-    Backend, HttpTts, Job, Speakers, Tts, apply, needs_generation, output_dirs, pending, run_jobs,
+    Backend, HttpTts, Job, Keys, Speakers, Tts, apply, needs_generation, output_dirs, pending, run_jobs,
 };
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
@@ -37,12 +37,29 @@ const RATE: &str = "voices-rate.json";
 
 impl Workspace {
     pub fn voices(&self) -> Result<()> {
-        let vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
-        let names: Vec<String> = vcfg.tts.servers.iter().map(|s| s.name.clone()).collect();
-        let keys = read_tts_keys()?.for_servers(&names);
+        let (_, keys) = self.voice_settings()?;
         let cloner = HttpCloner::new(keys.clone(), self.settings.state_dir.join(PROFILES));
         let consent = cloning::consent_given(std::env::var(CONSENT_VAR).ok().as_deref());
         self.voices_with(&HttpTts::new(keys), &cloner, consent)
+    }
+
+    /// Remove all LocalAI voice profiles on the servers of `[tts]` (`voices purge-profiles`).
+    pub fn purge_voice_profiles(&self) -> Result<()> {
+        let (vcfg, keys) = self.voice_settings()?;
+        let cloner = HttpCloner::new(keys, self.settings.state_dir.join(PROFILES));
+        let count = cloner.purge(&vcfg, self.settings.dry_run)?;
+        if !self.settings.dry_run {
+            log::info!("voices: removed {count} LocalAI voice profiles in total");
+        }
+        Ok(())
+    }
+
+    /// voices.toml and the keys of its TTS servers.
+    fn voice_settings(&self) -> Result<(VoiceConfig, Keys)> {
+        let vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
+        let names: Vec<String> = vcfg.tts.servers.iter().map(|s| s.name.clone()).collect();
+        let keys = read_tts_keys()?.for_servers(&names);
+        Ok((vcfg, keys))
     }
 
     /// `consent`: the user allows mwpipe to give clips of the game voices to the TTS service, to clone them.

@@ -225,6 +225,64 @@ impl<H: Http> HttpCloner<H> {
     }
 }
 
+impl<H: Http> HttpCloner<H> {
+    /// Remove all voice profiles that the key of mwpipe can see on the servers of `[tts]`, also the profiles that
+    /// mwpipe did not make, and forget the profiles of mwpipe on these servers. A server that does not answer
+    /// does not stop the others. Return the number of profiles (to remove, with `dry_run`).
+    pub fn purge(&self, cfg: &VoiceConfig, dry_run: bool) -> Result<usize> {
+        let mut state = self.load_state(cfg)?;
+        let (mut total, mut errors) = (0, Vec::new());
+        for server in &cfg.tts.servers {
+            match self.purge_server(server, dry_run) {
+                Ok(count) => {
+                    total += count;
+                    if !dry_run {
+                        state.remove(&server.endpoint);
+                    }
+                }
+                Err(err) => errors.push(err.to_string()),
+            }
+        }
+        if !dry_run && self.state_file.is_file() {
+            save_json(&self.state_file, &state)?;
+        }
+        if !errors.is_empty() {
+            bail!("mwpipe did not remove all voice profiles:\n  {}", errors.join("\n  "));
+        }
+        Ok(total)
+    }
+
+    /// Remove all voice profiles on one server. Return their number.
+    fn purge_server(&self, server: &Server, dry_run: bool) -> Result<usize> {
+        let base = server.endpoint.strip_suffix("/v1").unwrap_or(&server.endpoint);
+        let mut ids: Vec<String> = self.server_profiles(server, base)?.into_values().collect();
+        ids.sort();
+        if dry_run {
+            log::info!("[dry-run] voices: would remove {} LocalAI voice profiles on {}", ids.len(), server.name);
+            return Ok(ids.len());
+        }
+        let mut removed = 0;
+        for id in &ids {
+            if !safe_id(id) {
+                log::warn!("voices: LocalAI on {} gives a profile ID that is not safe in a URL: {id:?}", server.name);
+                continue;
+            }
+            let (status, body) = self.request(server, "DELETE", format!("{base}/api/voice-profiles/{id}"), None)?;
+            if status >= 400 && status != 404 {
+                bail!(
+                    "LocalAI on {} did not remove the voice profile {id} (HTTP {status}). {}",
+                    server.name,
+                    answer(&body)
+                );
+            }
+            removed += 1;
+        }
+        lock(&self.known)?.remove(&server.endpoint);
+        log::info!("voices: removed {removed} LocalAI voice profiles on {}", server.name);
+        Ok(removed)
+    }
+}
+
 /// Return true if a profile ID is not empty and has only letters, digits, `-` and `_`.
 fn safe_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -447,6 +505,53 @@ mod tests {
                 assert!(!deleted && saved["http://tts:8080/v1"].get("old").is_some());
             }
         }
+    }
+
+    /// Two servers with two profiles each, the state of both servers and of a server that is not in `[tts]`.
+    fn two_full_servers(state: &Path) -> (VoiceConfig, FakeServer) {
+        touch(state, br#"{"http://tts:8080/v1": {"a": {"hash": "h", "voice": "v7"}}, "http://old/v1": {}}"#);
+        let cfg = VoiceConfig::parse(
+            "[tts]\nendpoint = \"http://tts:8080/v1\"\n[[tts.servers]]\nendpoint = \"http://b:8080/v1\"\n",
+        )
+        .unwrap();
+        let mut fake = FakeServer::default();
+        for base in ["http://tts:8080", "http://b:8080"] {
+            fake.add(base, r#"{"id": "7", "voice": "v7"}, {"id": "8", "voice": "mine"}"#, "9");
+            for id in ["7", "8"] {
+                fake.answers.insert(("DELETE".into(), format!("{base}/api/voice-profiles/{id}")), (204, String::new()));
+            }
+        }
+        (cfg, fake)
+    }
+
+    #[rstest]
+    #[case::purge(false, 4)]
+    #[case::dry_run(true, 0)]
+    fn purge_removes_all_profiles_of_all_servers(dir: TempDir, #[case] dry_run: bool, #[case] deletes: usize) {
+        let state = dir.path().join("voice-profiles.json");
+        let (cfg, fake) = two_full_servers(&state);
+        let cloner = HttpCloner::with(fake, keys(), state.clone());
+        assert_eq!(cloner.purge(&cfg, dry_run).unwrap(), 4);
+        let sent = cloner.http.sent.lock().unwrap();
+        assert_eq!(sent.iter().filter(|(method, _, _)| method == "DELETE").count(), deletes);
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(saved.get("http://tts:8080/v1").is_some(), dry_run, "{saved}");
+        assert!(saved.get("http://old/v1").is_some(), "other servers stay: {saved}");
+    }
+
+    #[rstest]
+    fn purge_continues_after_a_server_that_does_not_answer(dir: TempDir) {
+        let state = dir.path().join("voice-profiles.json");
+        let (cfg, mut fake) = two_full_servers(&state);
+        fake.answers.insert(("GET".into(), "http://tts:8080/api/voice-profiles".into()), (401, "no key".into()));
+        let cloner = HttpCloner::with(fake, keys(), state.clone());
+        let err = cloner.purge(&cfg, false).unwrap_err().to_string();
+        assert!(err.contains("HTTP 401"), "{err}");
+        let sent = cloner.http.sent.lock().unwrap();
+        assert!(sent.iter().all(|(method, url, _)| method != "DELETE" || url.starts_with("http://b:8080")));
+        assert_eq!(sent.iter().filter(|(method, _, _)| method == "DELETE").count(), 2);
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        assert!(saved.get("http://tts:8080/v1").is_some(), "the profiles stay known: {saved}");
     }
 
     #[rstest]
