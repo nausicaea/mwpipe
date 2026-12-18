@@ -1,3 +1,19 @@
+## v1.18.0 (2026-12-18)
+
+### BREAKING CHANGE
+
+- In overrides.json and collection.json, a flag with the text
+"false", "no" or another text that does not mean yes is now false. A list or
+an object is now false.
+- The first run after the update installs all mods again and
+calculates the MD5 values of the archives again. Keys in overrides.json of
+the form "<modId>-None" must change to "<modId>".
+
+### Refactor
+
+- use Rust rules for flags, texts, file stems and extensions (#98)
+- use the formats of Rust in place of the Python formats (#97)
+
 ## v1.17.0 (2026-12-18)
 
 ### Feat
