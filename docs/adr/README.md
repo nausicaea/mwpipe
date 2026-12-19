@@ -36,5 +36,5 @@ ADR to "Superseded by ADR-NNNN".
 | [0016](0016-pinned-localai-model.md) | Pin the TTS model and its backend in the LocalAI image | Accepted |
 | [0017](0017-voices-improvements-from-mvg.md) | Improve the voices step with the results of the comparison with MVG | Accepted |
 | [0018](0018-voices-text-rules.md) | Prepare the spoken text with rules in voices.toml, and put the result in the cache key | Accepted |
-| [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files, and encode them one time with LAME | Proposed |
+| [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files, and encode them one time with LAME | Accepted |
 | [0020](0020-report-on-stdout.md) | Write the reports on stdout and the log on stderr | Proposed |
