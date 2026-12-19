@@ -34,3 +34,6 @@ ADR to "Superseded by ADR-NNNN".
 | [0014](0014-voices-by-source.md) | Put the voice files of each source plugin into a data directory of its own | Accepted |
 | [0015](0015-localai-admin-guard.md) | Make the admin account of a rented LocalAI before LocalAI accepts connections | Proposed |
 | [0016](0016-pinned-localai-model.md) | Pin the TTS model and its backend in the LocalAI image | Proposed |
+| [0017](0017-voices-improvements-from-mvg.md) | Improve the voices step with the results of the comparison with MVG | Proposed |
+| [0018](0018-voices-text-rules.md) | Prepare the spoken text with rules in voices.toml, and put the result in the cache key | Proposed |
+| [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files without a new encoder in the image | Proposed |
