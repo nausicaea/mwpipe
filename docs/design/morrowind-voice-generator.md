@@ -199,7 +199,7 @@ The order is by the value for the work.
 | More filters for the scope of a run: race, sex, speaker, text length, unique lines | medium | Use the same filter for the dry run and for the run |
 | `voices preview`: one line, or the lines of one NPC | medium | Write to a temporary folder, not to `GeneratedVoices/` |
 | Peak normalization | medium | `symphonia` decodes MP3, but mwpipe needs an MP3 encoder. A new crate or ffmpeg needs an ADR (ADR-0011 says that the image has no ffmpeg). |
-| Export of a pack for a mod manager | medium | Only if users want to share the files. mwpipe distributes no audio (ADR-0011). |
+| Export of a pack for a mod manager | medium | Not planned: the maintainer makes the files only for their own installation. mwpipe distributes no audio (ADR-0011). |
 | Split guidance pass, batched scores and batches in omnivoice-cpp | large | Outside mwpipe: a change in the backend. A patched image changes ADR-0016. |
 | Emotion spans | large | Not recommended now |
 
