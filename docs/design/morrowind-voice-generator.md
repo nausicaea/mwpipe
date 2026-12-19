@@ -230,7 +230,7 @@ for the work is first.
 | Rules of the dictionary for each voice | small | After the global dictionary. Keep the order of the global rules. |
 | Text overrides (original text → spoken text) | small | In `voices.toml` or in a JSON file |
 | Report of the changed lines | small | In the log or in a file in the state directory |
-| Compare the transcript of a reference clip with a transcription | medium | Only if a test finds clips whose words are different from the record. LocalAI has `POST /v1/audio/transcriptions`. |
+| Compare the transcript of a reference clip with a transcription | medium | First, do a check one time on a real load order (not a unit test): transcribe the clips of the references with `POST /v1/audio/transcriptions` of LocalAI, and compare the words with the records. Do this change only if the check finds many clips whose words are different. |
 | Make a filtered set again (for example `voices forget --race "dark elf" --sex m`) | medium | Remove the cache entries of the selected lines. Show the count first, as a dry run. |
 | More filters for the scope of a run: race, sex, speaker, text length, unique lines | medium | Use the same filter for the dry run and for the run |
 | `voices preview`: one line, or the lines of one NPC | medium | Write to a temporary folder, not to `GeneratedVoices/` |
