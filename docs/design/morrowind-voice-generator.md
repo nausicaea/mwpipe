@@ -1,7 +1,7 @@
 # Research note: compare the voices step with Morrowind Voice Generator
 
 Status: research only. Date: 2026-12-19. This note records a comparison with a similar project. It makes no
-decision. Write an ADR before a large change that comes from this note.
+decision.
 
 ## Question
 
@@ -17,7 +17,7 @@ Vvardenfell. What does MVG do better or do more than the voices step of mwpipe? 
 | Platform | Linux containers, also on a rented GPU | Windows first. Linux only from the source code. |
 | Scope | Installs the collection, runs the tools, then the voices step | Starts from a load order that the user installed |
 | Input of the load order | Its own `openmw.cfg` | MO2, `Morrowind.ini` or `openmw.cfg` |
-| TTS | Each server with `POST /v1/audio/speech` | Qwen3-TTS, OmniVoice and Pocket (bundled), ElevenLabs, Inworld |
+| TTS | Each server with `POST /v1/audio/speech`. The voice `original` with `method = "localai"` (the default) also needs the LocalAI endpoint `POST /api/voice-profiles`. | Qwen3-TTS, OmniVoice and Pocket (bundled), ElevenLabs, Inworld |
 | State | JSON files, a manifest and a cache | A SQLite database |
 | Size of the Rust code | ≈ 19,000 lines | ≈ 76,000 lines |
 | Tests | ≈ 440 Rust tests | ≈ 1,090 Rust tests, ≈ 350 TypeScript tests |
@@ -49,7 +49,7 @@ the README, `docs/SPEC.md` (all sections), `docs/OMNIVOICE-PERF.md` and the engi
    and `{...}`. It replaces `%Global` tokens with "this many". mwpipe removes `@` and `#`, and removes macros
    that it does not know (`src/voices/text.rs`).
    - **`%PCName` has two settings.** MVG replaces a name next to a comma with a form of address
-     ("Greetings, %PCName." → "Greetings, friend."). It replaces a name in a sentence with an other word
+     ("Greetings, %PCName." → "Greetings, friend."). It replaces a name in a sentence with another word
      ("like %PCName helped me" → "like you helped me"). If a setting is empty, MVG removes the name, as mwpipe
      does now.
    - **"a" and "an".** After a replacement, MVG corrects the article before it ("A %PCRace" → "An outlander").
@@ -86,8 +86,12 @@ the README, `docs/SPEC.md` (all sections), `docs/OMNIVOICE-PERF.md` and the engi
 11. **Paid APIs.** ElevenLabs and Inworld, with a quota meter and a hard limit for the spend. When the credits
     stop during a run, the run continues with the other providers. The next run continues the lines that
     stay.
-12. **Transcription of reference clips** with faster-whisper. mwpipe does not need this: it gets the text of
-    a clip from the dialogue records.
+12. **Transcription of reference clips** with faster-whisper. MVG needs it, because the user can import any
+    clip. mwpipe takes the text of a clip from the dialogue records. A transcription is better only if the
+    words of the sound file and of the record are different. This can occur when a mod corrects the text of a
+    line (for example Patch for Purists) but not its sound file, or when the voice actor did not read the text
+    exactly. An incorrect transcript can make the clone worse. mwpipe has no data about how frequently this
+    occurs.
 
 ### Distribution
 
@@ -116,12 +120,42 @@ the README, `docs/SPEC.md` (all sections), `docs/OMNIVOICE-PERF.md` and the engi
   rules (for example a special case in the cache key for ElevenLabs).
 - **Time estimate.** mwpipe measures the rate of the server. `scripts/voices-cost.py` gives the cost of a
   rented GPU. MVG counts the characters for the paid APIs only.
-- **One TTS contract.** Each server with `POST /v1/audio/speech` works without a change to mwpipe.
+- **One TTS contract.** Each server with `POST /v1/audio/speech` works without a change to mwpipe. For the
+  voice `original`, the method `localai` also needs `POST /api/voice-profiles` of LocalAI. The methods
+  `directory` and `inline` need only `POST /v1/audio/speech`.
 - **The cache key follows the reference clip.** For the voice `original`, the key has the hash of the
   reference, thus a new clip makes the files again. In MVG, a change of the clip, of its text or of the
   dictionary does not make the files again: the user must use "Clear Done".
 - **The same filters for the speakers.** mwpipe also removes speakers by faction, class and cell
   (`src/voices/plan.rs`), and makes again the lines whose text a mod changed. MVG has no advantage here.
+
+## Configuration file or database
+
+MVG keeps all its data in SQLite because it is an interactive application:
+
+- The user changes single lines in the user interface (tags, text overrides, "Clear Done", protection). MVG
+  must keep these changes for each line. Tamriel Rebuilt alone gives approximately 558,000 lines.
+- Each line has a state that the user cannot calculate again from the plugins: `done`, `protected`,
+  `text_outdated`, `needs_retag`.
+- The filters of the user interface (race, speaker, status, length) are SQL queries. The same query gives the
+  table, the estimate and the run.
+- One database keeps the voices, the dictionary and the profiles for all projects.
+
+mwpipe calculates the plan again on each run, from the plugins and `voices.toml`. Its state for each line is
+the cache (a file for each cache key) and the manifest. Both come from the plan, thus mwpipe needs no
+database for them. The changes of this note do not change this:
+
+- The dictionary, the text overrides and the rules for each voice are data that the user writes. They are
+  lists, not a state for each line. They can be in text files. A long list can be in its own file (for example
+  `config/pronunciation.toml`), and `voices.toml` gives its name.
+- "Make a filtered set again" and the filters of a run are arguments of a command. They remove cache entries
+  or select jobs of the plan. They keep no new state.
+- Emotion spans are a list of tags for each text. A text file can keep them too, but a large set of tags is
+  difficult to edit by hand. MVG gives a user interface and a CLI for this.
+
+Text files are also easier to compare with `git diff`, and they agree with the use of mwpipe as a command in
+Docker. A database becomes necessary only for a state for each line that mwpipe cannot calculate again, and
+that the user changes interactively.
 
 ## OmniVoice speed in MVG
 
@@ -183,11 +217,12 @@ mwpipe sends one line in each request (`concurrency = 1`).
 
 ## Possible changes for mwpipe
 
-The order is by the value for the work.
+The rows are in the order of the work: small, medium, large. In each group, the row with the highest value
+for the work is first.
 
 | Change | Work | Notes |
 | --- | --- | --- |
-| A shorter default for `reference_seconds` (for example 6) | small | MVG and the test of 2026-12-17 agree. Listen to a sample of each voice first. |
+| A shorter default for `reference_seconds`: 6 | small | MVG and the test of 2026-12-17 agree. The maintainer makes the voices with 6 s now. |
 | Send `language` to the TTS server | small | Examine first if LocalAI gives the value to omnivoice-cpp |
 | Pronunciation dictionary in `voices.toml` | small | Decide if a change of the dictionary changes the cache key. MVG does not put it in the key. |
 | Remove stage directions; replace `%Global` | small | `src/voices/text.rs`, with an rstest table |
@@ -195,13 +230,35 @@ The order is by the value for the work.
 | Rules of the dictionary for each voice | small | After the global dictionary. Keep the order of the global rules. |
 | Text overrides (original text → spoken text) | small | In `voices.toml` or in a JSON file |
 | Report of the changed lines | small | In the log or in a file in the state directory |
+| Compare the transcript of a reference clip with a transcription | medium | Only if a test finds clips whose words are different from the record. LocalAI has `POST /v1/audio/transcriptions`. |
 | Make a filtered set again (for example `voices forget --race "dark elf" --sex m`) | medium | Remove the cache entries of the selected lines. Show the count first, as a dry run. |
 | More filters for the scope of a run: race, sex, speaker, text length, unique lines | medium | Use the same filter for the dry run and for the run |
 | `voices preview`: one line, or the lines of one NPC | medium | Write to a temporary folder, not to `GeneratedVoices/` |
 | Peak normalization | medium | `symphonia` decodes MP3, but mwpipe needs an MP3 encoder. A new crate or ffmpeg needs an ADR (ADR-0011 says that the image has no ffmpeg). |
-| Export of a pack for a mod manager | medium | Not planned: the maintainer makes the files only for their own installation. mwpipe distributes no audio (ADR-0011). |
+| Export of a pack for a mod manager | medium | A folder with the files and `meta.ini`, for an installation without mwpipe. mwpipe distributes no audio (ADR-0011). |
 | Split guidance pass, batched scores and batches in omnivoice-cpp | large | Outside mwpipe: a change in the backend. A patched image changes ADR-0016. |
-| Emotion spans | large | Not recommended now |
+| Emotion spans | large | See [Emotion spans in mwpipe](#emotion-spans-in-mwpipe) |
+
+### Emotion spans in mwpipe
+
+Emotion spans in mwpipe need these parts:
+
+1. **The tags.** A file that gives, for an original text, the parts of the text and the emotion of each part.
+   The key is the original text, as for the text overrides. A part must be in the text: if a mod changes the
+   text, the step must find the tags that do not agree and log them.
+2. **A voice for each emotion.** For the voice `original`, a reference clip for each voice and emotion. The
+   game has some clips with emotion (for example the attack and flee shouts for "shouting"), but not for
+   each emotion. For other voices, a voice of the server for each emotion.
+3. **The audio.** The step sends each part to the TTS service with the voice of its emotion. Then it joins the
+   parts: it decodes the MP3 files (`symphonia`), removes the silence, matches the loudness, adds a short
+   silence between the parts, and encodes one MP3 file. This needs the same MP3 encoder as the peak
+   normalization.
+4. **The cache.** A cache key for each part (voice, emotion, text), and a key for the line from the keys of its
+   parts. A line without tags keeps its current key.
+5. **The tagging.** By hand in the file, or with an LLM and a small command that lists the texts that have no
+   tags. MVG uses an agent with a CLI for this (§15 of its SPEC).
+
+The work is large, and it needs an ADR for the encoder.
 
 ## Licence
 

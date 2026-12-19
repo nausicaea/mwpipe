@@ -13,7 +13,9 @@ Requirements:
   Without VoV, the step stops with an error.
 - A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
   (`response_format: "mp3"`), for example LocalAI,
-  TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server.
+  TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. The voice `original` with `method = "localai"` (the
+  default) also needs the LocalAI endpoint `POST /api/voice-profiles`. For other servers, use the method
+  `directory` or `inline` (see [Original voices](#original-voices)).
 - `config/voices.toml`: the endpoint, and a voice for each race and sex (or a `default` voice). A key can also be
   a race alone (for example `"t_val_imga"`): it is for both sexes, and a `"race/sex"` key replaces it. A voice is
   `original` (see [Original voices](#original-voices)), `skip` (no files for those lines), or a voice that your
