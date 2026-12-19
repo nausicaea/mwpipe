@@ -1,6 +1,6 @@
 # ADR-0018: Prepare the spoken text with rules in voices.toml, and put the result in the cache key
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context
@@ -41,14 +41,18 @@ The step applies the rules in this order:
      example "this many". Without a value, the step removes the macro, as now.
 4. **"a" and "an"**: after a replacement, the step corrects the article before the new word ("A %PCRace" →
    "An outlander").
-5. **Pronunciation dictionary** (`[pronunciation]`): a word or a group of words → its spelling for the TTS
-   service. The match is case-insensitive and for whole words only. A longer entry has priority over a shorter
-   entry ("Dagoth Ur" before "Dagoth"), thus the order of the entries in the file is not important.
-6. **Rules for each voice** (`[voice_pronunciation."<voice>"]`, for example `"dark elf/m"`): the same format. An
-   entry replaces the global entry for the same words, for this voice only.
+5. **Pronunciation dictionary** (`[pronunciation.global]`): a word or a group of words → its spelling for the
+   TTS service. The spelling is normal English text that the model reads aloud, for example `"Seyda Neen" =
+   "Sayda Neen"`. It is not IPA: the request has only text, and the models of the guide are not known to
+   read phonetic symbols as sounds. Do not use hyphens in a spelling, because a model can read a hyphen as a
+   word break. The match is case-insensitive and for whole words only. A longer entry has priority over a shorter entry ("Dagoth Ur"
+   before "Dagoth"), thus the order of the entries in the file is not important.
+6. **Rules for each voice** (`[pronunciation."<voice>"]`, for example `[pronunciation."dark elf/m"]`): the same
+   format. An entry replaces the global entry for the same words, for this voice only. The name `global` is not
+   a voice: the step stops if a voice has this name.
 
-The example `voices.toml` has an empty `[pronunciation]` table with an example in a comment. mwpipe copies no
-dictionary from another project.
+The example `voices.toml` has an empty `[pronunciation.global]` table with an example in a comment. mwpipe copies
+no dictionary from another project.
 
 ## Consequences
 
@@ -56,7 +60,8 @@ dictionary from another project.
 - Good: The rules are text in `voices.toml`: `git diff` shows each change.
 - Bad: A change of a common rule (for example the spelling of "Vivec") makes many lines again. A dry run shows the
   number of texts first.
-- Bad: The rules for each voice make the prepared text depend on the voice. The step can no longer prepare a text
-  one time for all voices of a line.
+- Bad (small): The rules for each voice make the prepared text depend on the voice. The step applies them to
+  each job, not one time for each text. This is only text work in memory. The number of TTS requests does not
+  change, because the voice is already a part of the cache key.
 - Bad: The removal of stage directions and the correction of "a" and "an" change some current texts with no
   setting. The first run after the update makes these lines again.

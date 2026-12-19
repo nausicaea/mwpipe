@@ -1,4 +1,4 @@
-# ADR-0019: Normalize the peak of the voice files without a new encoder in the image
+# ADR-0019: Normalize the peak of the voice files, and encode them one time with LAME
 
 - Status: Proposed
 - Date: 2026-12-19
@@ -12,38 +12,45 @@ one gain for each clip, not `loudnorm`, because `loudnorm` caused artifacts in s
 normalize the peak, but the image must stay small.
 
 ADR-0011 says that the image has no ffmpeg. ffmpeg and its libraries were approximately 111 MiB unpacked and
-48 MiB compressed (see [the research note on tes3cmd](../design/tes3cmd-in-rust.md)). mwpipe can decode MP3 with
-`symphonia` already, but it has no MP3 encoder.
+48 MiB compressed (see [the research note on tes3cmd](../design/tes3cmd-in-rust.md)). mwpipe decodes MP3 and WAV
+with `symphonia`, but it has no MP3 encoder.
+
+An encoding of an MP3 file loses some quality. The server encodes its MP3 one time now. If mwpipe asks the
+server for WAV (`response_format: "wav"`) and encodes the MP3 itself, there is still only one encoding.
 
 ## Options
 
-1. **Change the gain in the MP3 frames, without a new encoding.** Each granule of an MPEG Layer III frame has a
-   `global_gain` field. A change of 1 in this field changes the level by 1.5 dB. mp3gain uses this method. mwpipe
-   measures the peak with `symphonia`, calculates the change, and writes the new fields. No new crate, no change
-   of the image, and no loss of quality.
-2. **Decode, apply the gain, and encode again with a crate that contains an MP3 encoder** (for example a binding
-   of LAME). The gain can be any value, and the step can also give all files one format. The encoder makes the
-   binary larger, and each encoding loses some quality.
-3. **ffmpeg in the image**, as a subprocess. The same result as option 2, but the image becomes much larger.
+1. **Change the `global_gain` fields in the MP3 frames**, as mp3gain does. A change of 1 changes the level by
+   1.5 dB. No new crate and no new encoding, but new code to read and write the side information of the frames
+   (an estimate: 200 lines and 150 lines of tests), and steps of 1.5 dB.
+2. **Ask for WAV, apply the gain, and encode with `rusty_mp3`** (pure Rust, Apache-2.0, ≈ 375 KiB). It can also
+   replace `symphonia`. The [audit](../design/rusty-mp3-audit.md) found a good decoder, but an encoder of
+   unknown quality, one owner with 255 young crates, and environment variables that change the output.
+3. **Ask for WAV, apply the gain, and encode with LAME** (`mp3lame-encoder`, ≈ 210 KiB, LGPL, built from C
+   source). `symphonia` stays for the decoding.
+4. **ffmpeg in the image**, as a subprocess.
 
 ## Decision
 
-We use option 1. The step uses the largest change that keeps the peak at −1 dBFS or below. Thus the peak of a
-file is from −2.5 to −1 dBFS. A file that is not MPEG Layer III, or that the step cannot read, stays without a
-change, and the log gives a warning.
+We use option 3, because LAME is the mature reference encoder and the binary becomes only ≈ 210 KiB larger.
+Option 2 is the fallback if the LGPL of LAME is a problem.
 
-- The step normalizes each new file before it goes into the cache. The cache key does not change.
-- The first run after the update normalizes the files that are in the cache already, one time. A file in the
-  state directory records this. The step then copies these files into `GeneratedVoices/` again.
-- The format of the file stays as the server gives it. OpenMW plays MP3 files with all sample rates and bit rates.
-
-If option 1 does not work with the files of a TTS server, a new ADR selects option 2. Option 3 only if option 2
-is not possible.
+- The step asks the server for WAV. It decodes the WAV file, applies one gain so that the peak is −1 dBFS, and
+  encodes one MP3 file: mono, the sample rate of the server, 64 kbps CBR (the bit rate of the files of VoV).
+  The cache keeps this MP3 file. The cache key does not change.
+- If a server cannot send WAV, the step asks for MP3, as now, and decodes it before the gain. This file has two
+  encodings.
+- The files that are in the cache already stay as they are. A new file of the same voice replaces an old file
+  only when its cache key changes.
+- A listening test on the spike branch of ADR-0017 compares the files of LAME with the files of the server
+  before the change goes to `main`.
 
 ## Consequences
 
-- Good: The image and the dependencies stay the same.
-- Good: There is no new encoding, thus no loss of quality, and the change is fast.
-- Bad: The gain changes in steps of 1.5 dB, thus the peaks are not all at the same level.
-- Bad: The files do not get one common format (sample rate, bit rate, channels).
-- Bad: mwpipe must read and write the side information of MPEG Layer III frames. This is new code with tests.
+- Good: All new files have one level and one format, set by mwpipe.
+- Good: There is one encoding, as now, thus the quality stays the same.
+- Good: The image stays small (≈ 210 KiB more), with no ffmpeg.
+- Bad: The build needs a C compiler for LAME (the `rust-tools` stage has `g++`).
+- Bad: LAME is under the LGPL. The binary contains it statically. Examine the obligations before a release.
+- Bad: The files in the cache before the update keep their old level, until their cache key changes.
+- Bad: A new crate: `mp3lame-encoder` (and `mp3lame-sys`). Renovate must pin and update it.

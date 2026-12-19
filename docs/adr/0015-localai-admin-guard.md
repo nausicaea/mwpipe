@@ -1,6 +1,6 @@
 # ADR-0015: Make the admin account of a rented LocalAI before LocalAI accepts connections
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-17
 
 ## Context

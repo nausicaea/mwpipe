@@ -234,7 +234,7 @@ for the work is first.
 | Make a filtered set again (for example `voices forget --race "dark elf" --sex m`) | medium | Remove the cache entries of the selected lines. Show the count first, as a dry run. |
 | More filters for the scope of a run: race, sex, speaker, text length, unique lines | medium | Use the same filter for the dry run and for the run |
 | `voices preview`: one line, or the lines of one NPC | medium | Write to a temporary folder, not to `GeneratedVoices/` |
-| Peak normalization | medium | `symphonia` decodes MP3, but mwpipe needs an MP3 encoder. A new crate or ffmpeg needs an ADR (ADR-0011 says that the image has no ffmpeg). |
+| Peak normalization | medium | ADR-0019: WAV from the server, one gain, one MP3 encoding with LAME. See [the audit of `rusty_mp3`](rusty-mp3-audit.md). |
 | Export of a pack for a mod manager | medium | A folder with the files and `meta.ini`, for an installation without mwpipe. mwpipe distributes no audio (ADR-0011). |
 | Split guidance pass, batched scores and batches in omnivoice-cpp | large | Outside mwpipe: a change in the backend. A patched image changes ADR-0016. |
 | Emotion spans | large | See [Emotion spans in mwpipe](#emotion-spans-in-mwpipe) |

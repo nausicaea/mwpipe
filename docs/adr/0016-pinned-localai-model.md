@@ -1,6 +1,6 @@
 # ADR-0016: Pin the TTS model and its backend in the LocalAI image
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-17
 
 ## Context

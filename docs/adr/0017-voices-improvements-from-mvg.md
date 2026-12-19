@@ -1,6 +1,6 @@
 # ADR-0017: Improve the voices step with the results of the comparison with MVG
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context
@@ -23,13 +23,19 @@ For each possible change of the research notes:
 
 ### Measure first, on a spike branch
 
-These two checks are done one time on a real load order, on a spike branch. The spike branch is not merged.
+These checks are done one time on a real load order, on a spike branch. The spike branch is not merged.
 Its results go into the research notes.
 
 1. **The time of each phase of the scan** (`read_load_order`, `base_texts`, `voice_index`, `references`,
    `apply`). The results decide which phases need an index or a cache (see the research note on the index).
 2. **The transcripts of the reference clips.** Transcribe the clips with `POST /v1/audio/transcriptions` of
    LocalAI and compare the words with the records. The result decides if a transcription is necessary.
+3. **The effect of the text rules of ADR-0018.** Count the lines that each rule changes: the stage directions
+   (for each type of bracket), `%Global`, `%PCName` as a form of address and in a sentence, and the correction of
+   "a" and "an". The counts show the value of each rule and the number of lines that the first run after the
+   update makes again.
+4. **The MP3 encoder of ADR-0019.** A listening test of files that the encoder made, against the files of the
+   server now.
 
 ### Implement
 
@@ -45,10 +51,15 @@ Its results go into the research notes.
    (`regenerate_changed`) at the `info` level. With `-v`, it logs each line: the info ID, the source, the old
    text and the new text.
 5. **`voices preview`.** A command that makes the files of one line (`--line <info ID>`) or of one character
-   (`--actor <actor ID>`). It uses the same plan, text rules and cache as the step. It writes the files to a
-   preview folder below the cache, not to `GeneratedVoices/`, and it does not change the manifest. The files
-   stay in the cache, thus the next run does not send them to the server again. `--dry-run` shows the texts and
-   makes no file.
+   (`--actor <actor ID>`). It uses the same plan, text rules and cache as the step. It does not write to
+   `GeneratedVoices/` and does not change the manifest. The files stay in the cache, thus the next run does not
+   send them to the server again. `--dry-run` shows the texts and makes no file.
+   - The command writes the files to a folder on the host: a new bind mount `VOICE_PREVIEW_DIR` (default
+     `./voice-preview`), as `TTS_REFERENCE_DIR`. `mwpipe.sh` makes the folder, thus it belongs to the user.
+     The user does not look in the Docker volume of the cache.
+   - The folder also gets an `index.html`: for each file, the speaker, the text and an audio player. The user
+     opens it in a browser (`file://`). This needs no web server, no port and no new crate.
+   - Each command replaces the contents of the folder.
 6. **Peak normalization** with a small image, as ADR-0019 gives.
 
 ### Do not implement
@@ -69,6 +80,12 @@ A new ADR can change these decisions.
 1. **`voices forget` with a filter.** The command is wanted, but the filters need a discussion first.
 2. **More filters for the scope of a run** (race, sex, speaker, text length, unique lines). The same discussion,
    because the two features must use the same filters.
+3. **A Cargo workspace.** The voices code (approximately 6,000 lines without blank lines and comments) shares
+   `util`, `settings`, `tes3`, `bsa`, `openmw_cfg` and the HTTP client of `nexus` with `run` and
+   `build-collection`. It does not use the install code. `tests/architecture.rs` already checks these
+   boundaries (ADR-0009). A workspace with one crate for each part and one binary would let Cargo check the
+   boundaries and keep the audio crates out of the other parts. Two binaries would change the Docker usage and
+   give no advantage: `voices` needs the `openmw.cfg` that `configure` writes, and both are in one image.
 
 ## Consequences
 
@@ -78,4 +95,5 @@ A new ADR can change these decisions.
 - Good: `voices preview` gives a fast check of a voice or of a text rule, and its work is not lost.
 - Bad: The new default of `reference_seconds` makes all files of the voice `original` again for a user who does
   not set the value. The release notes must say this.
-- Bad: `voices preview` is a new command: the command-line interface becomes larger.
+- Bad: `voices preview` is a new command and a new bind mount: the command-line interface and `compose.yaml`
+  become larger.
