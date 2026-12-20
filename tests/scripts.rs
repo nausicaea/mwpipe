@@ -565,7 +565,12 @@ fn python(script: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
 #[test]
 fn python_scripts_are_valid_for_python_3_9() {
     // macOS has Python 3.9 with the Xcode Command Line Tools: the scripts use no newer syntax.
-    for script in ["scripts/voices-cost.py", "scripts/runpod-localai.py", "scripts/import-voicedesign-models.py"] {
+    for script in [
+        "scripts/voices-cost.py",
+        "scripts/runpod-localai.py",
+        "scripts/import-voicedesign-models.py",
+        "scripts/spike-transcripts.py",
+    ] {
         let check = "import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, 9))";
         let output = Command::new("python3").args(["-B", "-c", check]).arg(root(script)).output().unwrap();
         assert!(output.status.success(), "{script}: {}", stderr(&output));
@@ -907,6 +912,32 @@ fn runpod_localai_stops_on_errors(
     assert!(stderr(&output).contains(message), "{}", stderr(&output));
     assert_eq!(requests.is_empty(), code == 2, "usage errors make no request: {requests:?}");
     assert_eq!(fs::read_to_string(dir.path().join("keys")).unwrap(), "other=x\nrunpod=OLDKEY\n");
+}
+
+// -- scripts/spike-transcripts.py (spike of #100) ---------------------------------------------------
+
+#[test]
+fn spike_transcripts_counts_the_large_differences() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [("nord-m", "Hello there, outlander."), ("fargoth", "Thank you, friend.")] {
+        fs::write(dir.path().join(format!("{name}.wav")), b"RIFF").unwrap();
+        fs::write(dir.path().join(format!("{name}.txt")), text).unwrap();
+    }
+    let route = "POST /v1/audio/transcriptions".to_string();
+    let server = FakeHttp::start(vec![
+        (route.clone(), 200, r#"{"text":"Thank you friend!"}"#.to_string()),
+        (route, 200, r#"{"text":"Hello the outsider."}"#.to_string()),
+    ]);
+    let keys = dir.path().join("tts_api_key");
+    fs::write(&keys, "pod=secret\n").unwrap();
+    let args = [server.url.as_str(), "--dir", dir.path().to_str().unwrap(), "--key-name", "pod"];
+    let output = python("scripts/spike-transcripts.py", &args, &[("TTS_KEY_FILE", keys.to_str().unwrap())]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("fargoth                                  WER   0.0%\n"), "{stdout}");
+    assert!(stdout.contains("nord-m                                   WER  66.7%  large\n"), "{stdout}");
+    assert!(stdout.contains("clips: 2, mean WER 33.3%, large differences (WER > 25%): 1"), "{stdout}");
+    assert!(server.requests().iter().all(|r| r.contains("[Bearer secret]") && r.contains("name=\"model\"")));
 }
 
 // -- scripts/import-voicedesign-models.py ----------------------------------------------------------

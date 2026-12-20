@@ -27,6 +27,7 @@ use super::Workspace;
 use super::plugins::plugins_by_name;
 
 mod references;
+mod spike;
 
 use references::{reference_hashes, references};
 
@@ -200,7 +201,9 @@ impl Workspace {
             }
             None => Vec::new(),
         };
-        let (placed, removed) = apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join(MANIFEST))?;
+        let (placed, removed) = spike::timed("apply", || {
+            apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join(MANIFEST))
+        })?;
         log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
         report_result(inputs.jobs.len(), placed, &failed, services.is_none());
         // one data directory for each source, with the highest priority
@@ -227,15 +230,24 @@ impl Workspace {
         let archives = archives(&cfg.archives, data_dirs);
 
         log::info!("voices: reading {} plugins", plugins.len());
-        let order = read_load_order(&plugins)?;
+        let order = spike::timed("read_load_order", || read_load_order(&plugins))?;
         check_plugins(&order, &vcfg)?;
         report_actors(&order);
-        let (references, copies) = references(&order, &mut vcfg, data_dirs, &archives)?;
+        let (references, copies) = spike::timed("references", || references(&order, &mut vcfg, data_dirs, &archives))?;
+        if self.settings.dry_run {
+            spike::write_references(&references, &vcfg)?;
+        }
         let hashes = reference_hashes(&references, &copies);
-        let base =
-            if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
-        let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
-        let (jobs, mut missing, skipped, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
+        // the spike times base_texts also without regenerate_changed, but uses the texts only with it
+        let base = spike::timed("base_texts", || voices::base_texts(&available, &cfg.content))?;
+        let base = if vcfg.lines.regenerate_changed { base } else { HashMap::new() };
+        let index = spike::timed("voice_index", || voices::voice_index(data_dirs, &archives));
+        let (plan, (jobs, mut missing, skipped, removed)) = spike::timed("plan and jobs", || {
+            let plan = voices::plan(&order, &index, &vcfg, &base);
+            let jobs = voices::make_jobs(&plan, &order, &vcfg, &hashes);
+            (plan, jobs)
+        });
+        spike::report_text_rules(&order, &jobs, &plugins)?;
         report_skipped(&skipped);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
