@@ -62,6 +62,13 @@ MODEL_REQUEST = {
     ],
     "overrides": {"backend": BACKEND, "parameters": {"model": MODEL_FILE}},
 }
+# LocalAI installs a backend from an OCI image only with a signature policy of a backend gallery, if
+# LOCALAI_REQUIRE_BACKEND_INTEGRITY is true. The galleries of LocalAI have no such policy for backends.
+STRICT_HINT = (
+    ". LocalAI on this pod has LOCALAI_REQUIRE_BACKEND_INTEGRITY=true. For the spike: remove the variable from "
+    "the pod (or set it to false), restart the pod, and run this script again. The script installs the backend by "
+    "its image digest. Then set the variable again and restart the pod: an installed backend continues to work"
+)
 WORD = re.compile(r"[a-z0-9']+")
 LOG = logging.getLogger("spike-transcripts")
 
@@ -137,7 +144,8 @@ class LocalAI:
             status, answer = self.json("GET", path)
             job = answer if status == 200 and isinstance(answer, dict) else {}
             if job.get("error"):
-                raise Stop(f"LocalAI did not install {what}: {job['error']}")
+                hint = STRICT_HINT if "strict integrity" in str(job["error"]) else ""
+                raise Stop(f"LocalAI did not install {what}: {job['error']}{hint}")
             if job.get("processed") and job.get("message") == "completed":
                 LOG.info("installed %s", what)
                 return

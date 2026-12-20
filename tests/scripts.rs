@@ -991,6 +991,29 @@ fn spike_transcripts_installs_the_pinned_model_and_counts_the_large_differences(
     }
 }
 
+/// LocalAI with strict backend integrity refuses the backend: the script stops and tells what to do.
+#[test]
+fn spike_transcripts_explains_strict_backend_integrity() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("line.mp3"), b"ID3").unwrap();
+    fs::write(dir.path().join("line.txt"), "Hello there.").unwrap();
+    let refused = r#"{"processed":true,"message":"error","error":"error installing backend: backend \"whisper\": strict integrity: gallery \"\" has no verification policy"}"#;
+    let answers = [
+        ("POST /api/auth/login", 200, r#"{"user":{"role":"admin"}}"#),
+        ("GET /backends", 200, "[]"),
+        ("POST /api/backends/install-external", 200, r#"{"jobID":"b1"}"#),
+        ("GET /api/backends/job/b1", 200, refused),
+    ];
+    let server = FakeHttp::start(answers.iter().map(|(r, c, b)| ((*r).to_string(), *c, (*b).to_string())).collect());
+    let env = [("LOCALAI_ADMIN_EMAIL", "admin@x.invalid"), ("LOCALAI_ADMIN_PASSWORD", "pw"), ("SPIKE_INTERVAL", "0")];
+    let output =
+        python("scripts/spike-transcripts.py", &[server.url.as_str(), "--dir", dir.path().to_str().unwrap()], &env);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.contains("strict integrity") && err.contains("LOCALAI_REQUIRE_BACKEND_INTEGRITY=true"), "{err}");
+    assert!(!server.requests().iter().any(|r| r.contains("/models/apply") || r.contains("transcriptions")));
+}
+
 // -- scripts/import-voicedesign-models.py ----------------------------------------------------------
 
 #[rstest]
