@@ -242,8 +242,11 @@ impl Workspace {
         check_plugins(&order, &vcfg)?;
         report_actors(&order);
         let (references, copies) = spike::timed("references", || references(&order, &mut vcfg, data_dirs, &archives))?;
-        if self.settings.dry_run {
-            spike::write_references(&references, &vcfg)?;
+        if self.settings.dry_run
+            && let Some(dir) = spike::spike_dir(Some(&vcfg))
+        {
+            let sounds = cloning::Sounds::new(data_dirs, &archives);
+            spike::write_voiced_lines(&order, &sounds, &dir.join("lines"), spike::VOICED_LINES)?;
         }
         let hashes = reference_hashes(&references, &copies);
         // the spike times base_texts also without regenerate_changed, but uses the texts only with it

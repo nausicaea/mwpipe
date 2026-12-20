@@ -925,10 +925,12 @@ const WHISPER_URI: &str =
 #[case::installed(true)]
 fn spike_transcripts_installs_the_pinned_model_and_counts_the_large_differences(#[case] installed: bool) {
     let dir = tempfile::tempdir().unwrap();
-    for (name, text) in [("nord-m", "Hello there, outlander."), ("fargoth", "Thank you, friend.")] {
-        fs::write(dir.path().join(format!("{name}.wav")), b"RIFF").unwrap();
+    for (name, text) in [("vo-n-m-hlo_nm001", "Hello there, outlander."), ("vo-misc-fargoth", "Thank you, friend.")] {
+        fs::write(dir.path().join(format!("{name}.mp3")), b"ID3").unwrap();
         fs::write(dir.path().join(format!("{name}.txt")), text).unwrap();
     }
+    let tsv = "file\tspeaker\tsound\nvo-n-m-hlo_nm001\tnord/m\tvo/n/m/hlo_nm001.mp3\n";
+    fs::write(dir.path().join("lines.tsv"), tsv).unwrap();
     let (backends, models) = if installed {
         (
             format!(r#"[{{"Name":"whisper","Metadata":{{"uri":"{WHISPER_URI}"}}}}]"#),
@@ -958,9 +960,15 @@ fn spike_transcripts_installs_the_pinned_model_and_counts_the_large_differences(
         python("scripts/spike-transcripts.py", &[server.url.as_str(), "--dir", dir.path().to_str().unwrap()], &env);
     assert!(output.status.success(), "{}", stderr(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("fargoth                                  WER   0.0%\n"), "{stdout}");
-    assert!(stdout.contains("nord-m                                   WER  66.7%  large\n"), "{stdout}");
-    assert!(stdout.contains("clips: 2, mean WER 33.3%, large differences (WER > 25%): 1"), "{stdout}");
+    assert!(
+        stdout.contains("vo-misc-fargoth                          ?                        WER   0.0%\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("vo-n-m-hlo_nm001                         nord/m                   WER  66.7%  large\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("lines: 2, mean WER 33.3%, large differences (WER > 25%): 1"), "{stdout}");
 
     let requests = server.requests();
     let installs: Vec<&String> = requests

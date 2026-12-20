@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Spike of issue #100: compare the words of the reference clips with a transcript from LocalAI.
+"""Spike of issue #100: compare the text of the voiced lines of the game with a transcript from LocalAI.
 
 Usage: scripts/spike-transcripts.py URL [--dir DIR] [--threshold WER] [-v]
 
-URL is the address of LocalAI, for example https://<pod>-8080.proxy.runpod.net. DIR has the clips that
-`./mwpipe.sh --dry-run voices` of the spike branch wrote (default ./references/spike): one <name>.wav and one
-<name>.txt for each reference. The script:
+URL is the address of LocalAI, for example https://<pod>-8080.proxy.runpod.net. DIR has the voiced lines that
+`./mwpipe.sh --dry-run voices` of the spike branch wrote (default ./references/spike/lines): a fixed sample of the
+voiced lines that a reference clip can use, from the data directories of openmw.cfg and their BSAs (not
+GeneratedVoices/). For each line, <file>.mp3 is the file of the game and <file>.txt is the text that a reference
+sends with it. lines.tsv gives the speaker of each file. The script:
 
 1. signs in as the admin of LocalAI;
 2. installs the pinned whisper backend and the pinned whisper model (MODEL), if LocalAI does not have them;
-3. sends each WAV clip to POST /v1/audio/transcriptions and compares the words of the transcript with the words
+3. sends each MP3 file to POST /v1/audio/transcriptions and compares the words of the transcript with the words
    of the text file (word error rate, WER).
 
 The pins make the test reproducible: the backend is an image digest of LocalAI v5.2.0, and LocalAI checks the
@@ -181,8 +183,8 @@ class LocalAI:
             raise Stop(f"LocalAI refused the install of the model {MODEL} (HTTP {status})")
         self.wait(f"/models/jobs/{job}", f"the model {MODEL}")
 
-    def transcribe(self, wav: bytes) -> str:
-        """The transcript of a WAV clip from POST /v1/audio/transcriptions."""
+    def transcribe(self, mp3: bytes) -> str:
+        """The transcript of an MP3 file from POST /v1/audio/transcriptions."""
         boundary = uuid.uuid4().hex
         fields = (("model", MODEL), ("language", "en"), ("temperature", "0"))
         parts = [
@@ -190,9 +192,9 @@ class LocalAI:
             for name, value in fields
         ]
         parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.wav"\r\n'
-            "Content-Type: audio/wav\r\n\r\n".encode()
-            + wav
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="line.mp3"\r\n'
+            "Content-Type: audio/mpeg\r\n\r\n".encode()
+            + mp3
             + b"\r\n"
         )
         parts.append(f"--{boundary}--\r\n".encode())
@@ -201,6 +203,15 @@ class LocalAI:
         if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
             raise Stop(f"no transcription from LocalAI (HTTP {status})")
         return answer["text"]
+
+
+def speakers(folder: Path) -> dict[str, str]:
+    """The speaker of each file, from lines.tsv (file, speaker, sound). An empty dict if the file is missing."""
+    try:
+        rows = (folder / "lines.tsv").read_text(encoding="utf-8").splitlines()[1:]
+    except OSError:
+        return {}
+    return {row.split("\t")[0]: row.split("\t")[1] for row in rows if row.count("\t") >= 2}
 
 
 def admin_account() -> tuple[str, str]:
@@ -213,24 +224,25 @@ def admin_account() -> tuple[str, str]:
 
 
 def main() -> None:
-    """Print the WER of each reference clip, then the number of clips with a WER above the threshold."""
+    """Print the WER of each voiced line, then the number of lines with a WER above the threshold."""
     logging.basicConfig(format="%(name)s: %(message)s", level=logging.INFO)
     parser = argparse.ArgumentParser(
         prog="spike-transcripts.py",
-        description="Compare the words of the reference clips with a transcript from LocalAI (spike of #100).",
+        description="Compare the text of the voiced lines of the game with a transcript from LocalAI (spike of #100).",
     )
     parser.add_argument("url", metavar="URL", help="the address of LocalAI")
-    parser.add_argument("--dir", type=Path, default=Path("references/spike"), help="the clips (default: %(default)s)")
+    parser.add_argument("--dir", type=Path, default=Path("references/spike/lines"), help="the lines (default: %(default)s)")
     parser.add_argument(
         "--threshold", type=float, default=0.25, help="a WER above this value is a large difference (default: 0.25)"
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="print the two texts of each large difference")
     args = parser.parse_args()
 
-    clips = sorted(p for p in args.dir.glob("*.wav") if p.with_suffix(".txt").is_file())
+    clips = sorted(p for p in args.dir.glob("*.mp3") if p.with_suffix(".txt").is_file())
     if not clips:
-        LOG.error("%s has no pairs of <name>.wav and <name>.txt", args.dir)
+        LOG.error("%s has no pairs of <file>.mp3 and <file>.txt", args.dir)
         sys.exit(1)
+    speaker = speakers(args.dir)
     localai = LocalAI(args.url)
     rates = []
     large = 0
@@ -240,14 +252,14 @@ def main() -> None:
         localai.ensure_model()
         print(f"model: {MODEL} ({MODEL_FILE} of ggerganov/whisper.cpp@{WHISPER_COMMIT}), backend: {BACKEND_URI}")
         for n, clip in enumerate(clips, 1):
-            LOG.info("clip %d of %d: %s", n, len(clips), clip.stem)
+            LOG.info("line %d of %d: %s", n, len(clips), clip.stem)
             text = clip.with_suffix(".txt").read_text(encoding="utf-8", errors="replace")
             transcript = localai.transcribe(clip.read_bytes())
             rate = wer(words(text), words(transcript))
             rates.append(rate)
             flag = rate > args.threshold
             large += flag
-            print(f"{clip.stem:<40} WER {rate:6.1%}{'  large' if flag else ''}")
+            print(f"{clip.stem:<40} {speaker.get(clip.stem, '?'):<24} WER {rate:6.1%}{'  large' if flag else ''}")
             if flag and args.verbose:
                 print(f"  text:       {text.strip()}")
                 print(f"  transcript: {transcript.strip()}")
@@ -255,7 +267,7 @@ def main() -> None:
         LOG.error("%s", err)
         sys.exit(1)
     mean = sum(rates) / len(rates)
-    print(f"clips: {len(rates)}, mean WER {mean:.1%}, large differences (WER > {args.threshold:.0%}): {large}")
+    print(f"lines: {len(rates)}, mean WER {mean:.1%}, large differences (WER > {args.threshold:.0%}): {large}")
 
 
 if __name__ == "__main__":

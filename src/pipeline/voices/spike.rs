@@ -1,7 +1,8 @@
 //! Spike of issue #100 (ADR-0017, "Measure first, on a spike branch"). Do not merge this code.
 //!
 //! - `timed`: the time of each phase of the scan.
-//! - `write_references`: the reference clips and their words, for `scripts/spike-transcripts.py`.
+//! - `write_voiced_lines`: a sample of the voiced lines of the game and their texts, for
+//!   `scripts/spike-transcripts.py`.
 //! - `report_text_rules`: the number of lines that each text rule of ADR-0018 changes.
 //! - `write_listening_test`: blind pairs of a file of the server and its LAME encoding (ADR-0019).
 
@@ -15,14 +16,16 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use crate::tes3::{for_each_record, subrecords, zstring};
+use crate::util::hex;
 use crate::util::{Context, Result, file_name, sorted_dir};
 use crate::voices::Dir;
 use crate::voices::audio::{self, decode_line, encode_mp3, needs_gain};
-use crate::voices::cloning::Reference;
+use crate::voices::cloning::{self, Clip, Sounds};
 use crate::voices::config::VoiceConfig;
 use crate::voices::generate::{Job, is_cache_name};
 use crate::voices::records::LoadOrder;
 use crate::voices::text::MACRO;
+use sha2::{Digest, Sha256};
 
 /// Do `work` and log its time.
 pub(super) fn timed<T>(phase: &str, work: impl FnOnce() -> T) -> T {
@@ -43,17 +46,44 @@ pub(super) fn spike_dir(vcfg: Option<&VoiceConfig>) -> Option<PathBuf> {
     Some(root.join("spike"))
 }
 
-/// Write each reference clip (`<name>.wav`) and its words (`<name>.txt`) to `spike_dir`.
-pub(super) fn write_references(references: &BTreeMap<String, Reference>, vcfg: &VoiceConfig) -> Result<()> {
-    let Some(dir) = spike_dir(Some(vcfg)) else { return Ok(()) };
-    fs::create_dir_all(&dir).ctx(&dir)?;
-    for reference in references.values() {
-        let name = reference.file_name();
-        write(&dir.join(format!("{name}.wav")), &reference.wav)?;
-        write(&dir.join(format!("{name}.txt")), reference.text.as_bytes())?;
+/// The number of voiced lines in the sample of the transcripts.
+pub(super) const VOICED_LINES: usize = 300;
+
+/// Write a sample of `count` voiced lines of the game to `dir`: the lines that a reference clip can use
+/// (`cloning::find_clips`), from the data directories and the BSAs. The sample is the same on each run: the
+/// lines with the lowest SHA-256 of their sound path. For each line, `<sound>.mp3` is the file of the game and
+/// `<sound>.txt` is the text that a reference sends with it. `lines.tsv` gives the speaker and the sound path.
+/// Return the sound paths of the sample.
+pub(super) fn write_voiced_lines(order: &LoadOrder, sounds: &Sounds, dir: &Path, count: usize) -> Result<Vec<String>> {
+    let mut lines: BTreeMap<String, (String, Clip)> = BTreeMap::new();
+    for (name, clips) in cloning::find_clips(order) {
+        for clip in clips {
+            let order_key = hex(&Sha256::digest(clip.sound.as_bytes()));
+            lines.entry(order_key).or_insert_with(|| (name.clone(), clip));
+        }
     }
-    log::info!("voices: spike: {} reference clips written to {}", references.len(), dir.display());
-    Ok(())
+    let mut written = Vec::new();
+    let mut tsv = String::from("file\tspeaker\tsound\n");
+    for (speaker, clip) in lines.into_values() {
+        if written.len() == count {
+            break;
+        }
+        // a line whose file is in no data directory and no BSA is not in the sample
+        let Some(data) = sounds.read(&clip.sound) else { continue };
+        if written.is_empty() {
+            fs::create_dir_all(dir).ctx(dir)?;
+        }
+        let file = cloning::file_name(clip.sound.trim_end_matches(".mp3"));
+        write(&dir.join(format!("{file}.mp3")), &data?)?;
+        write(&dir.join(format!("{file}.txt")), clip.text.as_bytes())?;
+        tsv.push_str(&format!("{file}\t{speaker}\t{}\n", clip.sound));
+        written.push(clip.sound);
+    }
+    if !written.is_empty() {
+        write(&dir.join("lines.tsv"), tsv.as_bytes())?;
+    }
+    log::info!("voices: spike: {} voiced lines written to {}", written.len(), dir.display());
+    Ok(written)
 }
 
 fn write(path: &Path, data: &[u8]) -> Result<()> {
@@ -389,6 +419,48 @@ mod tests {
         touch(&cache.join(format!("{}.mp3", "0".repeat(64))), &tone(0.891));
         assert!(write_listening_test(&cache, &dir.path().join("out"), 5).unwrap().is_empty());
         assert!(!dir.path().join("out").exists());
+    }
+
+    /// Three voiced lines: a loose file, a file in a BSA, and a line with no file (not in the sample).
+    #[rstest]
+    fn voiced_lines_are_a_fixed_sample_of_the_game_files(dir: TempDir, #[values(1, 5)] count: usize) {
+        use crate::bsa::tests::bsa_with;
+        use crate::voices::records::read_load_order;
+        use crate::voices::records::tests::{dial, info, plugin};
+        let line =
+            |id: &str, text: &str| info(id, text, 0, &[(b"RNAM", "Nord"), (b"SNAM", &format!("Vo\\n\\m\\{id}.mp3"))]);
+        let records = [
+            dial("Hello", 1),
+            line("loose", "Hello there, outlander."),
+            line("packed", "What do you want, friend?"),
+            line("gone", "This file is missing now."),
+        ];
+        let order = read_load_order(&[plugin(&dir.path().join("a.esm"), &records)]).unwrap();
+        let data = dir.path().join("data");
+        touch(&data.join("Sound/Vo/N/M/loose.mp3"), b"loose audio");
+        let archive = touch(&data.join("a.bsa"), &bsa_with(&[("sound\\vo\\n\\m\\packed.mp3", b"packed audio")]));
+        let sounds = Sounds::new(&[data], &[archive]);
+        let out = dir.path().join("lines");
+
+        let written = write_voiced_lines(&order, &sounds, &out, count).unwrap();
+        let mut available = vec!["vo/n/m/loose.mp3".to_string(), "vo/n/m/packed.mp3".to_string()];
+        available.sort_by_key(|sound| hex(&Sha256::digest(sound.as_bytes())));
+        available.truncate(count);
+        assert_eq!(written, available);
+        for (sound, audio, text) in [
+            ("loose", "loose audio", "Hello there, outlander."),
+            ("packed", "packed audio", "What do you want, friend?"),
+        ] {
+            let file = format!("vo-n-m-{sound}");
+            if written.contains(&format!("vo/n/m/{sound}.mp3")) {
+                assert_eq!(fs::read_to_string(out.join(format!("{file}.mp3"))).unwrap(), audio);
+                assert_eq!(fs::read_to_string(out.join(format!("{file}.txt"))).unwrap(), text);
+            }
+        }
+        let tsv = fs::read_to_string(out.join("lines.tsv")).unwrap();
+        assert_eq!(tsv.lines().count(), written.len() + 1);
+        assert!(tsv.lines().skip(1).all(|l| l.split('\t').nth(1) == Some("nord/m")), "{tsv}");
+        assert!(!out.join("vo-n-m-gone.mp3").exists());
     }
 
     fn hits(text: &str, spoken: &str) -> Hits {
