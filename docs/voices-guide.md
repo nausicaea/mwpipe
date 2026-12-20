@@ -11,8 +11,8 @@ Requirements:
 
 - OpenMW 0.51 or later, and VoV in the collection (with `Voices of Vvardenfell.omwscripts` in the load order).
   Without VoV, the step stops with an error.
-- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
-  (`response_format: "mp3"`), for example LocalAI,
+- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send WAV or MP3
+  (`response_format: "wav"` or `"mp3"`), for example LocalAI,
   TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. The voice `original` with `method = "localai"` (the
   default) also needs the LocalAI endpoint `POST /api/voice-profiles`. For other servers, use the method
   `directory` or `inline` (see [Original voices](#original-voices)).
@@ -52,11 +52,27 @@ The step does these things:
    Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
 3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
    An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
-4. It writes the MP3 files of the server to `GeneratedVoices/<source>.voices/`: one directory for each source, each
+4. It makes one MP3 file from the audio of the server (see [The audio files](#the-audio-files)), and it writes the
+   files to `GeneratedVoices/<source>.voices/`: one directory for each source, each
    with a `data=` entry at the end. The source of a line is the plugin that adds it first, for example
    `Bloodmoon.esm` (directory `Bloodmoon.esm.voices`) or `TR_Mainland.esm`. A plugin that only changes a line (for example Patch for Purists) does
-   not change its source. To turn off the voices of one source, remove its `data=` entry from `openmw.cfg`. OpenMW
-   plays MP3 files with all sample rates and bit rates. A line fails if the server sends a different format.
+   not change its source. To turn off the voices of one source, remove its `data=` entry from `openmw.cfg`.
+
+### The audio files
+
+The step asks the server for WAV. It applies one gain to the audio, so that the peak is −1 dBFS (as the files
+of VoV). Thus all voices and all models have the same level. Then it encodes one MP3 file with LAME: mono, 64 kbps
+CBR, the sample rate of the server (ADR-0019). If MP3 does not have that sample rate, the file gets the next
+lower MP3 sample rate. The step does not change the level of a line that is silence (a peak below −60 dBFS).
+
+If the server does not accept WAV (HTTP 400, 415 or 422), the step asks for MP3 and decodes it before the gain.
+After the first good MP3 answer, the step asks that server only for MP3, and the log tells you this. These files
+have two MP3 encodings: use a server that can send WAV if possible. A line fails if the server sends a format
+that is not WAV or MP3.
+
+The files that are in the cache already stay as they are. They keep their old level until their text, voice or
+model changes. To make all files again with the new level, remove the directory `voices/` in the cache (`/cache/voices`
+in Docker). Then the step sends all lines to the server again: this can take many hours.
 
 The step keeps the audio in the cache, thus a second run sends only new or changed lines.
 With `--progress`, the step shows a progress bar while it makes the audio: the number of texts, the rate and the

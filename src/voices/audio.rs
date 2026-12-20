@@ -1,4 +1,5 @@
-//! Audio for the reference clips: decode MP3 and WAV, make mono, change the sample rate, and write WAV.
+//! Audio: decode MP3 and WAV, make mono, change the sample rate, and write WAV (the reference clips). Set the peak
+//! and encode MP3 with LAME (the generated lines, ADR-0019).
 
 use std::io::Cursor;
 
@@ -9,13 +10,23 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+use mp3lame_encoder::{Bitrate, Builder, FlushGap, Mode, MonoPcm, Quality, VbrMode, max_required_buffer_size};
+
 use crate::bail;
 use crate::util::Result;
 
 /// The sample rate of the reference clips. Qwen3-TTS and LocalAI use 24 kHz.
 pub const RATE: u32 = 24_000;
-/// The longest audio that `decode` decodes, in seconds.
+/// The longest reference audio that `decode_mp3` and `decode_wav` decode, in seconds.
 const MAX_SECONDS: usize = 120;
+/// The longest generated line that `encode_line` decodes, in seconds.
+const MAX_LINE_SECONDS: usize = 600;
+/// The peak of a generated line: −1 dBFS, as the files of Voices of Vvardenfell (ADR-0019).
+pub const PEAK_DBFS: f32 = -1.0;
+/// Below this peak (−60 dBFS), a line is silence: `normalize` does not change it.
+const SILENCE: f32 = 0.001;
+/// The sample rates of MP3 (MPEG-1, MPEG-2 and MPEG-2.5), from high to low.
+const MP3_RATES: [u32; 9] = [48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000];
 
 /// Mono audio, with samples from -1.0 to 1.0.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,16 +43,21 @@ impl Pcm {
 
 /// Decode an MP3 file to mono audio (the mean of the channels).
 pub fn decode_mp3(data: &[u8]) -> Result<Pcm> {
-    decode(data, "mp3")
+    decode(data, "mp3", MAX_SECONDS)
 }
 
 /// Decode a WAV file (integer or floating-point PCM) to mono audio (the mean of the channels).
 pub fn decode_wav(data: &[u8]) -> Result<Pcm> {
-    decode(data, "wav")
+    decode(data, "wav", MAX_SECONDS)
 }
 
-/// Decode an audio file of the type `ext` ("mp3" or "wav") to mono audio.
-fn decode(data: &[u8], ext: &str) -> Result<Pcm> {
+/// Return true if the data starts as a WAV file: a RIFF header of the type WAVE.
+pub fn is_wav(data: &[u8]) -> bool {
+    data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WAVE"
+}
+
+/// Decode an audio file of the type `ext` ("mp3" or "wav") to mono audio, with a maximum of `max_seconds`.
+fn decode(data: &[u8], ext: &str, max_seconds: usize) -> Result<Pcm> {
     let kind = ext.to_uppercase();
     let source = MediaSourceStream::new(Box::new(Cursor::new(data.to_vec())), Default::default());
     let mut hint = Hint::new();
@@ -72,8 +88,8 @@ fn decode(data: &[u8], ext: &str) -> Result<Pcm> {
         rate = buffer.spec().rate();
         buffer.copy_to_vec_interleaved(&mut frame);
         samples.extend(frame.chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
-        if rate > 0 && samples.len() > MAX_SECONDS * rate as usize {
-            bail!("the {kind} file is longer than {MAX_SECONDS} seconds");
+        if rate > 0 && samples.len() > max_seconds * rate as usize {
+            bail!("the {kind} file is longer than {max_seconds} seconds");
         }
     }
     if rate == 0 || samples.is_empty() {
@@ -99,6 +115,54 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Pcm {
         })
         .collect();
     Pcm { rate, samples }
+}
+
+/// Apply one gain to all samples, so that the peak is `PEAK_DBFS`. A line of silence stays as it is.
+pub fn normalize(pcm: &mut Pcm) {
+    let peak = pcm.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    if peak < SILENCE {
+        return;
+    }
+    let gain = 10f32.powf(PEAK_DBFS / 20.0) / peak;
+    pcm.samples.iter_mut().for_each(|s| *s *= gain);
+}
+
+/// The sample rate of the MP3 file for audio at `rate`: the same rate if MP3 has it, else the next lower MP3 rate.
+fn mp3_rate(rate: u32) -> u32 {
+    MP3_RATES.into_iter().find(|&r| r <= rate).unwrap_or(8_000)
+}
+
+/// Encode mono audio as an MP3 file with LAME: mono, 64 kbps CBR (the bit rate of the files of VoV), the sample rate of the audio (see
+/// `mp3_rate`). The file has no ID3 tag and no VBR tag.
+pub fn encode_mp3(pcm: &Pcm) -> Result<Vec<u8>> {
+    let rate = mp3_rate(pcm.rate);
+    let pcm = resample(pcm, rate);
+    let fail = |err: &dyn std::fmt::Display| crate::util::Error::new(format!("cannot encode the MP3 file: {err}"));
+    let mut builder = Builder::new().ok_or_else(|| fail(&"LAME has no memory"))?;
+    builder.set_num_channels(1).map_err(|e| fail(&e))?;
+    builder.set_sample_rate(rate).map_err(|e| fail(&e))?;
+    builder.set_output_sample_rate(std::num::NonZeroU32::new(rate)).map_err(|e| fail(&e))?;
+    builder.set_mode(Mode::Mono).map_err(|e| fail(&e))?;
+    builder.set_vbr_mode(VbrMode::Off).map_err(|e| fail(&e))?;
+    builder.set_brate(Bitrate::Kbps64).map_err(|e| fail(&e))?;
+    builder.set_quality(Quality::NearBest).map_err(|e| fail(&e))?;
+    builder.set_to_write_vbr_tag(false).map_err(|e| fail(&e))?;
+    let mut encoder = builder.build().map_err(|e| fail(&e))?;
+    let samples: Vec<f32> = pcm.samples.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
+    let mut out = Vec::with_capacity(max_required_buffer_size(samples.len()));
+    encoder.encode_to_vec(MonoPcm(samples.as_slice()), &mut out).map_err(|e| fail(&e))?;
+    out.reserve(7200); // the size that LAME needs for the last frames
+    encoder.flush_to_vec::<FlushGap>(&mut out).map_err(|e| fail(&e))?;
+    Ok(out)
+}
+
+/// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, set the peak to
+/// `PEAK_DBFS`, and encode one MP3 file with `encode_mp3`.
+pub fn encode_line(data: &[u8]) -> Result<Vec<u8>> {
+    let ext = if is_wav(data) { "wav" } else { "mp3" };
+    let mut pcm = decode(data, ext, MAX_LINE_SECONDS)?;
+    normalize(&mut pcm);
+    encode_mp3(&pcm)
 }
 
 /// A 16-bit PCM mono WAV file.
@@ -168,6 +232,103 @@ pub(crate) mod tests {
         let out = resample(&pcm, to);
         assert_eq!((out.rate, out.samples.len()), (to, expected));
         assert!(out.samples.iter().all(|s| (s - 0.5).abs() < 1e-6));
+    }
+
+    #[rstest]
+    #[case::wav(b"RIFF\x24\0\0\0WAVEfmt ", true)]
+    #[case::other_riff(b"RIFF\x24\0\0\0AVI LIST", false)]
+    #[case::mp3(b"ID3\x04\0\0\0\0\0\0\0\0", false)]
+    #[case::short(b"RIFF", false)]
+    fn wav_detection(#[case] data: &[u8], #[case] expected: bool) {
+        assert_eq!(is_wav(data), expected);
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0f32, |m, s| m.max(s.abs()))
+    }
+
+    /// A 440 Hz tone with the peak `amplitude`.
+    fn tone(rate: u32, seconds: f32, amplitude: f32) -> Pcm {
+        let count = (rate as f32 * seconds) as usize;
+        let step = 2.0 * std::f32::consts::PI * 440.0 / rate as f32;
+        Pcm { rate, samples: (0..count).map(|i| (i as f32 * step).sin() * amplitude).collect() }
+    }
+
+    /// One gain for all samples: a quiet and a loud line get the peak −1 dBFS (0.891), silence stays.
+    #[rstest]
+    #[case::quiet(0.01, 0.891)]
+    #[case::loud(0.99, 0.891)]
+    #[case::too_loud(2.0, 0.891)]
+    #[case::silence(0.0005, 0.0005)]
+    fn normalize_sets_the_peak(#[case] amplitude: f32, #[case] expected: f32) {
+        let mut pcm = Pcm { rate: RATE, samples: vec![amplitude, -amplitude / 2.0, 0.0, amplitude / 4.0] };
+        normalize(&mut pcm);
+        assert!((peak(&pcm.samples) - expected).abs() < 1e-3, "{:?}", pcm.samples);
+        assert!((pcm.samples[1] + pcm.samples[0] / 2.0).abs() < 1e-6 && pcm.samples[2] == 0.0);
+    }
+
+    #[rstest]
+    #[case::mpeg1(44_100, 44_100)]
+    #[case::mpeg2(24_000, 24_000)]
+    #[case::mpeg2_5(8_000, 8_000)]
+    #[case::not_mp3(96_000, 48_000)]
+    #[case::between(23_000, 22_050)]
+    #[case::too_low(4_000, 8_000)]
+    fn mp3_rate_is_the_rate_or_the_next_lower_rate(#[case] rate: u32, #[case] expected: u32) {
+        assert_eq!(mp3_rate(rate), expected);
+    }
+
+    /// The frames of an MP3 file without an ID3 tag: (MPEG version bits, bit rate in kbps, sample rate, mono).
+    fn frames(mut data: &[u8]) -> Vec<(u8, u32, u32, bool)> {
+        const RATES: [[u32; 3]; 4] =
+            [[11_025, 12_000, 8_000], [0; 3], [22_050, 24_000, 16_000], [44_100, 48_000, 32_000]];
+        const KBPS_V1: [u32; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+        const KBPS_V2: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+        let mut out = Vec::new();
+        while data.len() >= 4 {
+            assert!(
+                data[0] == 0xff && data[1] & 0xe0 == 0xe0,
+                "no frame header at {} bytes before the end",
+                data.len()
+            );
+            let version = (data[1] >> 3) & 3;
+            let kbps = if version == 3 { KBPS_V1 } else { KBPS_V2 }[usize::from(data[2] >> 4)];
+            let rate = RATES[usize::from(version)][usize::from((data[2] >> 2) & 3)];
+            let padding = u32::from((data[2] >> 1) & 1);
+            let len = if version == 3 { 144 } else { 72 } * kbps * 1000 / rate + padding;
+            out.push((version, kbps, rate, data[3] >> 6 == 3));
+            data = &data[(len as usize).min(data.len())..];
+        }
+        out
+    }
+
+    /// The MP3 file: mono, 64 kbps CBR in each frame, the sample rate of the audio (or the next lower MP3 rate),
+    /// and the same length (LAME adds less than 0.1 s).
+    #[rstest]
+    #[case::rate_24k(24_000, 24_000)]
+    #[case::rate_22k(22_050, 22_050)]
+    #[case::rate_44k(44_100, 44_100)]
+    #[case::rate_16k(16_000, 16_000)]
+    #[case::rate_96k(96_000, 48_000)]
+    fn encode_mp3_makes_a_mono_64_kbps_file(#[case] rate: u32, #[case] expected: u32) {
+        let mp3 = encode_mp3(&tone(rate, 1.0, 0.5)).unwrap();
+        let frames = frames(&mp3);
+        assert!(!frames.is_empty());
+        assert!(frames.iter().all(|&(_, kbps, r, mono)| (kbps, r, mono) == (64, expected, true)), "{frames:?}");
+        let pcm = decode_mp3(&mp3).unwrap();
+        assert_eq!(pcm.rate, expected);
+        assert!((1.0..1.1).contains(&pcm.seconds()), "{}", pcm.seconds());
+    }
+
+    /// `encode_line` accepts WAV and MP3 (`TONE`), and gives a quiet and a loud line the same peak.
+    #[rstest]
+    #[case::quiet_wav(wav(&tone(RATE, 0.5, 0.05)), RATE)]
+    #[case::loud_wav(wav(&tone(RATE, 0.5, 1.0)), RATE)]
+    #[case::mp3(TONE.to_vec(), 22_050)]
+    fn encode_line_sets_the_peak(#[case] data: Vec<u8>, #[case] rate: u32) {
+        let pcm = decode_mp3(&encode_line(&data).unwrap()).unwrap();
+        assert_eq!(pcm.rate, rate);
+        assert!((0.85..0.95).contains(&peak(&pcm.samples)), "{}", peak(&pcm.samples));
     }
 
     #[test]

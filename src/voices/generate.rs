@@ -1,6 +1,6 @@
 //! Generation: the TTS service, the cache and the output directory.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use crate::nexus::{Body, Http, Request, UreqHttp};
 use crate::util::{Context, Error, Result, file_name, hex, load_json_or_default, safe_join, save_json, sorted_dir};
 
 use super::Dir;
+use super::audio;
 use super::cloning::Speaker;
 use super::config::{Server, TtsConfig, VoiceConfig};
 use super::estimate::{Rate, Sample};
@@ -48,7 +49,7 @@ pub fn cache_key(cfg: &VoiceConfig, voice: &str, text: &str) -> String {
 
 /// The TTS servers. Workers call it from more than one thread. Tests replace it.
 pub trait Tts: Sync {
-    /// The audio of one line from one server, as MP3.
+    /// The audio of one line from one server, as MP3 (the file of the cache).
     fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>>;
     /// An error if the server does not answer.
     fn check(&self, server: &Server) -> Result<()>;
@@ -68,26 +69,31 @@ pub fn auth_headers(keys: &Keys, server: &Server) -> Vec<(String, String)> {
     keys.get(&server.name).map(|key| ("authorization".to_string(), format!("Bearer {key}"))).into_iter().collect()
 }
 
-/// Servers with the OpenAI-compatible speech endpoint (LocalAI, Kokoro-FastAPI, openedai-speech, ...).
+/// Servers with the OpenAI-compatible speech endpoint (LocalAI, Kokoro-FastAPI, openedai-speech, ...). The client
+/// asks for WAV, sets the peak and encodes the MP3 file itself (`audio::encode_line`, ADR-0019).
 pub struct HttpTts<H: Http + Sync = UreqHttp> {
     http: H,
     keys: Keys,
     /// The wait before the next request for a line. Tests do not wait.
     sleep: fn(Duration),
+    /// The servers that did not accept `response_format` "wav": the client asks them for MP3.
+    mp3_only: Mutex<HashSet<String>>,
 }
 
 impl HttpTts {
     /// `keys`: the optional API key of each server (`settings::read_tts_keys`).
     pub fn new(keys: Keys) -> Self {
-        HttpTts { http: UreqHttp::new(), keys, sleep: std::thread::sleep }
+        HttpTts { http: UreqHttp::new(), keys, sleep: std::thread::sleep, mp3_only: Mutex::default() }
     }
 }
 
 /// The result of one request for a line. `Retry`: the connection failed, or a proxy answered with a temporary
-/// error. Another request can make the line.
+/// error. Another request can make the line. `Rejected`: the server did not accept the request (HTTP 400, 415 or
+/// 422), possibly because of the format.
 enum Attempt {
     Done(Result<Vec<u8>>),
     Retry(Error),
+    Rejected(Error),
 }
 
 impl<H: Http + Sync> HttpTts<H> {
@@ -106,7 +112,11 @@ impl<H: Http + Sync> HttpTts<H> {
             let answer: String = String::from_utf8_lossy(&audio).chars().take(200).collect();
             let err = Error::new(format!("the TTS service answered with HTTP {status}: {}", answer.trim()));
             // 500 is an error of the line (for example a bad voice). The others come from a proxy or a full server.
-            return if matches!(status, 429 | 502..=504) { Attempt::Retry(err) } else { Attempt::Done(Err(err)) };
+            return match status {
+                429 | 502..=504 => Attempt::Retry(err),
+                400 | 415 | 422 => Attempt::Rejected(err),
+                _ => Attempt::Done(Err(err)),
+            };
         }
         if audio.len() as u64 > MAX_AUDIO {
             return Attempt::Done(Err(Error::new(format!(
@@ -114,29 +124,25 @@ impl<H: Http + Sync> HttpTts<H> {
                 MAX_AUDIO >> 20
             ))));
         }
-        if !is_mp3(&audio) {
+        if !audio::is_wav(&audio) && !is_mp3(&audio) {
             return Attempt::Done(Err(Error::new(
-                "the TTS service did not send MP3. Use a server that supports response_format \"mp3\".",
+                "the TTS service did not send WAV or MP3. Use a server that supports response_format \"wav\" or \"mp3\".",
             )));
         }
         Attempt::Done(Ok(audio))
     }
-}
 
-impl<H: Http + Sync> Tts for HttpTts<H> {
-    /// Send the request again when the connection fails or a proxy answers with HTTP 429, 502, 503 or 504, but
-    /// only while the server answers `check`: `work` stops using a server that does not answer.
-    fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>> {
+    /// The requests for a line in the format `format` ("wav" or "mp3"). The result is `Done` or `Rejected`.
+    fn post(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str, format: &str) -> Attempt {
         // the fields of the speaker first: they cannot replace the fields of the OpenAI request
         let mut body = speaker.fields.clone();
-        for (field, value) in [("model", &cfg.model), ("voice", &speaker.voice), ("input", &text.to_string())] {
-            body.insert(field.into(), value.as_str().into());
+        for (field, value) in [("model", cfg.model.as_str()), ("voice", &speaker.voice), ("input", text)] {
+            body.insert(field.into(), value.into());
         }
-        body.insert("response_format".into(), "mp3".into());
-        let body = serde_json::Value::Object(body);
+        body.insert("response_format".into(), format.into());
+        let body = serde_json::Value::Object(body).to_string().into_bytes();
         let mut headers = auth_headers(&self.keys, server);
         headers.push(("content-type".into(), "application/json".into()));
-        let body = body.to_string().into_bytes();
         let mut attempt = 1;
         loop {
             let request = Request {
@@ -147,16 +153,41 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
                 timeout: Duration::from_secs(cfg.timeout),
             };
             let err = match self.attempt(request) {
-                Attempt::Done(result) => return result,
                 Attempt::Retry(err) => err,
+                done => return done,
             };
             if attempt == ATTEMPTS || self.check(server).is_err() {
-                return Err(err);
+                return Attempt::Done(Err(err));
             }
             log::debug!("voices: request {attempt} of {ATTEMPTS} to the TTS server {} failed: {err}", server.name);
             (self.sleep)(Duration::from_secs(2 * u64::from(attempt)));
             attempt += 1;
         }
+    }
+}
+
+impl<H: Http + Sync> Tts for HttpTts<H> {
+    /// Send the request again when the connection fails or a proxy answers with HTTP 429, 502, 503 or 504, but
+    /// only while the server answers `check`: `work` stops using a server that does not answer.
+    ///
+    /// The client asks for WAV. If the server rejects the request, the client asks for MP3 one time. If the MP3
+    /// request is good, the client asks that server only for MP3 from then on.
+    fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>> {
+        let wav = !self.mp3_only.lock().unwrap().contains(&server.name);
+        let answer = match self.post(cfg, server, speaker, text, if wav { "wav" } else { "mp3" }) {
+            Attempt::Rejected(err) if wav => match self.post(cfg, server, speaker, text, "mp3") {
+                Attempt::Done(Ok(answer)) => {
+                    if self.mp3_only.lock().unwrap().insert(server.name.clone()) {
+                        log::info!("voices: the TTS server {} does not send WAV. mwpipe asks it for MP3.", server.name);
+                    }
+                    answer
+                }
+                _ => return Err(err),
+            },
+            Attempt::Done(result) => result?,
+            Attempt::Rejected(err) | Attempt::Retry(err) => return Err(err),
+        };
+        audio::encode_line(&answer)
     }
 
     fn check(&self, server: &Server) -> Result<()> {
@@ -716,7 +747,25 @@ pub(crate) mod tests {
     }
 
     fn fake_tts(http: FakeHttp, keys: Keys) -> HttpTts<FakeHttp> {
-        HttpTts { http, keys, sleep: |_| {} }
+        HttpTts { http, keys, sleep: |_| {}, mp3_only: Mutex::default() }
+    }
+
+    /// The WAV answer of a server: 0.2 s of a quiet tone at 24 kHz.
+    fn wav_answer() -> Vec<u8> {
+        let samples = (0..4800).map(|i| (i as f32 / 10.0).sin() * 0.1).collect();
+        audio::wav(&audio::Pcm { rate: 24_000, samples })
+    }
+
+    /// The `response_format` of each POST request.
+    fn formats(tts: &HttpTts<FakeHttp>) -> Vec<String> {
+        let sent = tts.http.sent.lock().unwrap();
+        sent.iter().filter_map(|s| Some(s.3.as_ref()?["response_format"].as_str()?.to_string())).collect()
+    }
+
+    /// The peak of an MP3 file of `speak`.
+    fn peak(mp3: &[u8]) -> f32 {
+        assert!(is_mp3(mp3));
+        audio::decode_mp3(mp3).unwrap().samples.iter().fold(0f32, |m, s| m.max(s.abs()))
     }
 
     fn http_tts(answer: Option<(u16, &[u8])>, key: Option<&str>) -> HttpTts<FakeHttp> {
@@ -740,27 +789,28 @@ pub(crate) mod tests {
 
     #[test]
     fn speak_posts_the_openai_request() {
-        let tts = http_tts(Some((200, b"ID3-audio")), Some("secret"));
-        assert_eq!(tts.speak(&cfg().tts, &first(), &Speaker::named("dunmer-m"), "Hello.").unwrap(), b"ID3-audio");
+        let tts = http_tts(Some((200, &wav_answer())), Some("secret"));
+        let mp3 = tts.speak(&cfg().tts, &first(), &Speaker::named("dunmer-m"), "Hello.").unwrap();
+        assert!((0.85..0.95).contains(&peak(&mp3)), "{}", peak(&mp3));
         let sent = tts.http.sent.lock().unwrap();
         let (method, url, headers, body) = &sent[0];
         assert_eq!((method.as_str(), url.as_str()), ("POST", "http://tts/v1/audio/speech"));
         assert!(headers.contains(&("authorization".to_string(), "Bearer secret".to_string())));
         let expected =
-            serde_json::json!({"model": "m", "voice": "dunmer-m", "input": "Hello.", "response_format": "mp3"});
+            serde_json::json!({"model": "m", "voice": "dunmer-m", "input": "Hello.", "response_format": "wav"});
         assert_eq!(body.as_ref(), Some(&expected));
     }
 
     #[test]
     fn speaker_fields_go_into_the_request() {
-        let tts = http_tts(Some((200, b"ID3-audio")), None);
+        let tts = http_tts(Some((200, &wav_answer())), None);
         let mut speaker = Speaker::named("ref");
         speaker.fields.insert("ref_text".into(), "Hello there.".into());
         speaker.fields.insert("model".into(), "not this".into());
         tts.speak(&cfg().tts, &first(), &speaker, "Hi.").unwrap();
         let sent = tts.http.sent.lock().unwrap();
         let expected = serde_json::json!(
-            {"model": "m", "voice": "ref", "input": "Hi.", "response_format": "mp3", "ref_text": "Hello there."}
+            {"model": "m", "voice": "ref", "input": "Hi.", "response_format": "wav", "ref_text": "Hello there."}
         );
         assert_eq!(sent[0].3.as_ref(), Some(&expected));
     }
@@ -830,7 +880,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_server_gets_only_its_own_key() {
-        let http = FakeHttp::new(Some((200, b"ID3".to_vec())));
+        let http = FakeHttp::new(Some((200, wav_answer())));
         let tts = fake_tts(http, Keys::from([("b".to_string(), "key-b".to_string())]));
         for backend in two(1) {
             tts.speak(&cfg().tts, &backend.server, &Speaker::named("v"), "t").unwrap();
@@ -854,7 +904,7 @@ pub(crate) mod tests {
         let tts = http_tts(Some((500, b"model not loaded")), Some("secret"));
         let err = tts.speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap_err().to_string();
         assert!(err.contains("HTTP 500: model not loaded") && !err.contains("secret"), "{err}");
-        let without_key = http_tts(Some((200, b"ID3")), None);
+        let without_key = http_tts(Some((200, &wav_answer())), None);
         without_key.speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap();
         assert!(without_key.http.sent.lock().unwrap()[0].2.iter().all(|(name, _)| name != "authorization"));
     }
@@ -866,7 +916,9 @@ pub(crate) mod tests {
     #[case::too_many_requests(&[Some(429)], true, true, 2)]
     #[case::always_fails(&[Some(504), Some(504), Some(504)], true, false, 3)]
     #[case::server_error_is_not_sent_again(&[Some(500)], true, false, 1)]
-    #[case::bad_request_is_not_sent_again(&[Some(400)], true, false, 1)]
+    #[case::bad_request_asks_for_mp3(&[Some(400)], true, true, 2)]
+    #[case::unsupported_format_asks_for_mp3(&[Some(415)], true, true, 2)]
+    #[case::bad_request_for_both_formats(&[Some(400), Some(400)], true, false, 2)]
     #[case::server_down(&[None], false, false, 1)]
     fn speak_sends_again_after_temporary_errors(
         #[case] script: &[Option<u16>],
@@ -875,7 +927,7 @@ pub(crate) mod tests {
         #[case] posts: usize,
     ) {
         // `answer`: the answer to `check`, and to the requests after the script
-        let http = FakeHttp::new(server_answers.then(|| (200, b"ID3-audio".to_vec())));
+        let http = FakeHttp::new(server_answers.then(wav_answer).map(|wav| (200, wav)));
         http.script.lock().unwrap().extend(script.iter().map(|status| status.map(|s| (s, b"busy".to_vec()))));
         let tts = fake_tts(http, Keys::new());
         let result = tts.speak(&cfg().tts, &first(), &Speaker::named("v"), "t");
@@ -1108,12 +1160,44 @@ pub(crate) mod tests {
         assert_eq!(is_mp3(data), expected);
     }
 
+    /// The answer of the server: WAV, or MP3 (`TONE`, 22050 Hz). Both become an MP3 file with a peak of −1 dBFS.
+    #[rstest]
+    #[case::wav(wav_answer(), 24_000)]
+    #[case::mp3(crate::voices::audio::tests::TONE.to_vec(), 22_050)]
+    fn the_answer_becomes_one_mp3_file(#[case] answer: Vec<u8>, #[case] rate: u32) {
+        let mp3 = http_tts(Some((200, &answer)), None).speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap();
+        assert!((0.85..0.95).contains(&peak(&mp3)), "{}", peak(&mp3));
+        assert_eq!(audio::decode_mp3(&mp3).unwrap().rate, rate);
+    }
+
+    #[rstest]
+    #[case::text(&b"{\"error\": 1}"[..])]
+    #[case::damaged_wav(&b"RIFF....WAVEfmt "[..])]
+    fn an_answer_that_is_not_audio_is_an_error(#[case] answer: &[u8]) {
+        let result = http_tts(Some((200, answer)), None).speak(&cfg().tts, &first(), &Speaker::named("v"), "t");
+        assert!(result.is_err());
+    }
+
     #[test]
-    fn a_wav_answer_is_an_error() {
-        let err = http_tts(Some((200, b"RIFF....WAVE")), None)
-            .speak(&cfg().tts, &first(), &Speaker::named("v"), "t")
-            .unwrap_err();
-        assert!(err.to_string().contains("did not send MP3"), "{err}");
+    fn a_text_answer_names_the_formats() {
+        let err =
+            http_tts(Some((200, b"{}")), None).speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap_err();
+        assert!(err.to_string().contains("did not send WAV or MP3"), "{err}");
+    }
+
+    #[test]
+    fn a_server_that_rejects_wav_gets_mp3_requests() {
+        let http = FakeHttp::new(Some((200, crate::voices::audio::tests::TONE.to_vec())));
+        http.script.lock().unwrap().push_back(Some((400, b"unsupported response_format: wav".to_vec())));
+        let tts = fake_tts(http, Keys::new());
+        let (_, logs) = crate::util::capture_logs(|| {
+            for _ in 0..2 {
+                tts.speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap();
+            }
+        });
+        assert_eq!(formats(&tts), ["wav", "mp3", "mp3"]);
+        let notes: Vec<_> = logs.iter().filter(|(_, line)| line.contains("does not send WAV")).collect();
+        assert_eq!(notes.len(), 1, "{logs:?}");
     }
 
     #[test]
