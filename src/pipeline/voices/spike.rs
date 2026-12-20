@@ -21,7 +21,7 @@ use crate::util::{Context, Result, file_name, sorted_dir};
 use crate::voices::Dir;
 use crate::voices::audio::{self, decode_line, encode_mp3, needs_gain};
 use crate::voices::cloning::{self, Clip, Sounds};
-use crate::voices::config::VoiceConfig;
+use crate::voices::config::{DEFAULT_MACROS, VoiceConfig};
 use crate::voices::generate::{Job, is_cache_name};
 use crate::voices::records::LoadOrder;
 use crate::voices::text::MACRO;
@@ -259,7 +259,10 @@ impl Hits {
             brackets,
             pcname_address: address > 0,
             pcname_sentence: PCNAME.find_iter(text).count() > address,
-            global: MACRO.captures_iter(text).any(|c| globals.contains(&c[1].to_lowercase())),
+            global: MACRO.captures_iter(text).any(|c| {
+                let key = c[1].to_lowercase();
+                globals.contains(&key) && !is_game_macro(&key)
+            }),
             article: ARTICLE_MACRO.is_match(text) && ARTICLE.captures_iter(spoken).any(|c| wrong_article(&c[1], &c[2])),
         }
     }
@@ -269,6 +272,12 @@ impl Hits {
     fn changes_without_setting(&self) -> bool {
         !self.brackets.is_empty() || self.article
     }
+}
+
+/// A macro of the game (`%PCName` and the macros of `DEFAULT_MACROS`). The game has GLOB records with some of
+/// these names (for example `PCRace`), but the text shows the value of the macro, not of the GLOB record.
+fn is_game_macro(key: &str) -> bool {
+    key == "pcname" || DEFAULT_MACROS.iter().any(|(name, _)| *name == key)
 }
 
 /// "a apple", "an pear". A simple rule: a vowel letter wants "an".
@@ -464,7 +473,8 @@ mod tests {
     }
 
     fn hits(text: &str, spoken: &str) -> Hits {
-        Hits::of(text, spoken, &HashSet::from(["daysleft".to_string()]))
+        let globals = ["daysleft", "pcrace", "pcname"].map(String::from);
+        Hits::of(text, spoken, &HashSet::from(globals))
     }
 
     #[rstest]
@@ -495,6 +505,7 @@ mod tests {
     #[rstest]
     #[case::global("Only %DaysLeft days.", "Only days.", true, false)]
     #[case::not_global("I am %Name.", "I am Fargoth.", false, false)]
+    #[case::game_macro_with_a_glob("Another %PCRace, %PCName.", "Another outlander.", false, false)]
     #[case::wrong("A %PCRace, I see.", "A outlander, I see.", false, true)]
     #[case::right("A %PCClass, I see.", "A warrior, I see.", false, false)]
     #[case::no_macro("A apple.", "A apple.", false, false)]
