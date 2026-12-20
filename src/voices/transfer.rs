@@ -14,7 +14,7 @@ use std::path::Path;
 use crate::bail;
 use crate::util::{Context, Error, Result, load_json_or_default};
 
-use super::generate::{MAX_AUDIO, is_mp3, write_cached};
+use super::generate::{MAX_AUDIO, is_cache_name, is_mp3, write_cached};
 
 /// The file name that means stdin or stdout.
 pub const STDIO: &str = "-";
@@ -32,12 +32,6 @@ pub struct Imported {
     pub skipped: usize,
     /// The `voices.toml` of the computer that made the export.
     pub config: Option<String>,
-}
-
-/// Return true if `name` is the name of a file in the cache: 64 lower-case hex digits and `.mp3`.
-fn is_cache_name(name: &str) -> bool {
-    name.strip_suffix(".mp3")
-        .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// The cache keys of the files of the last run, from the manifest of the voices step (target -> cache key).

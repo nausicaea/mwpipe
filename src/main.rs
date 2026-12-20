@@ -230,6 +230,10 @@ enum VoicesCommand {
         /// the ZIP file to read, or - for stdin
         file: String,
     },
+    /// set the peak of the files in the cache to -1 dBFS (as the files that 'voices generate' makes now), then
+    /// copy the changed files to GeneratedVoices/ again. Use it one time for the files of mwpipe 1.18 and
+    /// earlier. This command does not use a TTS service
+    Normalize,
     /// remove all LocalAI voice profiles that the key of mwpipe can see on the servers of [tts] in voices.toml,
     /// also the profiles that mwpipe did not make. The next 'voices generate' makes the profiles again
     PurgeProfiles,
@@ -405,6 +409,9 @@ fn run(cli: Cli) -> Result<()> {
         Command::Voices { command: Some(VoicesCommand::PurgeProfiles) } => {
             Workspace::new(settings, Options::default())?.purge_voice_profiles()
         }
+        Command::Voices { command: Some(VoicesCommand::Normalize) } => {
+            Workspace::new(settings, Options::default())?.normalize_voices()
+        }
         Command::BuildCollection(build) => cmd_build_collection(&settings, client()?, &build),
         Command::Run(args) => cmd_run(settings, client, args),
     }
@@ -542,6 +549,7 @@ mod tests {
     #[case::alone(&["voices"], None)]
     #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate))]
     #[case::purge(&["--dry-run", "voices", "purge-profiles"], Some(VoicesCommand::PurgeProfiles))]
+    #[case::normalize(&["--dry-run", "voices", "normalize"], Some(VoicesCommand::Normalize))]
     fn voices_generates_by_default(#[case] args: &[&str], #[case] expected: Option<VoicesCommand>) {
         let Command::Voices { command } = parse(args).unwrap().command else { panic!("not voices") };
         assert_eq!(command, expected);

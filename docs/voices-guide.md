@@ -11,8 +11,8 @@ Requirements:
 
 - OpenMW 0.51 or later, and VoV in the collection (with `Voices of Vvardenfell.omwscripts` in the load order).
   Without VoV, the step stops with an error.
-- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send MP3
-  (`response_format: "mp3"`), for example LocalAI,
+- A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send WAV or MP3
+  (`response_format: "wav"` or `"mp3"`), for example LocalAI,
   TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. The voice `original` with `method = "localai"` (the
   default) also needs the LocalAI endpoint `POST /api/voice-profiles`. For other servers, use the method
   `directory` or `inline` (see [Original voices](#original-voices)).
@@ -34,6 +34,7 @@ docker compose --profile tts up -d localai       # optional: the example LocalAI
 ./mwpipe.sh voices                               # make the files (the same as 'voices generate')
 ./mwpipe.sh voices --progress                    # ... with a progress bar
 ./mwpipe.sh --detach voices                      # ... in the background (-d); the command shows the log command
+./mwpipe.sh voices normalize                     # set the peak of the files of mwpipe 1.18 and earlier
 ./mwpipe.sh voices purge-profiles                # remove all LocalAI voice profiles of the key of mwpipe
 ```
 
@@ -52,11 +53,40 @@ The step does these things:
    Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
 3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
    An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
-4. It writes the MP3 files of the server to `GeneratedVoices/<source>.voices/`: one directory for each source, each
+4. It makes one MP3 file from the audio of the server (see [The audio files](#the-audio-files)), and it writes the
+   files to `GeneratedVoices/<source>.voices/`: one directory for each source, each
    with a `data=` entry at the end. The source of a line is the plugin that adds it first, for example
    `Bloodmoon.esm` (directory `Bloodmoon.esm.voices`) or `TR_Mainland.esm`. A plugin that only changes a line (for example Patch for Purists) does
-   not change its source. To turn off the voices of one source, remove its `data=` entry from `openmw.cfg`. OpenMW
-   plays MP3 files with all sample rates and bit rates. A line fails if the server sends a different format.
+   not change its source. To turn off the voices of one source, remove its `data=` entry from `openmw.cfg`.
+
+### The audio files
+
+The step asks the server for WAV. It applies one gain to the audio, so that the peak is −1 dBFS (as the files
+of VoV). Thus all voices and all models have the same level. Then it encodes one MP3 file with LAME: mono, 64 kbps
+CBR, the sample rate of the server (ADR-0019). If MP3 does not have that sample rate, the file gets the next
+lower MP3 sample rate. The step does not change the level of a line that is silence (a peak below −60 dBFS).
+
+If the server does not accept WAV (HTTP 400, 415 or 422), the step asks for MP3 and decodes it before the gain.
+After the first good MP3 answer, the step asks that server only for MP3, and the log tells you this. These files
+have two MP3 encodings: use a server that can send WAV if possible. A line fails if the server sends a format
+that is not WAV or MP3.
+
+The step does not change the files that are in the cache already. They keep their old level until their text,
+voice or model changes. To give them the new level one time, use `voices normalize`:
+
+```sh
+./mwpipe.sh --dry-run voices normalize   # count the files that need a new gain, write nothing
+./mwpipe.sh voices normalize
+```
+
+The command does not use the TTS server. It decodes each file in the cache, applies the gain to −1 dBFS and
+encodes the file again with LAME. Then it copies the changed files to `GeneratedVoices/` again. A file whose peak
+is less than 0.5 dB from −1 dBFS, or that is silence, stays as it is. Thus you can run the command again, and it
+does not change the files that the step makes now. The command uses all CPUs.
+
+Each changed file gets a second MP3 encoding, thus it loses a small quantity of quality. Listen to some files
+before and after. For the best quality, remove the directory `voices/` in the cache (`/cache/voices` in Docker)
+instead: then the step sends all lines to the server again, and this can take many hours.
 
 The step keeps the audio in the cache, thus a second run sends only new or changed lines.
 With `--progress`, the step shows a progress bar while it makes the audio: the number of texts, the rate and the

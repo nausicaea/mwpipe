@@ -16,8 +16,9 @@ use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
 use crate::voices::generate::{
-    Backend, HttpTts, Job, Keys, Speakers, Tts, apply, needs_generation, output_dirs, pending, run_jobs,
+    Backend, HttpTts, Job, Keys, Speakers, Tts, apply, copy_again, needs_generation, output_dirs, pending, run_jobs,
 };
+use crate::voices::normalize::normalize_cache;
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
@@ -41,6 +42,34 @@ impl Workspace {
         let cloner = HttpCloner::new(keys.clone(), self.settings.state_dir.join(PROFILES));
         let consent = cloning::consent_given(std::env::var(CONSENT_VAR).ok().as_deref());
         self.voices_with(&HttpTts::new(keys), &cloner, consent)
+    }
+
+    /// Set the peak of the files in the cache to −1 dBFS one time, and copy the changed files to the voices
+    /// directory again (`voices normalize`, ADR-0019). This command does not use a TTS service.
+    pub fn normalize_voices(&self) -> Result<()> {
+        let cache = self.settings.cache_dir.join("voices");
+        let dry_run = self.settings.dry_run;
+        let result = normalize_cache(&cache, dry_run)?;
+        if let Some((name, err)) = result.failed.first() {
+            log::warn!(
+                "voices: {} files in the cache stay as they are, because they are not MP3 files that mwpipe can \
+                 read (for example {name}: {err})",
+                result.failed.len()
+            );
+        }
+        let (changed, kept) = (result.changed.len(), result.kept);
+        if dry_run {
+            log::info!("[dry-run] voices: would normalize {changed} files, {kept} files have the correct peak");
+            return Ok(());
+        }
+        let out_dir = self.settings.voices_dir();
+        let copied = copy_again(&cache, &out_dir, &self.settings.state_dir.join(MANIFEST), &result.changed)?;
+        log::info!(
+            "voices: normalized {changed} files in the cache, {kept} files have the correct peak, {copied} files \
+             copied again to {}",
+            out_dir.display()
+        );
+        Ok(())
     }
 
     /// Remove all LocalAI voice profiles on the servers of `[tts]` (`voices purge-profiles`).
@@ -730,6 +759,28 @@ mod tests {
         result.unwrap();
         assert_eq!(output(&b).len(), 1);
         assert!(logs.iter().any(|(_, line)| line.contains("1 files have no audio in the cache")), "{logs:?}");
+    }
+
+    /// `voices normalize` sets the peak of the cache files and copies them to the voices directory again.
+    #[rstest]
+    fn normalize_changes_the_cache_and_the_voices_directory(dir: TempDir) {
+        let s = setup(dir.path());
+        run(&s, &FakeTts::default()).unwrap();
+        // the files of an older mwpipe: quiet MP3 files of the server
+        let samples = (0..12_000).map(|i| (i as f32 / 10.0).sin() * 0.05).collect();
+        let quiet = crate::voices::audio::encode_mp3(&crate::voices::audio::Pcm { rate: 24_000, samples }).unwrap();
+        let cache = walk_files(&s.cache_dir.join("voices"));
+        cache.iter().for_each(|file| fs::write(file, &quiet).unwrap());
+        let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+        let (result, logs) = capture_logs(|| ws.normalize_voices());
+        result.unwrap();
+        assert!(logs.iter().any(|(_, line)| line.contains("normalized 2 files")), "{logs:?}");
+        let normalized = fs::read(&cache[0]).unwrap();
+        assert_ne!(normalized, quiet);
+        let placed = walk_files(&s.voices_dir());
+        assert_eq!(placed.len(), 2);
+        assert!(placed.iter().all(|file| cache.iter().any(|c| fs::read(c).unwrap() == fs::read(file).unwrap())));
+        assert!(placed.iter().all(|file| fs::read(file).unwrap() != quiet));
     }
 
     #[rstest]

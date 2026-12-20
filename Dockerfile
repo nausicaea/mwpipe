@@ -76,8 +76,12 @@ ADD https://github.com/john-moonsugar/tes3cmd.git#${TES3CMD_COMMIT} /
 
 # ---- mwpipe itself: a static musl binary, built from this checkout with the locked dependencies -------
 FROM rust:1-alpine@sha256:b8769b1979dc43609b76fbdedeef1cf9eab05958d18dea18cf8a73e6f50a4ba8 AS mwpipe
-# aws-lc-rs (TLS) compiles C code. It needs no CMake, Go or bindgen on x86_64 and aarch64 musl.
+# aws-lc-rs (TLS) and mp3lame-sys (LAME, the MP3 encoder of the voices step) compile C code. They need no CMake,
+# Go or bindgen on x86_64 and aarch64 musl.
 RUN apk add --no-cache gcc musl-dev
+# LAME asks for the CPU features with __builtin_cpu_supports on x86_64. Its symbol __cpu_model is in libgcc, and
+# the static musl link of Rust does not link libgcc without this flag.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C link-arg=-lgcc"
 WORKDIR /build
 # The same Rust version as CI. Renovate updates rust-toolchain.toml; the base image gives only rustup and the C tools.
 COPY rust-toolchain.toml ./

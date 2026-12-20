@@ -16,6 +16,7 @@ pub mod config;
 pub mod estimate;
 pub mod generate;
 mod jobs;
+pub mod normalize;
 mod plan;
 pub mod records;
 pub mod text;
