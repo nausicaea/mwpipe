@@ -916,28 +916,71 @@ fn runpod_localai_stops_on_errors(
 
 // -- scripts/spike-transcripts.py (spike of #100) ---------------------------------------------------
 
-#[test]
-fn spike_transcripts_counts_the_large_differences() {
+const WHISPER_URI: &str =
+    "docker.io/localai/localai-backends@sha256:668b49458e41ace6e580acd6f4df71fadcde14f6a0099c84f571bed0ddce38d9";
+
+/// `installed`: LocalAI has the pinned backend and model already.
+#[rstest]
+#[case::new_localai(false)]
+#[case::installed(true)]
+fn spike_transcripts_installs_the_pinned_model_and_counts_the_large_differences(#[case] installed: bool) {
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in [("nord-m", "Hello there, outlander."), ("fargoth", "Thank you, friend.")] {
         fs::write(dir.path().join(format!("{name}.wav")), b"RIFF").unwrap();
         fs::write(dir.path().join(format!("{name}.txt")), text).unwrap();
     }
-    let route = "POST /v1/audio/transcriptions".to_string();
-    let server = FakeHttp::start(vec![
-        (route.clone(), 200, r#"{"text":"Thank you friend!"}"#.to_string()),
-        (route, 200, r#"{"text":"Hello the outsider."}"#.to_string()),
-    ]);
-    let keys = dir.path().join("tts_api_key");
-    fs::write(&keys, "pod=secret\n").unwrap();
-    let args = [server.url.as_str(), "--dir", dir.path().to_str().unwrap(), "--key-name", "pod"];
-    let output = python("scripts/spike-transcripts.py", &args, &[("TTS_KEY_FILE", keys.to_str().unwrap())]);
+    let (backends, models) = if installed {
+        (
+            format!(r#"[{{"Name":"whisper","Metadata":{{"uri":"{WHISPER_URI}"}}}}]"#),
+            r#"{"data":[{"id":"mwpipe-whisper-large-v3-turbo"}]}"#.to_string(),
+        )
+    } else {
+        // a whisper backend of the latest image: the script replaces it
+        (r#"[{"Name":"whisper","Metadata":{"uri":"quay.io/x:latest"}}]"#.to_string(), r#"{"data":[]}"#.to_string())
+    };
+    let done = r#"{"processed":true,"progress":100,"message":"completed"}"#;
+    let answers = [
+        ("POST /api/auth/login", 200, r#"{"user":{"role":"admin"}}"#),
+        ("GET /backends", 200, backends.as_str()),
+        ("POST /api/backends/system/delete/whisper", 200, r#"{"success":true}"#),
+        ("POST /api/backends/install-external", 200, r#"{"jobID":"b1"}"#),
+        ("GET /api/backends/job/b1", 200, r#"{"processed":false,"message":"downloading"}"#),
+        ("GET /api/backends/job/b1", 200, done),
+        ("GET /v1/models", 200, models.as_str()),
+        ("POST /models/apply", 200, r#"{"uuid":"m1"}"#),
+        ("GET /models/jobs/m1", 200, done),
+        ("POST /v1/audio/transcriptions", 200, r#"{"text":"Thank you friend!"}"#),
+        ("POST /v1/audio/transcriptions", 200, r#"{"text":"Hello the outsider."}"#),
+    ];
+    let server = FakeHttp::start(answers.iter().map(|(r, c, b)| ((*r).to_string(), *c, (*b).to_string())).collect());
+    let env = [("LOCALAI_ADMIN_EMAIL", "admin@x.invalid"), ("LOCALAI_ADMIN_PASSWORD", "pw"), ("SPIKE_INTERVAL", "0")];
+    let output =
+        python("scripts/spike-transcripts.py", &[server.url.as_str(), "--dir", dir.path().to_str().unwrap()], &env);
     assert!(output.status.success(), "{}", stderr(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("fargoth                                  WER   0.0%\n"), "{stdout}");
     assert!(stdout.contains("nord-m                                   WER  66.7%  large\n"), "{stdout}");
     assert!(stdout.contains("clips: 2, mean WER 33.3%, large differences (WER > 25%): 1"), "{stdout}");
-    assert!(server.requests().iter().all(|r| r.contains("[Bearer secret]") && r.contains("name=\"model\"")));
+
+    let requests = server.requests();
+    let installs: Vec<&String> = requests
+        .iter()
+        .filter(|r| r.contains("install-external") || r.contains("/models/apply") || r.contains("delete"))
+        .collect();
+    if installed {
+        assert!(installs.is_empty(), "{installs:?}");
+    } else {
+        assert_eq!(installs.len(), 3, "{requests:?}");
+        assert!(installs[1].contains(&format!(r#""uri": "{WHISPER_URI}""#)), "{}", installs[1]);
+        for pin in ["whisper-base.yaml@v5.2.0", "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"] {
+            assert!(installs[2].contains(pin), "{}", installs[2]);
+        }
+    }
+    let transcripts: Vec<&String> = requests.iter().filter(|r| r.contains("/v1/audio/transcriptions")).collect();
+    assert_eq!(transcripts.len(), 2);
+    for request in transcripts {
+        assert!(request.contains("[session=admin]") && request.contains("mwpipe-whisper-large-v3-turbo"), "{request}");
+    }
 }
 
 // -- scripts/import-voicedesign-models.py ----------------------------------------------------------

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Spike of issue #100: compare the words of the reference clips with a transcript from LocalAI.
 
-Usage: scripts/spike-transcripts.py URL [--dir DIR] [--model MODEL] [--key-name NAME] [--threshold WER]
+Usage: scripts/spike-transcripts.py URL [--dir DIR] [--threshold WER] [-v]
 
 URL is the address of LocalAI, for example https://<pod>-8080.proxy.runpod.net. DIR has the clips that
 `./mwpipe.sh --dry-run voices` of the spike branch wrote (default ./references/spike): one <name>.wav and one
-<name>.txt for each reference. The script sends each WAV clip to POST /v1/audio/transcriptions and compares the
-words of the transcript with the words of the text file (word error rate, WER). LocalAI must have a
-transcription model, for example a whisper model.
+<name>.txt for each reference. The script:
 
-The key comes from the line NAME=key of secrets/tts_api_key (or TTS_KEY_FILE). Without --key-name, the script
-sends no key.
+1. signs in as the admin of LocalAI;
+2. installs the pinned whisper backend and the pinned whisper model (MODEL), if LocalAI does not have them;
+3. sends each WAV clip to POST /v1/audio/transcriptions and compares the words of the transcript with the words
+   of the text file (word error rate, WER).
+
+The pins make the test reproducible: the backend is an image digest of LocalAI v5.2.0, and LocalAI checks the
+SHA-256 of the model file. The admin account comes from LOCALAI_ADMIN_EMAIL and LOCALAI_ADMIN_PASSWORD, or the
+script asks for it (the values of the RunPod secrets localai_admin_email and localai_admin_password).
 
 Needs Python 3.9 or later, and no other packages.
 """
@@ -18,20 +22,44 @@ Needs Python 3.9 or later, and no other packages.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import logging
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-KEY_FILE = Path(os.environ.get("TTS_KEY_FILE", ROOT / "secrets" / "tts_api_key"))
 # The proxy of RunPod (Cloudflare, error 1010) refuses the default User-Agent of urllib with HTTP 403.
-USER_AGENT = "mwpipe-scripts/1"
+USER_AGENT = "mwpipe-spike-transcripts"
+INTERVAL = float(os.environ.get("SPIKE_INTERVAL", "5"))  # seconds between two checks of an install (tests: 0)
+TIMEOUT = float(os.environ.get("SPIKE_TIMEOUT", "3600"))  # seconds until an install must be complete
+# The whisper backend (whisper.cpp) of LocalAI v5.2.0 for CUDA 12, as the image (docker/localai/Dockerfile):
+# docker.io/localai/localai-backends:v5.2.0-gpu-nvidia-cuda-12-whisper.
+BACKEND = "whisper"
+BACKEND_URI = (
+    "docker.io/localai/localai-backends@sha256:668b49458e41ace6e580acd6f4df71fadcde14f6a0099c84f571bed0ddce38d9"
+)
+# The gallery entry "whisper-large-turbo" of LocalAI v5.2.0, with the base config and the model file pinned.
+MODEL = "mwpipe-whisper-large-v3-turbo"
+WHISPER_COMMIT = "5359861c739e955e79d9a303bcbc70fb988958b1"
+MODEL_FILE = "ggml-large-v3-turbo.bin"
+MODEL_REQUEST = {
+    "url": "github:mudler/LocalAI/gallery/whisper-base.yaml@v5.2.0",
+    "name": MODEL,
+    "files": [
+        {
+            "filename": MODEL_FILE,
+            "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+            "uri": f"huggingface://ggerganov/whisper.cpp/{MODEL_FILE}@{WHISPER_COMMIT}",
+        }
+    ],
+    "overrides": {"backend": BACKEND, "parameters": {"model": MODEL_FILE}},
+}
 WORD = re.compile(r"[a-z0-9']+")
 LOG = logging.getLogger("spike-transcripts")
 
@@ -57,48 +85,131 @@ def wer(expected: list[str], found: list[str]) -> float:
     return row[-1] / len(expected)
 
 
-def read_key(name: str) -> str:
-    """The key of the line NAME=key of the key file."""
-    try:
-        lines = KEY_FILE.read_text().splitlines()
-    except OSError as err:
-        raise Stop(f"cannot read {KEY_FILE}: {err.strerror}") from err
-    for line in lines:
-        key, _, value = line.partition("=")
-        if key.strip() == name and value.strip():
-            return value.strip()
-    raise Stop(f"{KEY_FILE} has no line {name}=key")
+class LocalAI:
+    """A session of the admin account of LocalAI: it keeps the session cookie of the sign-in."""
+
+    def __init__(self, base: str):
+        self.base = base.rstrip("/")
+        self.cookies: dict[str, str] = {}
+
+    def send(self, method: str, path: str, data: bytes | None = None, kind: str = "application/json"):
+        """Send a request, and return the HTTP status (0: no answer) and the JSON body (or None)."""
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        if data is not None:
+            headers["Content-Type"] = kind
+        if self.cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                status, body, answer = resp.status, resp.read(), resp.headers
+        except urllib.error.HTTPError as err:
+            status, body, answer = err.code, err.read(), err.headers
+        except (urllib.error.URLError, OSError):
+            return 0, None
+        for cookie in answer.get_all("Set-Cookie") or []:
+            name, _, value = cookie.split(";", 1)[0].strip().partition("=")
+            self.cookies[name] = value
+        try:
+            return status, json.loads(body) if body else None
+        except ValueError:
+            return status, None
+
+    def json(self, method: str, path: str, body=None):
+        """Send a request with an optional JSON body."""
+        return self.send(method, path, None if body is None else json.dumps(body).encode())
+
+    def sign_in(self, email: str, password: str) -> None:
+        """Sign in as the admin."""
+        status, answer = self.json("POST", "/api/auth/login", {"email": email, "password": password})
+        if status != 200:
+            raise Stop(f"the admin sign-in failed (HTTP {status}). Use the values of the RunPod secrets")
+        if not isinstance(answer, dict) or (answer.get("user") or {}).get("role") != "admin":
+            raise Stop(f"{email} is not an admin of LocalAI")
+
+    def wait(self, path: str, what: str) -> None:
+        """Wait until the install job of `path` is complete. Stop at an error of the job."""
+        start = time.monotonic()
+        last = None
+        while True:
+            status, answer = self.json("GET", path)
+            job = answer if status == 200 and isinstance(answer, dict) else {}
+            if job.get("error"):
+                raise Stop(f"LocalAI did not install {what}: {job['error']}")
+            if job.get("processed") and job.get("message") == "completed":
+                LOG.info("installed %s", what)
+                return
+            message = job.get("message") or ("no answer" if status == 0 else f"HTTP {status}")
+            if message != last:
+                LOG.info("installing %s: %s", what, message)
+                last = message
+            if time.monotonic() - start >= TIMEOUT:
+                raise Stop(f"LocalAI did not install {what} in {TIMEOUT:g} seconds")
+            time.sleep(INTERVAL)
+
+    def ensure_backend(self) -> None:
+        """Install the pinned whisper backend. Replace a backend of the same name from another image."""
+        status, answer = self.json("GET", "/backends")
+        if status != 200 or not isinstance(answer, list):
+            raise Stop(f"cannot read the backends (HTTP {status})")
+        installed = [b for b in answer if isinstance(b, dict) and b.get("Name") == BACKEND]
+        if any((b.get("Metadata") or {}).get("uri") == BACKEND_URI for b in installed):
+            LOG.info("the backend %s is installed from %s", BACKEND, BACKEND_URI)
+            return
+        if installed:
+            LOG.info("the backend %s is from another image: removing it", BACKEND)
+            status, _ = self.json("POST", f"/api/backends/system/delete/{BACKEND}")
+            if status != 200:
+                raise Stop(f"cannot remove the backend {BACKEND} (HTTP {status})")
+        status, answer = self.json("POST", "/api/backends/install-external", {"uri": BACKEND_URI, "name": BACKEND})
+        job = answer.get("jobID") if isinstance(answer, dict) else None
+        if status != 200 or not job:
+            raise Stop(f"LocalAI refused the install of the backend {BACKEND} (HTTP {status})")
+        self.wait(f"/api/backends/job/{job}", f"the backend {BACKEND}")
+
+    def ensure_model(self) -> None:
+        """Install the pinned whisper model."""
+        status, answer = self.json("GET", "/v1/models")
+        if status != 200 or not isinstance(answer, dict):
+            raise Stop(f"cannot read the models (HTTP {status})")
+        if any(isinstance(m, dict) and m.get("id") == MODEL for m in answer.get("data") or []):
+            LOG.info("the model %s is installed", MODEL)
+            return
+        status, answer = self.json("POST", "/models/apply", MODEL_REQUEST)
+        job = answer.get("uuid") if isinstance(answer, dict) else None
+        if status != 200 or not job:
+            raise Stop(f"LocalAI refused the install of the model {MODEL} (HTTP {status})")
+        self.wait(f"/models/jobs/{job}", f"the model {MODEL}")
+
+    def transcribe(self, wav: bytes) -> str:
+        """The transcript of a WAV clip from POST /v1/audio/transcriptions."""
+        boundary = uuid.uuid4().hex
+        fields = (("model", MODEL), ("language", "en"), ("temperature", "0"))
+        parts = [
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+            for name, value in fields
+        ]
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n".encode()
+            + wav
+            + b"\r\n"
+        )
+        parts.append(f"--{boundary}--\r\n".encode())
+        kind = f"multipart/form-data; boundary={boundary}"
+        status, answer = self.send("POST", "/v1/audio/transcriptions", b"".join(parts), kind)
+        if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
+            raise Stop(f"no transcription from LocalAI (HTTP {status})")
+        return answer["text"]
 
 
-def transcribe(url: str, wav: bytes, model: str, language: str, key: str | None) -> str:
-    """The transcript of a WAV clip from POST /v1/audio/transcriptions."""
-    boundary = uuid.uuid4().hex
-    parts = []
-    for name, value in (("model", model), ("language", language)):
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
-    parts.append(
-        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.wav"\r\n'
-        f"Content-Type: audio/wav\r\n\r\n".encode()
-        + wav
-        + b"\r\n"
+def admin_account() -> tuple[str, str]:
+    """The email and password of the admin account of LocalAI."""
+    email = os.environ.get("LOCALAI_ADMIN_EMAIL") or input("LocalAI admin email (localai_admin_email): ").strip()
+    password = os.environ.get("LOCALAI_ADMIN_PASSWORD") or getpass.getpass(
+        "LocalAI admin password (localai_admin_password): "
     )
-    parts.append(f"--{boundary}--\r\n".encode())
-    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "User-Agent": USER_AGENT}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(
-        url.rstrip("/") + "/v1/audio/transcriptions", data=b"".join(parts), method="POST", headers=headers
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            answer = json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as err:
-        raise Stop(f"LocalAI refused the transcription (HTTP {err.code})") from err
-    except (urllib.error.URLError, OSError, ValueError) as err:
-        raise Stop(f"no transcription from {url}: {err}") from err
-    if not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
-        raise Stop("the answer of LocalAI has no text")
-    return answer["text"]
+    return email, password
 
 
 def main() -> None:
@@ -110,9 +221,6 @@ def main() -> None:
     )
     parser.add_argument("url", metavar="URL", help="the address of LocalAI")
     parser.add_argument("--dir", type=Path, default=Path("references/spike"), help="the clips (default: %(default)s)")
-    parser.add_argument("--model", default="whisper-1", help="the transcription model (default: %(default)s)")
-    parser.add_argument("--language", default="en", help="the language of the clips (default: %(default)s)")
-    parser.add_argument("--key-name", help="the NAME of the line NAME=key in the key file")
     parser.add_argument(
         "--threshold", type=float, default=0.25, help="a WER above this value is a large difference (default: 0.25)"
     )
@@ -123,14 +231,18 @@ def main() -> None:
     if not clips:
         LOG.error("%s has no pairs of <name>.wav and <name>.txt", args.dir)
         sys.exit(1)
+    localai = LocalAI(args.url)
+    rates = []
+    large = 0
     try:
-        key = read_key(args.key_name) if args.key_name else None
-        rates = []
-        large = 0
+        localai.sign_in(*admin_account())
+        localai.ensure_backend()
+        localai.ensure_model()
+        print(f"model: {MODEL} ({MODEL_FILE} of ggerganov/whisper.cpp@{WHISPER_COMMIT}), backend: {BACKEND_URI}")
         for n, clip in enumerate(clips, 1):
             LOG.info("clip %d of %d: %s", n, len(clips), clip.stem)
             text = clip.with_suffix(".txt").read_text(encoding="utf-8", errors="replace")
-            transcript = transcribe(args.url, clip.read_bytes(), args.model, args.language, key)
+            transcript = localai.transcribe(clip.read_bytes())
             rate = wer(words(text), words(transcript))
             rates.append(rate)
             flag = rate > args.threshold
