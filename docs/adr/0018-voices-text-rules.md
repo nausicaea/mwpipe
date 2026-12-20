@@ -45,8 +45,8 @@ The step applies the rules in this order:
    TTS service. The spelling is normal English text that the model reads aloud, for example `"Seyda Neen" =
    "Sayda Neen"`. It is not IPA: the request has only text, and the models of the guide are not known to
    read phonetic symbols as sounds. Do not use hyphens in a spelling, because a model can read a hyphen as a
-   word break. The match is case-insensitive and for whole words only. A longer entry has priority over a shorter entry ("Dagoth Ur"
-   before "Dagoth"), thus the order of the entries in the file is not important.
+   word break. The match is case-insensitive and for whole words only. A longer entry has priority over a
+   shorter entry ("Dagoth Ur" before "Dagoth"), thus the order of the entries in the file is not important.
 6. **Rules for each voice** (`[pronunciation."<voice>"]`, for example `[pronunciation."dark elf/m"]`): the same
    format. An entry replaces the global entry for the same words, for this voice only. The name `global` is not
    a voice: the step stops if a voice has this name.
