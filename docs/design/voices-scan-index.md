@@ -1,7 +1,8 @@
 # Research note: an index for the scan of the voices step
 
 Status: research only. Date: 2026-12-19. This note examines which parts of the scan an index or a cache can
-make faster. It makes no decision. There are no measurements yet.
+make faster. It makes no decision. The section [Measurements](#measurements) gives the times of the spike of
+ADR-0017 (2026-12-20).
 
 ## Question
 
@@ -30,6 +31,28 @@ keep an index of the most important data, so that the first part of a run is fas
 3. **Cache the reference clips**, if the measurement shows that the decoding is slow.
 4. **An index of the records**, only if `read_load_order` is still slow after that. A parallel read (`rayon`,
    a new crate) can be simpler than an index.
+
+## Measurements
+
+The spike of ADR-0017 (issue #100, not merged) logged the time of each phase. It ran three times with
+`--dry-run` on the load order of the maintainer, with almost the same times (the table gives the second run;
+the third run used `reference_seconds = 6`).
+`apply` runs only without `--dry-run`: a `voices import` of an empty ZIP file measured it, because this command
+runs `apply` without the TTS server. The load order is: 53 plugins, with `TR_Mainland.esm`, `Cyr_Main.ESM` and
+`Sky_Main.ESM`. The load order has 20,231 lines with jobs (107,391 files) and 69 cloned voices.
+
+| Phase | Time | Result |
+| --- | --- | --- |
+| `read_load_order` | 1.76 s | No index is necessary. |
+| `references` | 2.43 s | 69 voices (1.98 s for 77 voices with 6 s references). No cache is necessary now. Measure again with more unique characters. |
+| `base_texts` | 0.35 s | Low value. The removal of the second read saves less than 0.4 s. |
+| `voice_index` | 0.01 s | No change. |
+| `plan` and `make_jobs` | 1.04 s | No change. This phase was not in the list above. |
+| `apply` | 0.81 s, 5.13 s | No change. 0.81 s with no new file (7,072 files in `GeneratedVoices/`), 5.13 s with 46,927 files in `GeneratedVoices/` and 766 old files removed. |
+
+The scan and `apply` take 6.4 s to 10.3 s. This is small, compared to the TTS work of hours. Thus the
+spike gives no reason for an index, a cache of the references or a parallel read. Steps 2 to 4 of the recommended order are
+not necessary for this load order.
 
 ## Costs of an index of the records
 
