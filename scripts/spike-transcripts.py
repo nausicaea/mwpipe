@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Spike of issue #100: compare the text of the voiced lines of the game with a transcript from LocalAI.
 
-Usage: scripts/spike-transcripts.py URL [--dir DIR] [--threshold WER] [-v]
+Usage: scripts/spike-transcripts.py URL [--dir DIR] [--threshold WER] [--no-backend-install] [-v]
 
 URL is the address of LocalAI, for example https://<pod>-8080.proxy.runpod.net. DIR has the voiced lines that
 `./mwpipe.sh --dry-run voices` of the spike branch wrote (default ./references/spike/lines): a fixed sample of the
@@ -10,7 +10,9 @@ GeneratedVoices/). For each line, <file>.mp3 is the file of the game and <file>.
 sends with it. lines.tsv gives the speaker of each file. The script:
 
 1. signs in as the admin of LocalAI;
-2. installs the pinned whisper backend and the pinned whisper model (MODEL), if LocalAI does not have them;
+2. installs the pinned whisper backend and the pinned whisper model (MODEL), if LocalAI does not have them. With
+   --no-backend-install, it installs no backend: it uses the whisper backend that LocalAI has, and the output
+   names it (for example a backend that you installed from the gallery of LocalAI);
 3. sends each MP3 file to POST /v1/audio/transcriptions and compares the words of the transcript with the words
    of the text file (word error rate, WER).
 
@@ -67,7 +69,8 @@ MODEL_REQUEST = {
 STRICT_HINT = (
     ". LocalAI on this pod has LOCALAI_REQUIRE_BACKEND_INTEGRITY=true. For the spike: remove the variable from "
     "the pod (or set it to false), restart the pod, and run this script again. The script installs the backend by "
-    "its image digest. Then set the variable again and restart the pod: an installed backend continues to work"
+    "its image digest. Then set the variable again and restart the pod: an installed backend continues to work. "
+    "Or install a whisper backend in another way, and use --no-backend-install"
 )
 WORD = re.compile(r"[a-z0-9']+")
 LOG = logging.getLogger("spike-transcripts")
@@ -157,15 +160,32 @@ class LocalAI:
                 raise Stop(f"LocalAI did not install {what} in {TIMEOUT:g} seconds")
             time.sleep(INTERVAL)
 
-    def ensure_backend(self) -> None:
-        """Install the pinned whisper backend. Replace a backend of the same name from another image."""
+    def backends(self) -> list[dict]:
+        """The installed backends."""
         status, answer = self.json("GET", "/backends")
         if status != 200 or not isinstance(answer, list):
             raise Stop(f"cannot read the backends (HTTP {status})")
-        installed = [b for b in answer if isinstance(b, dict) and b.get("Name") == BACKEND]
+        return [b for b in answer if isinstance(b, dict)]
+
+    def find_backend(self) -> str:
+        """Do not install a backend: find the installed whisper backend (the name or the alias "whisper", or a
+        name that ends with "-whisper", for example cuda12-whisper of the gallery), and return its description."""
+        for backend in self.backends():
+            name, meta = str(backend.get("Name", "")), backend.get("Metadata") or {}
+            if BACKEND in (name, meta.get("alias")) or name.endswith(f"-{BACKEND}"):
+                source = [str(meta[k]) for k in ("uri", "digest") if meta.get(k)] or ["system backend"]
+                found = f"{name} ({', '.join(source)})"
+                LOG.info("the installed backend is %s", found)
+                return found
+        raise Stop(f"LocalAI has no {BACKEND} backend. Install it, or run the script without --no-backend-install")
+
+    def ensure_backend(self) -> str:
+        """Install the pinned whisper backend, and return its description. Replace a backend of the same name from
+        another image."""
+        installed = [b for b in self.backends() if b.get("Name") == BACKEND]
         if any((b.get("Metadata") or {}).get("uri") == BACKEND_URI for b in installed):
             LOG.info("the backend %s is installed from %s", BACKEND, BACKEND_URI)
-            return
+            return BACKEND_URI
         if installed:
             LOG.info("the backend %s is from another image: removing it", BACKEND)
             status, _ = self.json("POST", f"/api/backends/system/delete/{BACKEND}")
@@ -176,6 +196,7 @@ class LocalAI:
         if status != 200 or not job:
             raise Stop(f"LocalAI refused the install of the backend {BACKEND} (HTTP {status})")
         self.wait(f"/api/backends/job/{job}", f"the backend {BACKEND}")
+        return BACKEND_URI
 
     def ensure_model(self) -> None:
         """Install the pinned whisper model."""
@@ -243,6 +264,11 @@ def main() -> None:
     parser.add_argument(
         "--threshold", type=float, default=0.25, help="a WER above this value is a large difference (default: 0.25)"
     )
+    parser.add_argument(
+        "--no-backend-install",
+        action="store_true",
+        help="install and remove no backend: use the whisper backend that LocalAI has (the output names it)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="print the two texts of each large difference")
     args = parser.parse_args()
 
@@ -256,9 +282,9 @@ def main() -> None:
     large = 0
     try:
         localai.sign_in(*admin_account())
-        localai.ensure_backend()
+        backend = localai.find_backend() if args.no_backend_install else localai.ensure_backend()
         localai.ensure_model()
-        print(f"model: {MODEL} ({MODEL_FILE} of ggerganov/whisper.cpp@{WHISPER_COMMIT}), backend: {BACKEND_URI}")
+        print(f"model: {MODEL} ({MODEL_FILE} of ggerganov/whisper.cpp@{WHISPER_COMMIT}), backend: {backend}")
         for n, clip in enumerate(clips, 1):
             LOG.info("line %d of %d: %s", n, len(clips), clip.stem)
             text = clip.with_suffix(".txt").read_text(encoding="utf-8", errors="replace")

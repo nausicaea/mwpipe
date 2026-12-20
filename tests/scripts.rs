@@ -991,6 +991,42 @@ fn spike_transcripts_installs_the_pinned_model_and_counts_the_large_differences(
     }
 }
 
+/// --no-backend-install: the script installs and removes no backend, uses the whisper backend that LocalAI has and
+/// names it, and stops if LocalAI has none.
+#[rstest]
+#[case::gallery(r#"[{"Name":"cuda12-whisper","Metadata":{"alias":"whisper","uri":"quay.io/b:latest-whisper","digest":"sha256:abc"}}]"#, Some("backend: cuda12-whisper (quay.io/b:latest-whisper, sha256:abc)"))]
+#[case::system(r#"[{"Name":"whisper"}]"#, Some("backend: whisper (system backend)"))]
+#[case::none(r#"[{"Name":"omnivoice-cpp"}]"#, None)]
+fn spike_transcripts_can_use_the_installed_backend(#[case] backends: &str, #[case] expected: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("line.mp3"), b"ID3").unwrap();
+    fs::write(dir.path().join("line.txt"), "Hello there.").unwrap();
+    let answers = [
+        ("POST /api/auth/login", 200, r#"{"user":{"role":"admin"}}"#),
+        ("GET /backends", 200, backends),
+        ("GET /v1/models", 200, r#"{"data":[{"id":"mwpipe-whisper-large-v3-turbo"}]}"#),
+        ("POST /v1/audio/transcriptions", 200, r#"{"text":"Hello there."}"#),
+    ];
+    let server = FakeHttp::start(answers.iter().map(|(r, c, b)| ((*r).to_string(), *c, (*b).to_string())).collect());
+    let env = [("LOCALAI_ADMIN_EMAIL", "admin@x.invalid"), ("LOCALAI_ADMIN_PASSWORD", "pw"), ("SPIKE_INTERVAL", "0")];
+    let args = [server.url.as_str(), "--dir", dir.path().to_str().unwrap(), "--no-backend-install"];
+    let output = python("scripts/spike-transcripts.py", &args, &env);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    match expected {
+        Some(backend) => {
+            assert!(output.status.success(), "{}", stderr(&output));
+            assert!(stdout.contains(backend), "{stdout}");
+            assert!(stdout.contains("lines: 1, mean WER 0.0%"), "{stdout}");
+        }
+        None => {
+            assert_eq!(output.status.code(), Some(1));
+            assert!(stderr(&output).contains("LocalAI has no whisper backend"), "{}", stderr(&output));
+        }
+    }
+    let changes = ["install-external", "/system/delete/"];
+    assert!(!server.requests().iter().any(|r| changes.iter().any(|c| r.contains(c))), "{:?}", server.requests());
+}
+
 /// LocalAI with strict backend integrity refuses the backend: the script stops and tells what to do.
 #[test]
 fn spike_transcripts_explains_strict_backend_integrity() {
