@@ -50,6 +50,14 @@ impl Workspace {
     pub fn normalize_voices(&self) -> Result<()> {
         let cache = self.settings.cache_dir.join("voices");
         let dry_run = self.settings.dry_run;
+        if dry_run {
+            let vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))
+                .map_err(|err| log::info!("voices: spike: {err}: the listening test uses /references"))
+                .ok();
+            if let Some(dir) = spike::spike_dir(vcfg.as_ref()) {
+                spike::write_listening_test(&cache, &dir.join("listening"), spike::LISTENING_PAIRS)?;
+            }
+        }
         let result = normalize_cache(&cache, dry_run)?;
         if let Some((name, err)) = result.failed.first() {
             log::warn!(
