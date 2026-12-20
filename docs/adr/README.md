@@ -37,4 +37,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0017](0017-voices-improvements-from-mvg.md) | Improve the voices step with the results of the comparison with MVG | Accepted |
 | [0018](0018-voices-text-rules.md) | Prepare the spoken text with rules in voices.toml, and put the result in the cache key | Accepted |
 | [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files, and encode them one time with LAME | Accepted |
-| [0020](0020-report-on-stdout.md) | Write the reports on stdout and the log on stderr | Proposed |
+| [0020](0020-report-on-stdout.md) | Write the reports on stdout (as tables or JSON) and the log on stderr | Accepted |

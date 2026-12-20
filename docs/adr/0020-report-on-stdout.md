@@ -1,6 +1,6 @@
-# ADR-0020: Write the reports on stdout and the log on stderr
+# ADR-0020: Write the reports on stdout (as tables or JSON) and the log on stderr
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 
 ## Context
@@ -21,21 +21,24 @@ from the log (`2>&1 |`).
 
 ## Decision
 
-We use option 2.
+We use option 3, because `scripts/voices-cost.py` already needs a format that a script can read.
 
 - A report is a table of text on stdout. Each column has the width of its longest value. The numbers align on
   the right.
 - The log, the warnings, the errors and the progress bar stay on stderr. `-v` changes only the log.
 - The log has one line at info level that tells where a report starts, for a user who reads only stderr.
-- `scripts/voices-cost.py` reads the estimate from stdout: `./mwpipe.sh --dry-run voices | scripts/voices-cost.py
-  0.22`. It also accepts the old lines of the log.
-- A JSON format is not a part of this decision. A new ADR can add it when a script needs it.
+- The global flag `--json` replaces the tables with one JSON object on stdout at the end of the command. The
+  reports derive `serde::Serialize`, thus this needs no new crate. `docs/voices-guide.md` gives the fields.
+- `scripts/voices-cost.py` reads the JSON: `./mwpipe.sh --dry-run --json voices | scripts/voices-cost.py 0.22`.
+- The progress bar and the reports do not write at the same time: the step writes its reports before it makes
+  the audio or after it, and the progress bar is visible only while it makes the audio. A line on stdout first
+  clears the bar, as a line of the log does now. Thus `--progress` and `--json` can be used together.
 
 ## Consequences
 
 - Good: The tables are easy to read, and a user can save a report with `> report.txt`.
-- Good: Scripts read the reports without the log.
+- Good: Scripts read the reports as JSON, without the log and without the text of the tables.
 - Bad: The output of a run changes. `README.md`, `docs/voices-guide.md` and `scripts/voices-cost.py` must change
   with the code.
-- Bad: The progress bar and a report must not write at the same time. The step writes a report only when no
-  progress bar is visible.
+- Bad: The fields of the JSON become an interface. As for the files in the state directory, a change needs a
+  reason in the pull request.

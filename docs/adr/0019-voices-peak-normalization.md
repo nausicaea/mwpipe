@@ -51,6 +51,12 @@ Option 2 is the fallback if the LGPL of LAME is a problem.
 - Good: There is one encoding, as now, thus the quality stays the same.
 - Good: The image stays small (≈ 210 KiB more), with no ffmpeg.
 - Bad: The build needs a C compiler for LAME (the `rust-tools` stage has `g++`).
-- Bad: LAME is under the LGPL. The binary contains it statically. Examine the obligations before a release.
+- Bad: LAME is under the LGPL, and the binary contains it statically. See "Open question".
 - Bad: The files in the cache before the update keep their old level, until their cache key changes.
 - Bad: A new crate: `mp3lame-encoder` (and `mp3lame-sys`). Renovate must pin and update it.
+
+## Open question
+
+The obligations of the LGPL for a binary that contains LAME statically need a discussion. For example: must the
+image or the repository contain the licence text of LAME, and must a user be able to link the binary with a
+different LAME? The maintainer decides this later, before the first release with LAME.

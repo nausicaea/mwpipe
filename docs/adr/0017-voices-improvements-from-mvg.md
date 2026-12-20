@@ -72,6 +72,11 @@ Its results go into the research notes.
 3. **Emotion spans.** The work is large: a file of tags, a voice for each emotion, the joined audio of the parts,
    new cache keys, and a method to make the tags. The game has clips with emotion for only some emotions. The
    value for the work is low now.
+4. **A Cargo workspace or two binaries.** The voices code (approximately 6,000 lines without blank lines and
+   comments) shares `util`, `settings`, `tes3`, `bsa`, `openmw_cfg` and the HTTP client of `nexus` with `run`
+   and `build-collection`. It does not use the install code. `tests/architecture.rs` already checks these
+   boundaries (ADR-0009). Two binaries would change the Docker usage and give no advantage: `voices` needs the
+   `openmw.cfg` that `configure` writes, and both are in one image. The code layout stays as it is.
 
 A new ADR can change these decisions.
 
@@ -80,13 +85,6 @@ A new ADR can change these decisions.
 1. **`voices forget` with a filter.** The command is wanted, but the filters need a discussion first.
 2. **More filters for the scope of a run** (race, sex, speaker, text length, unique lines). The same discussion,
    because the two features must use the same filters.
-3. **A Cargo workspace.** The voices code (approximately 6,000 lines without blank lines and comments) shares
-   `util`, `settings`, `tes3`, `bsa`, `openmw_cfg` and the HTTP client of `nexus` with `run` and
-   `build-collection`. It does not use the install code. `tests/architecture.rs` already checks these
-   boundaries (ADR-0009). A workspace with one crate for each part and one binary would let Cargo check the
-   boundaries and keep the audio crates out of the other parts. Two binaries would change the Docker usage and
-   give no advantage: `voices` needs the `openmw.cfg` that `configure` writes, and both are in one image.
-
 ## Consequences
 
 - Good: The spike gives measurements before mwpipe gets an index, a cache of the references or a
