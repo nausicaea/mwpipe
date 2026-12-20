@@ -1,0 +1,67 @@
+# ADR-0018: Prepare the spoken text with rules in voices.toml, and put the result in the cache key
+
+- Status: Accepted
+- Date: 2026-12-19
+
+## Context
+
+`src/voices/text.rs` prepares the text that the TTS service gets: it removes `@` and `#`, removes `%PCName`,
+and replaces or removes the other macros. The cache key is the hash of the model, the voice and this prepared
+text. The comparison with MVG (see [the research note](../design/morrowind-voice-generator.md)) found more rules
+that make the speech better: a pronunciation dictionary, rules for each voice, the removal of stage directions,
+a value for `%Global`, two forms of `%PCName`, the correction of "a" and "an", and text overrides.
+
+MVG keeps the dictionary out of its cache key. Thus a change of the dictionary does not make the files again,
+and the user must remove them by hand. ADR-0017 decides to implement these rules.
+
+## Options
+
+1. Keep the new rules out of the cache key, as MVG does.
+2. Apply the new rules before the cache key, thus the key uses the text that the TTS service gets.
+
+## Decision
+
+We use option 2. A change of a rule changes the key only of the lines whose spoken text changes. Thus the next
+run makes only these lines again, and the other lines stay in the cache. The subtitle in the game does not
+change, because the step changes no plugin.
+
+The step applies the rules in this order:
+
+1. **Text overrides** (`[overrides]`): an original text → the text to speak. The key is the full text of the line
+   as the plugin gives it. An empty value makes no file for the line. The log names each override that matches no
+   line, for example after a mod changed the text.
+2. **Markup and stage directions**: remove `@` and `#`, and remove each balanced span `(...)`, `[...]`, `*...*`,
+   `<...>` and `{...}` with its text. An unbalanced character stays. A line that becomes empty, or that has no
+   letter, gets no file.
+3. **Macros** (`[macros]`), as now, with these additions:
+   - `"%PCName,"` gives the form of address: the value for a name next to a comma ("Greetings, %PCName." →
+     "Greetings, friend."). `"%PCName"` gives the value for a name in a sentence ("like %PCName helped me" →
+     "like you helped me"). Without a value, the step removes the name, as now.
+   - `"%Global"` gives the value for a macro that names a global variable (a GLOB record of the load order), for
+     example "this many". Without a value, the step removes the macro, as now.
+4. **"a" and "an"**: after a replacement, the step corrects the article before the new word ("A %PCRace" →
+   "An outlander").
+5. **Pronunciation dictionary** (`[pronunciation.global]`): a word or a group of words → its spelling for the
+   TTS service. The spelling is normal English text that the model reads aloud, for example `"Seyda Neen" =
+   "Sayda Neen"`. It is not IPA: the request has only text, and the models of the guide are not known to
+   read phonetic symbols as sounds. Do not use hyphens in a spelling, because a model can read a hyphen as a
+   word break. The match is case-insensitive and for whole words only. A longer entry has priority over a shorter entry ("Dagoth Ur"
+   before "Dagoth"), thus the order of the entries in the file is not important.
+6. **Rules for each voice** (`[pronunciation."<voice>"]`, for example `[pronunciation."dark elf/m"]`): the same
+   format. An entry replaces the global entry for the same words, for this voice only. The name `global` is not
+   a voice: the step stops if a voice has this name.
+
+The example `voices.toml` has an empty `[pronunciation.global]` table with an example in a comment. mwpipe copies
+no dictionary from another project.
+
+## Consequences
+
+- Good: A change of a rule makes again only the lines that it changes. The user does not remove files by hand.
+- Good: The rules are text in `voices.toml`: `git diff` shows each change.
+- Bad: A change of a common rule (for example the spelling of "Vivec") makes many lines again. A dry run shows the
+  number of texts first.
+- Bad (small): The rules for each voice make the prepared text depend on the voice. The step applies them to
+  each job, not one time for each text. This is only text work in memory. The number of TTS requests does not
+  change, because the voice is already a part of the cache key.
+- Bad: The removal of stage directions and the correction of "a" and "an" change some current texts with no
+  setting. The first run after the update makes these lines again.
