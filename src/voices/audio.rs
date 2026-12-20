@@ -25,6 +25,8 @@ const MAX_LINE_SECONDS: usize = 600;
 pub const PEAK_DBFS: f32 = -1.0;
 /// Below this peak (−60 dBFS), a line is silence: `normalize` does not change it.
 const SILENCE: f32 = 0.001;
+/// A peak this near to `PEAK_DBFS` (in dB) needs no new gain: see `needs_gain`.
+const TOLERANCE_DB: f32 = 0.5;
 /// The sample rates of MP3 (MPEG-1, MPEG-2 and MPEG-2.5), from high to low.
 const MP3_RATES: [u32; 9] = [48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000];
 
@@ -117,9 +119,21 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Pcm {
     Pcm { rate, samples }
 }
 
+/// The largest absolute sample.
+pub fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0f32, |m, s| m.max(s.abs()))
+}
+
+/// Return true if audio with this peak needs a new gain: it is not silence, and the peak is more than
+/// `TOLERANCE_DB` from `PEAK_DBFS`. The MP3 encoding changes the peak a little, thus a file of `encode_line` has
+/// a peak near `PEAK_DBFS`, not at it.
+pub fn needs_gain(peak: f32) -> bool {
+    peak >= SILENCE && (20.0 * peak.log10() - PEAK_DBFS).abs() > TOLERANCE_DB
+}
+
 /// Apply one gain to all samples, so that the peak is `PEAK_DBFS`. A line of silence stays as it is.
 pub fn normalize(pcm: &mut Pcm) {
-    let peak = pcm.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let peak = peak(&pcm.samples);
     if peak < SILENCE {
         return;
     }
@@ -156,11 +170,15 @@ pub fn encode_mp3(pcm: &Pcm) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Decode a generated line: a WAV or an MP3 file, with a maximum of `MAX_LINE_SECONDS`.
+pub fn decode_line(data: &[u8]) -> Result<Pcm> {
+    decode(data, if is_wav(data) { "wav" } else { "mp3" }, MAX_LINE_SECONDS)
+}
+
 /// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, set the peak to
 /// `PEAK_DBFS`, and encode one MP3 file with `encode_mp3`.
 pub fn encode_line(data: &[u8]) -> Result<Vec<u8>> {
-    let ext = if is_wav(data) { "wav" } else { "mp3" };
-    let mut pcm = decode(data, ext, MAX_LINE_SECONDS)?;
+    let mut pcm = decode_line(data)?;
     normalize(&mut pcm);
     encode_mp3(&pcm)
 }
@@ -243,10 +261,6 @@ pub(crate) mod tests {
         assert_eq!(is_wav(data), expected);
     }
 
-    fn peak(samples: &[f32]) -> f32 {
-        samples.iter().fold(0f32, |m, s| m.max(s.abs()))
-    }
-
     /// A 440 Hz tone with the peak `amplitude`.
     fn tone(rate: u32, seconds: f32, amplitude: f32) -> Pcm {
         let count = (rate as f32 * seconds) as usize;
@@ -265,6 +279,16 @@ pub(crate) mod tests {
         normalize(&mut pcm);
         assert!((peak(&pcm.samples) - expected).abs() < 1e-3, "{:?}", pcm.samples);
         assert!((pcm.samples[1] + pcm.samples[0] / 2.0).abs() < 1e-6 && pcm.samples[2] == 0.0);
+    }
+
+    #[rstest]
+    #[case::at_the_peak(0.891, false)]
+    #[case::near_the_peak(0.85, false)]
+    #[case::quiet(0.1, true)]
+    #[case::loud(1.0, true)]
+    #[case::silence(0.0005, false)]
+    fn needs_gain_away_from_the_peak(#[case] peak: f32, #[case] expected: bool) {
+        assert_eq!(needs_gain(peak), expected);
     }
 
     #[rstest]

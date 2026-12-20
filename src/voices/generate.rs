@@ -206,6 +206,12 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
     }
 }
 
+/// Return true if `name` is the name of a file in the cache: 64 lower-case hex digits and `.mp3`.
+pub fn is_cache_name(name: &str) -> bool {
+    name.strip_suffix(".mp3")
+        .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 pub fn cached(cache: &Path, job: &Job) -> std::path::PathBuf {
     cache.join(format!("{}.mp3", job.key))
 }
@@ -645,6 +651,21 @@ pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, root: &Path, manifest_file
     remove_empty_dirs(root);
     save_json(manifest_file, &new)?;
     Ok((new.len(), removed))
+}
+
+/// Copy the cache files with the keys `keys` again to their files in the manifest. `apply` copies a file only
+/// when its key changes, thus a changed cache file needs this. Return the number of copied files.
+pub fn copy_again(cache: &Path, root: &Path, manifest_file: &Path, keys: &HashSet<String>) -> Result<usize> {
+    let manifest: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
+    let mut copied = 0;
+    for (rel, key) in manifest.iter().filter(|(_, key)| keys.contains(*key)) {
+        let (Ok(target), source) = (manifest_file_path(root, rel), cache.join(format!("{key}.mp3"))) else { continue };
+        if target.is_file() && source.is_file() {
+            fs::copy(&source, &target).ctx(&target)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
 }
 
 #[cfg(test)]
@@ -1091,6 +1112,24 @@ pub(crate) mod tests {
     }
 
     /// Up to mwpipe 1.11, the directory of a source had the name of the plugin. The manifest stays the same.
+    #[rstest]
+    fn copy_again_copies_only_the_given_keys(dir: TempDir) {
+        let (cache, out, manifest) = (dir.path().join("cache"), dir.path().join("out"), dir.path().join("m.json"));
+        touch(&cache.join("k1.mp3"), b"new");
+        touch(&cache.join("k2.mp3"), b"new");
+        let base = out.join("Mod.esp.voices/Sound/Vo/AIV/nord/m");
+        touch(&base.join("1.mp3"), b"old");
+        touch(&base.join("2.mp3"), b"old");
+        let entries = r#"{"Mod.esp/Sound/Vo/AIV/nord/m/1.mp3": "k1", "Mod.esp/Sound/Vo/AIV/nord/m/2.mp3": "k2",
+            "Mod.esp/Sound/Vo/AIV/nord/m/3.mp3": "k1", "../../x.mp3": "k1"}"#;
+        touch(&manifest, entries.as_bytes());
+        let keys = HashSet::from(["k1".to_string()]);
+        assert_eq!(copy_again(&cache, &out, &manifest, &keys).unwrap(), 1);
+        assert_eq!(fs::read(base.join("1.mp3")).unwrap(), b"new");
+        assert_eq!(fs::read(base.join("2.mp3")).unwrap(), b"old");
+        assert!(!base.join("3.mp3").exists() && !dir.path().join("x.mp3").exists());
+    }
+
     #[rstest]
     fn apply_renames_the_old_directories_of_the_sources(dir: TempDir) {
         let (cache, out, manifest) = (dir.path().join("cache"), dir.path().join("out"), dir.path().join("voices.json"));

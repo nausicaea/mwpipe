@@ -34,6 +34,7 @@ docker compose --profile tts up -d localai       # optional: the example LocalAI
 ./mwpipe.sh voices                               # make the files (the same as 'voices generate')
 ./mwpipe.sh voices --progress                    # ... with a progress bar
 ./mwpipe.sh --detach voices                      # ... in the background (-d); the command shows the log command
+./mwpipe.sh voices normalize                     # set the peak of the files of mwpipe 1.18 and earlier
 ./mwpipe.sh voices purge-profiles                # remove all LocalAI voice profiles of the key of mwpipe
 ```
 
@@ -70,9 +71,22 @@ After the first good MP3 answer, the step asks that server only for MP3, and the
 have two MP3 encodings: use a server that can send WAV if possible. A line fails if the server sends a format
 that is not WAV or MP3.
 
-The files that are in the cache already stay as they are. They keep their old level until their text, voice or
-model changes. To make all files again with the new level, remove the directory `voices/` in the cache (`/cache/voices`
-in Docker). Then the step sends all lines to the server again: this can take many hours.
+The step does not change the files that are in the cache already. They keep their old level until their text,
+voice or model changes. To give them the new level one time, use `voices normalize`:
+
+```sh
+./mwpipe.sh --dry-run voices normalize   # count the files that need a new gain, write nothing
+./mwpipe.sh voices normalize
+```
+
+The command does not use the TTS server. It decodes each file in the cache, applies the gain to −1 dBFS and
+encodes the file again with LAME. Then it copies the changed files to `GeneratedVoices/` again. A file whose peak
+is less than 0.5 dB from −1 dBFS, or that is silence, stays as it is. Thus you can run the command again, and it
+does not change the files that the step makes now. The command uses all CPUs.
+
+Each changed file gets a second MP3 encoding, thus it loses a small quantity of quality. Listen to some files
+before and after. For the best quality, remove the directory `voices/` in the cache (`/cache/voices` in Docker)
+instead: then the step sends all lines to the server again, and this can take many hours.
 
 The step keeps the audio in the cache, thus a second run sends only new or changed lines.
 With `--progress`, the step shows a progress bar while it makes the audio: the number of texts, the rate and the
