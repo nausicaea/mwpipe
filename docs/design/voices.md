@@ -215,7 +215,7 @@ OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selec
    topics Hit (cries of pain) and Idle (quiet mumbling) give no clips, because a clone of them sounds wrong.
 2. **Make one reference.** mwpipe reads the clips from the loose files or the BSAs (loose files have priority),
    decodes them (the crate `symphonia`, MP3 only), makes them mono at 24 kHz, and joins them with 0.25 s of
-   silence until the clip has `reference_seconds` (default 12, from 3 to 60). The words of the clips are the
+   silence until the clip has `reference_seconds` (default 6, from 3 to 60). The words of the clips are the
    transcript. A voice with less than 3 s of usable clips has no reference.
 
    `[cloning.references]` replaces the automatic choice for a reference name: a list of sound files (relative to
@@ -238,7 +238,9 @@ OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selec
      lines; each rule in 10. Thus the automatic choice stays.
    - Blind test, six voices: the first 12 s of the automatic clip against all 20 s gave 10 against 14 lines, and
      12 lines with no difference. 12 s made each line about a third faster (12 s against 18 s on an RX 6600),
-     thus the default is 12.
+     thus the default was 12.
+   - A test of 2026-12-17: a 6 s clip was approximately 1.2 s faster for each text than a 13.5 s clip, with a
+     small loss of quality. The analysis of MVG agrees, thus the default is 6 (ADR-0017).
 3. **Give the reference to the service.** The trait `Cloner` returns the voice of the speech requests. The
    settings of `[cloning]` select the method:
 
@@ -252,7 +254,7 @@ The fields of `inline` cannot replace `model`, `voice`, `input` or `response_for
 reference name in lower case with only letters, digits, `_` and `-` (`dark-elf-m`, `vivec_god`).
 
 With `unique_actors` (default on), each character with a reference of its own gets the voice `original` in
-`[actors]`, thus an actor directory, if its reference has at least `unique_min_seconds` (default 10; at most
+`[actors]`, thus an actor directory, if its reference has at least `unique_min_seconds` (default 6; at most
 `reference_seconds`). A character with a shorter reference keeps the voice of its race and sex, because a clone
 of a short clip is weak. An entry in `[actors]` has priority, and `"original"` there has no minimum. NPCs with clips and the same name, race and sex are
 copies of one character (`cloning::merge_copies`): their clips make one reference, named after the first ID.
@@ -321,9 +323,9 @@ default = "original"
 "caius cosades" = "caius"
 
 [cloning]
-reference_seconds = 12
+reference_seconds = 6
 unique_actors = true
-unique_min_seconds = 10
+unique_min_seconds = 6
 method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
 designed_dir = "/designed-voices"   # optional: <name>.wav and <name>.txt of designed voices
 

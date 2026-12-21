@@ -168,8 +168,13 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 - `model = "omnivoice-cpp-hq"` in `[tts]`: OmniVoice HQ, the model that gave the closest voices in listening
   tests (Dark Elf and Khajiit men). It needs about 13 s for one line on an AMD RX 6600 (Vulkan) and about 32 s on
   an Apple M4. `qwen3-tts-llamacpp` (Qwen3-TTS) needs 3 to 5 s, but its voices are less close.
-- `reference_seconds = 12` in `[cloning]`: the clip of a cloned voice (see below). A shorter clip makes each line
-  faster; in blind tests, 20 seconds did not sound better.
+- `reference_seconds = 6` in `[cloning]`: the clip of a cloned voice (see below). A shorter clip makes each line
+  faster. In blind tests, 20 seconds did not sound better than 12 seconds. In a later test, 6 seconds was a small
+  loss of quality against 13.5 seconds. In mwpipe 1.18 and older, the default was 12. The clip is part of the
+  cache key of a cloned voice. Thus, if `voices.toml` does not set `reference_seconds`, the step makes all files
+  of the voice `original` again. To keep the old files, set `reference_seconds = 12`. The default of
+  `unique_min_seconds` is now 6 (it was 10): more characters get a voice of their own. To keep the old
+  characters, set `unique_min_seconds = 10`.
 - `concurrency = 1` in `[tts]`: LocalAI makes the requests for one model one after the other. More requests at
   the same time do not make the step faster there.
 
@@ -420,7 +425,7 @@ actors of the game. The TTS model must clone a voice from a reference clip, for 
 
 With `unique_actors = true`, each character with voice files of its own (for example Vivec or Dagoth Ur)
 gets its own voice and its own actor directory. A clone of a short clip is weak: a character with less than
-`unique_min_seconds` (default 10) of usable voice files keeps the voice of its race and sex. An entry in
+`unique_min_seconds` (default 6) of usable voice files keeps the voice of its race and sex. An entry in
 `[actors]` replaces that voice; `"original"` there has no minimum. A race from a
 mod with no voice files needs a voice of your server in `[voices]`, hand-picked clips of another race in
 `[cloning.references]`, a [designed voice](#designed-voices), or `skip`; the step stops and names it. For example, to make no files for two races of
@@ -436,12 +441,14 @@ default = "original"
 The log gives the number of skipped files for each race and sex. A character of a skipped race that has a voice
 of its own (`unique_actors`, or an entry in `[actors]`) still gets its files.
 
-In blind listening tests with OmniVoice HQ and eight voices, the automatic clip did well: it was better than
-clips of other lines that rules picked, and 12 seconds of it sounded the same as 20 seconds. Each line takes about
-a third less time with 12 seconds. If a voice sounds wrong to you, pick its lines yourself in
-`[cloning.references]`: the name of the reference ("race/sex", or the actor ID of a character) and the sound
-files of voiced lines of the game, relative to `Sound`. For example, these lines gave a rougher Dark Elf voice
-and a more Khajiit-like voice than the automatic clip, in a listening test that was not blind:
+In blind listening tests with OmniVoice HQ and eight voices, the automatic clip did well: it was better than clips
+of other lines that rules picked, and 12 seconds of it sounded the same as 20 seconds. Each line takes about a
+third less time with 12 seconds. A later test gave approximately 1.2 seconds less for each line with 6 seconds
+than with 13.5 seconds, with a small loss of quality. Thus the default is 6 seconds. If a voice sounds wrong to
+you, pick its lines yourself in `[cloning.references]`: the name of the reference ("race/sex", or the actor ID of
+a character) and the sound files of voiced lines of the game, relative to `Sound`. For example, these lines gave a
+rougher Dark Elf voice and a more Khajiit-like voice than the automatic clip, in a listening test that was not
+blind:
 
 ```toml
 [cloning.references]
