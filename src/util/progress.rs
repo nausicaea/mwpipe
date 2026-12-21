@@ -1,4 +1,4 @@
-//! An optional progress bar on stderr (`--progress`). Log lines clear it and write it again below them.
+//! An optional progress bar on stderr (`--progress`). Log lines and reports clear it and write it again below them.
 
 use std::io::{IsTerminal, Write};
 use std::sync::Mutex;
@@ -22,6 +22,21 @@ pub fn enable_progress(on: bool) {
 /// The bar on the screen now, for the logger (empty: no bar).
 pub(super) fn current_bar() -> String {
     BAR.lock().map(|bar| bar.clone()).unwrap_or_default()
+}
+
+/// Clear the bar, run `f` (it writes a line on stdout), and write the bar again below the line.
+pub(super) fn below_bar(f: impl FnOnce()) {
+    let bar = BAR.lock();
+    let text = bar.as_deref().map(String::as_str).unwrap_or_default();
+    if !text.is_empty() {
+        let _ = write!(std::io::stderr().lock(), "\r\x1b[K");
+    }
+    f();
+    if !text.is_empty() {
+        let mut err = std::io::stderr().lock();
+        let _ = write!(err, "{text}");
+        let _ = err.flush();
+    }
 }
 
 /// A progress bar for `total` items. Dropping it removes the bar.

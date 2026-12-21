@@ -598,35 +598,41 @@ fn python_scripts_are_valid_for_python_3_9() {
 
 // -- scripts/voices-cost.py ------------------------------------------------------------------------
 
-const ESTIMATE_LOG: &str = "I voices: rate: 3.00 s for each text + 2.0 s for each 100 characters (10 texts measured with pod)\n\
-    I voices: estimate: 12.5 hours for 3 texts (6 characters) that are not in the cache\n\
-    I voices: estimate:   Tamriel Rebuilt.esp     10.0 hours       2 texts         4 characters\n\
-    I voices: other line\n";
+const ESTIMATE_JSON: &str = r#"{"voices": {"counts": {}, "estimate": {
+    "rate": {"model": "m", "servers": ["pod"], "texts": 10, "seconds_per_text": 3.0, "seconds_per_character": 0.02},
+    "hours": 12.5, "texts": 3, "characters": 6,
+    "sources": [{"source": "Tamriel Rebuilt.esp", "hours": 10.0, "texts": 2, "characters": 4}]}}}"#;
+
+const ESTIMATE_TABLE: &str = "rate: 3.00 s for each text + 2.0 s for each 100 characters (10 texts measured with pod)
+source               hours  texts  characters  cost
+Tamriel Rebuilt.esp   10.0      2           4  2.20
+(all sources)         12.5      3           6  2.75
+";
 
 #[rstest]
-#[case::price(&["0.22"], ESTIMATE_LOG, 0, "cache -> cost 2.75\n")]
-#[case::each_source(&["0.5"], ESTIMATE_LOG, 0, "4 characters -> cost 5.00\n")]
-#[case::no_estimate(&["0.22"], "I voices: no estimate of the time: no run measured the model m\n", 1, "")]
-#[case::not_a_number(&["0.2x"], ESTIMATE_LOG, 2, "")]
-#[case::no_price(&[], ESTIMATE_LOG, 2, "")]
+#[case::price(&["0.22"], ESTIMATE_JSON, 0, ESTIMATE_TABLE)]
+#[case::no_estimate(&["0.22"], r#"{"voices": {"counts": {}}}"#, 1, "")]
+#[case::no_voices(&["0.22"], "{}", 1, "")]
+#[case::not_json(&["0.22"], "I voices: estimate: 1.0 hours", 1, "")]
+#[case::not_complete(&["0.22"], r#"{"voices": {"estimate": {"rate": {}}}}"#, 1, "")]
+#[case::not_a_number(&["0.2x"], ESTIMATE_JSON, 2, "")]
+#[case::no_price(&[], ESTIMATE_JSON, 2, "")]
 fn voices_cost_multiplies_the_hours(
     #[case] args: &[&str],
-    #[case] log: &str,
+    #[case] json: &str,
     #[case] code: i32,
     #[case] expected: &str,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("voices.log");
-    fs::write(&file, log).unwrap();
+    let file = dir.path().join("voices.json");
+    fs::write(&file, json).unwrap();
     let mut args = args.to_vec();
     if !args.is_empty() {
         args.push(file.to_str().unwrap());
     }
     let output = python("scripts/voices-cost.py", &args, &[]);
     assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.lines().all(|l| l.starts_with("rate:") || l.starts_with("estimate:")), "{stdout}");
-    assert!(stdout.contains(expected), "{stdout}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
 
 #[test]
@@ -638,10 +644,10 @@ fn voices_cost_reads_stdin() {
         .spawn()
         .unwrap();
     use std::io::Write as _;
-    child.stdin.take().unwrap().write_all(ESTIMATE_LOG.as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(ESTIMATE_JSON.as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("cache -> cost 3.00\n"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("(all sources)         12.5      3           6  3.00\n"));
 }
 
 // -- scripts/runpod-localai.py ---------------------------------------------------------------------

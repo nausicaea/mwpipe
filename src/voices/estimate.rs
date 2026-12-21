@@ -11,6 +11,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::util::{Align, Table, write_report};
 use crate::util::{Result, load_json, save_json};
 
 use super::generate::Job;
@@ -86,15 +87,15 @@ impl Rate {
         save_json(path, self)
     }
 
-    /// Log the rate.
-    pub fn log(&self) {
-        log::info!(
-            "voices: rate: {:.2} s for each text + {:.1} s for each 100 characters ({} texts measured with {})",
+    /// The rate as text, for the report.
+    pub fn describe(&self) -> String {
+        format!(
+            "rate: {:.2} s for each text + {:.1} s for each 100 characters ({} texts measured with {})",
             self.seconds_per_text,
             self.seconds_per_character * 100.0,
             self.texts,
             self.servers.join(", ")
-        );
+        )
     }
 }
 
@@ -142,9 +143,28 @@ pub fn by_source<'a>(texts: impl IntoIterator<Item = &'a Job>) -> (Count, IndexM
     (total, sources)
 }
 
-/// Log the estimated time of the texts that are not in the cache, in total and for each source. Without a rate
-/// for the model, tell the user how to measure one. The lines with "estimate:" have the hours before the word
-/// "hours" (`scripts/voices-cost.py` reads them).
+/// The estimate of the time (`voices.estimate` in the JSON of `--json`).
+#[derive(Debug, Serialize)]
+pub struct Estimate<'a> {
+    pub rate: &'a Rate,
+    pub hours: f64,
+    pub texts: usize,
+    pub characters: usize,
+    /// The estimate for each source, in the order of the texts.
+    pub sources: Vec<SourceEstimate<'a>>,
+}
+
+/// The estimate of the time for one source.
+#[derive(Debug, Serialize)]
+pub struct SourceEstimate<'a> {
+    pub source: &'a str,
+    pub hours: f64,
+    pub texts: usize,
+    pub characters: usize,
+}
+
+/// Report the estimated time of the texts that are not in the cache, in total and for each source. Without a rate
+/// for the model, tell the user how to measure one.
 pub fn report(rate: Option<&Rate>, model: &str, todo: &[&Job]) {
     if todo.is_empty() {
         return;
@@ -156,29 +176,49 @@ pub fn report(rate: Option<&Rate>, model: &str, todo: &[&Job]) {
         );
         return;
     };
-    rate.log();
     let hours = |count: &Count| rate.seconds(count.texts, count.chars) / 3600.0;
     let (total, sources) = by_source(todo.iter().copied());
-    log::info!(
-        "voices: estimate: {:.1} hours for {} texts ({} characters) that are not in the cache",
-        hours(&total),
-        total.texts,
-        total.chars
-    );
-    for (source, count) in &sources {
-        log::info!(
-            "voices: estimate:   {source:<28} {:>7.1} hours {:>7} texts {:>9} characters",
-            hours(count),
-            count.texts,
-            count.chars
-        );
-    }
+    let estimate = Estimate {
+        rate,
+        hours: hours(&total),
+        texts: total.texts,
+        characters: total.chars,
+        sources: sources
+            .iter()
+            .map(|(source, count)| SourceEstimate {
+                source,
+                hours: hours(count),
+                texts: count.texts,
+                characters: count.chars,
+            })
+            .collect(),
+    };
+    let title = "voices: estimate of the time for the texts that are not in the cache";
+    write_report("voices.estimate", title, &estimate, || {
+        let mut table = Table::new(&[
+            ("source", Align::Left),
+            ("hours", Align::Right),
+            ("texts", Align::Right),
+            ("characters", Align::Right),
+        ]);
+        let row = |table: &mut Table, name: &str, hours: f64, texts: usize, chars: usize| {
+            table.row([name.to_string(), format!("{hours:.1}"), texts.to_string(), chars.to_string()]);
+        };
+        for s in &estimate.sources {
+            row(&mut table, s.source, s.hours, s.texts, s.characters);
+        }
+        row(&mut table, ALL_SOURCES, estimate.hours, estimate.texts, estimate.characters);
+        format!("{}\n{}", rate.describe(), table.render())
+    });
 }
+
+/// The name of the row with the totals in the tables of the sources.
+pub const ALL_SOURCES: &str = "(all sources)";
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::capture_logs;
+    use crate::util::{capture_logs, capture_output};
     use rstest::rstest;
 
     fn samples(pairs: &[(usize, f64)]) -> Vec<Sample> {
@@ -223,24 +263,58 @@ mod tests {
         Job { path: vec![text.into()], voice: "v".into(), text: text.into(), key: text.into(), source: source.into() }
     }
 
-    #[test]
-    fn the_report_gives_the_hours_for_each_source() {
-        let rate = Rate {
+    fn rate() -> Rate {
+        Rate {
             model: "m".into(),
             servers: vec!["pod".into()],
             texts: 10,
             seconds_per_text: 1800.0,
             seconds_per_character: 0.0,
-        };
-        let jobs = [job("Morrowind.esm", "a"), job("TR_Mainland.esm", "bb"), job("Morrowind.esm", "ccc")];
-        let todo: Vec<&Job> = jobs.iter().collect();
-        let logs = capture_logs(|| report(Some(&rate), "m", &todo)).1;
-        let lines: Vec<&str> = logs.iter().map(|(_, l)| l.as_str()).filter(|l| l.contains("estimate:")).collect();
-        assert!(lines[0].ends_with("estimate: 1.5 hours for 3 texts (6 characters) that are not in the cache"));
-        assert!(lines[1].contains("Morrowind.esm") && lines[1].contains("1.0 hours       2 texts"), "{lines:?}");
-        assert!(lines[2].contains("TR_Mainland.esm") && lines[2].contains("0.5 hours       1 texts"), "{lines:?}");
+        }
+    }
 
-        let logs = capture_logs(|| report(Some(&rate), "other", &todo)).1;
+    #[test]
+    fn the_report_gives_the_hours_for_each_source() {
+        let rate = rate();
+        let jobs =
+            [job("Morrowind.esm", "a"), job("A_very_long_name_of_a_plugin.esp", "bb"), job("Morrowind.esm", "ccc")];
+        let todo: Vec<&Job> = jobs.iter().collect();
+        let ((_, out), logs) = capture_logs(|| capture_output(false, || report(Some(&rate), "m", &todo)));
+        assert_eq!(
+            out,
+            "voices: estimate of the time for the texts that are not in the cache\n\
+             rate: 1800.00 s for each text + 0.0 s for each 100 characters (10 texts measured with pod)\n\
+             source                            hours  texts  characters\n\
+             Morrowind.esm                       1.0      2           4\n\
+             A_very_long_name_of_a_plugin.esp    0.5      1           2\n\
+             (all sources)                       1.5      3           6\n\n"
+        );
+        assert!(logs.iter().all(|(_, l)| !l.contains("Morrowind.esm") && !l.contains("rate:")), "{logs:?}");
+
+        let ((_, out), logs) = capture_logs(|| capture_output(false, || report(Some(&rate), "other", &todo)));
+        assert!(out.is_empty());
         assert!(logs.iter().any(|(_, l)| l.contains("no estimate of the time")), "{logs:?}");
+    }
+
+    #[test]
+    fn the_json_of_the_report_has_the_rate_and_the_sources() {
+        let rate = rate();
+        let jobs = [job("Morrowind.esm", "a"), job("Mod.esp", "bb")];
+        let todo: Vec<&Job> = jobs.iter().collect();
+        let (_, out) = capture_output(true, || report(Some(&rate), "m", &todo));
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            value["voices"]["estimate"],
+            serde_json::json!({
+                "rate": {"model": "m", "servers": ["pod"], "texts": 10, "seconds_per_text": 1800.0, "seconds_per_character": 0.0},
+                "hours": 1.0,
+                "texts": 2,
+                "characters": 3,
+                "sources": [
+                    {"source": "Morrowind.esm", "hours": 0.5, "texts": 1, "characters": 1},
+                    {"source": "Mod.esp", "hours": 0.5, "texts": 1, "characters": 2},
+                ],
+            })
+        );
     }
 }

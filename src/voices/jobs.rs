@@ -3,12 +3,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use indexmap::IndexMap;
+use serde::Serialize;
 
 use super::config::{ORIGINAL, SKIP, VoiceConfig};
-use super::estimate::by_source;
+use super::estimate::{ALL_SOURCES, by_source};
 use super::generate::{Job, cache_key};
 use super::records::{Info, LoadOrder, Names, Npc};
 use super::{Dir, Plan, cloning, text};
+use crate::util::{Align, Table, write_report};
 
 /// Return true if the target is in a rank directory of the player: `.../<faction>/<rank>/<info>`.
 fn is_rank_file(target: &[String]) -> bool {
@@ -29,7 +31,7 @@ fn reference_name(directory: &[String], cfg: &VoiceConfig) -> Option<String> {
 
 /// A text macro that the step removed, because it has no value: how the lines write it, the number of lines
 /// (info IDs) where mwpipe removed it at least once, and one line as an example.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RemovedMacro {
     pub written: String,
     pub lines: usize,
@@ -186,77 +188,172 @@ pub fn make_jobs(
     (jobs, missing, skipped, removed)
 }
 
-/// Log the files, texts and characters for each source: the plugin that adds the line first. One text can be
-/// the audio of many files; the characters are the characters of the texts.
-fn report_sources(jobs: &IndexMap<Dir, Job>) {
+/// The counts of the voices step (`voices.counts` in the JSON of `--json`).
+#[derive(Debug, Serialize)]
+pub struct Counts<'a> {
+    pub lines: LineCounts,
+    /// The files and characters for each voice, sorted by the voice.
+    pub voices: Vec<VoiceCount<'a>>,
+    /// The files, texts and characters for each source (the plugin that adds the line first), in the order of
+    /// the files. One text can be the audio of many files.
+    pub sources: Vec<SourceCount<'a>>,
+    pub files: usize,
+    pub texts: usize,
+    /// The characters of all files: a text with many files counts many times.
+    pub characters: usize,
+    /// The characters of all texts: each text counts one time.
+    pub text_characters: usize,
+}
+
+/// The counts of the plan.
+#[derive(Debug, Serialize)]
+pub struct LineCounts {
+    /// The lines that VoV can play.
+    pub lines: usize,
+    /// The lines that mods changed.
+    pub changed: usize,
+    /// The lines with no speaker that mwpipe can find.
+    pub no_speaker: usize,
+    /// The lines only for actors that are not in the game world or not in the cell of the line.
+    pub elsewhere: usize,
+    /// The lines skipped for text macros (`skip_macros`).
+    pub macros_skipped: usize,
+    /// The files for a rank of the player (`player_ranks`).
+    pub rank_files: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoiceCount<'a> {
+    pub voice: &'a str,
+    pub files: usize,
+    pub characters: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceCount<'a> {
+    pub source: &'a str,
+    pub files: usize,
+    pub texts: usize,
+    pub characters: usize,
+}
+
+/// Calculate the counts of the plan and of the files.
+pub fn counts<'a>(plan: &Plan, jobs: &'a IndexMap<Dir, Job>) -> Counts<'a> {
+    let mut by_voice: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut texts: IndexMap<&str, &Job> = IndexMap::new();
     let mut files: HashMap<&str, usize> = HashMap::new();
-    for job in jobs.values() {
-        texts.entry(job.key.as_str()).or_insert(job);
-        *files.entry(job.source.as_str()).or_default() += 1;
-    }
-    let (total, sources) = by_source(texts.into_values());
-    log::info!(
-        "voices: {} texts ({} characters) for these files. For each source (the plugin that adds the line first):",
-        total.texts,
-        total.chars
-    );
-    for (source, count) in &sources {
-        let files = files.get(source).copied().unwrap_or_default();
-        log::info!("voices:   {source:<28} {files:>6} files {:>6} texts {:>9} characters", count.texts, count.chars);
-    }
-}
-
-/// Log the text macros that the step removed, so that the user can give them a value in `[macros]`.
-pub fn report_macros(removed: &RemovedMacros) {
-    if removed.is_empty() {
-        return;
-    }
-    log::info!(
-        "voices: these text macros have no value, thus mwpipe removes them. To give a value, add them to [macros] \
-         in voices.toml, for example \"{}\" = \"...\":",
-        removed.values().next().map(|m| m.written.as_str()).unwrap_or_default()
-    );
-    for m in removed.values() {
-        let skipped = if m.skipped { " (skipped, see skip_macros)" } else { "" };
-        log::info!("voices:   {:<14} {:>6} lines{skipped}, for example: {}", m.written, m.lines, m.example);
-    }
-}
-
-/// Log the counts of the plan, and the files and characters for each voice.
-pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
-    let mut by_voice: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for job in jobs.values() {
         let entry = by_voice.entry(&job.voice).or_default();
         entry.0 += 1;
         entry.1 += job.text.chars().count();
+        texts.entry(job.key.as_str()).or_insert(job);
+        *files.entry(job.source.as_str()).or_default() += 1;
     }
-    let macros = if plan.macros_skipped > 0 {
-        format!(", {} skipped for text macros", plan.macros_skipped)
-    } else {
-        String::new()
-    };
-    log::info!(
-        "voices: {} lines that VoV can play, {} changed by mods, {} with no speaker that mwpipe can find, {} only \
-         for actors that are not in the game world or not in the cell of the line{macros}",
-        plan.lines,
-        plan.changed,
-        plan.no_speaker,
-        plan.elsewhere
+    let (total, sources) = by_source(texts.into_values());
+    let rank_files = if plan.rank_files > 0 { jobs.keys().filter(|path| is_rank_file(path)).count() } else { 0 };
+    Counts {
+        lines: LineCounts {
+            lines: plan.lines,
+            changed: plan.changed,
+            no_speaker: plan.no_speaker,
+            elsewhere: plan.elsewhere,
+            macros_skipped: plan.macros_skipped,
+            rank_files,
+        },
+        voices: by_voice
+            .into_iter()
+            .map(|(voice, (files, characters))| VoiceCount { voice, files, characters })
+            .collect(),
+        sources: sources
+            .into_iter()
+            .map(|(source, count)| SourceCount {
+                source,
+                files: files.get(source).copied().unwrap_or_default(),
+                texts: count.texts,
+                characters: count.chars,
+            })
+            .collect(),
+        files: jobs.len(),
+        texts: total.texts,
+        characters: jobs.values().map(|job| job.text.chars().count()).sum(),
+        text_characters: total.chars,
+    }
+}
+
+/// The counts as tables: the lines of the plan, the files for each voice, and the texts for each source.
+fn counts_text(counts: &Counts) -> String {
+    let c = &counts.lines;
+    let mut lines = Table::new(&[("lines", Align::Left), ("count", Align::Right)]);
+    lines.row(["VoV can play".to_string(), c.lines.to_string()]);
+    lines.row(["changed by mods".to_string(), c.changed.to_string()]);
+    lines.row(["no speaker that mwpipe can find".to_string(), c.no_speaker.to_string()]);
+    lines.row(["only for actors not in the game world or not in the cell".to_string(), c.elsewhere.to_string()]);
+    lines.row(["skipped for text macros".to_string(), c.macros_skipped.to_string()]);
+    let mut voices = Table::new(&[("voice", Align::Left), ("files", Align::Right), ("characters", Align::Right)]);
+    for v in &counts.voices {
+        voices.row([v.voice.to_string(), v.files.to_string(), v.characters.to_string()]);
+    }
+    voices.row(["(all voices)".to_string(), counts.files.to_string(), counts.characters.to_string()]);
+    let mut sources = Table::new(&[
+        ("source", Align::Left),
+        ("files", Align::Right),
+        ("texts", Align::Right),
+        ("characters", Align::Right),
+    ]);
+    for s in &counts.sources {
+        sources.row([s.source.to_string(), s.files.to_string(), s.texts.to_string(), s.characters.to_string()]);
+    }
+    sources.row([
+        ALL_SOURCES.to_string(),
+        counts.files.to_string(),
+        counts.texts.to_string(),
+        counts.text_characters.to_string(),
+    ]);
+    format!("{}\n{}\n{}", lines.render(), voices.render(), sources.render())
+}
+
+/// Report the counts of the plan, the files and characters for each voice, and the texts for each source.
+pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
+    let counts = counts(plan, jobs);
+    write_report(
+        "voices.counts",
+        "voices: the lines, the files for each voice and the texts for each source",
+        &counts,
+        || counts_text(&counts),
     );
-    for (voice, (files, chars)) in &by_voice {
-        log::info!("voices:   {voice:<24} {files:>6} files {chars:>9} characters");
-    }
-    let total: usize = by_voice.values().map(|(_, c)| c).sum();
-    log::info!("voices: {} files, {total} characters in total", jobs.len());
-    report_sources(jobs);
-    if plan.rank_files > 0 {
-        let ranks = jobs.keys().filter(|path| is_rank_file(path)).count();
+    if counts.lines.rank_files > 0 {
         log::info!(
-            "voices: {ranks} of these files are for a rank of the player (%PCRank, %NextPCRank). To stop them, set \
-             player_ranks = false in [lines]"
+            "voices: {} of these files are for a rank of the player (%PCRank, %NextPCRank). To stop them, set \
+             player_ranks = false in [lines]",
+            counts.lines.rank_files
         );
     }
+}
+
+/// Report the text macros that the step removed, so that the user can give them a value in `[macros]`.
+pub fn report_macros(removed: &RemovedMacros) {
+    if removed.is_empty() {
+        return;
+    }
+    let title = format!(
+        "voices: these text macros have no value, thus mwpipe removes them. To give a value, add them to [macros] \
+         in voices.toml, for example \"{}\" = \"...\"",
+        removed.values().next().map(|m| m.written.as_str()).unwrap_or_default()
+    );
+    let list: Vec<&RemovedMacro> = removed.values().collect();
+    write_report("voices.macros", &title, &list, || {
+        let mut table = Table::new(&[
+            ("macro", Align::Left),
+            ("lines", Align::Right),
+            ("skipped", Align::Left),
+            ("example", Align::Left),
+        ]);
+        for m in &list {
+            let skipped = if m.skipped { "yes (skip_macros)" } else { "no" };
+            table.row([m.written.clone(), m.lines.to_string(), skipped.to_string(), m.example.clone()]);
+        }
+        table.render()
+    });
 }
 
 #[cfg(test)]
@@ -448,5 +545,44 @@ mod tests {
         let directory: Vec<String> = directory.iter().map(|d| d.to_string()).collect();
         let cfg = cfg(&format!("[actors]\n{actors}\n"));
         assert_eq!(reference_name(&directory, &cfg).as_deref(), expected);
+    }
+
+    #[test]
+    fn the_counts_align_the_columns_and_have_the_totals() {
+        let job = |dir: &str, voice: &str, text: &str, source: &str| {
+            let path: Dir = vec![dir.into()];
+            (
+                path.clone(),
+                Job { path, voice: voice.into(), text: text.into(), key: text.into(), source: source.into() },
+            )
+        };
+        let jobs: IndexMap<Dir, Job> = [
+            job("a", "en_male_01", "abc", "Morrowind.esm"),
+            job("b", "a_very_long_name_of_a_voice", "abc", "Morrowind.esm"),
+            job("c", "en_male_01", "de", "A_very_long_name_of_a_plugin.esp"),
+        ]
+        .into_iter()
+        .collect();
+        let plan = Plan { lines: 3, changed: 1, ..Plan::default() };
+        let counts = counts(&plan, &jobs);
+        assert_eq!((counts.files, counts.texts, counts.characters, counts.text_characters), (3, 2, 8, 5));
+        let text = counts_text(&counts);
+        let tables: Vec<&str> = text.split("\n\n").collect();
+        assert!(tables[0].starts_with("lines  "), "{text}");
+        assert!(tables[0].contains("\nVoV can play  ") && tables[0].contains("\nchanged by mods  "), "{text}");
+        assert_eq!(
+            tables[1],
+            "voice                        files  characters\n\
+             a_very_long_name_of_a_voice      1           3\n\
+             en_male_01                       2           5\n\
+             (all voices)                     3           8"
+        );
+        assert_eq!(
+            tables[2],
+            "source                            files  texts  characters\n\
+             Morrowind.esm                         2      1           3\n\
+             A_very_long_name_of_a_plugin.esp      1      1           2\n\
+             (all sources)                         3      2           5\n"
+        );
     }
 }

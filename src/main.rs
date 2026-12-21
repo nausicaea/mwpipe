@@ -88,6 +88,9 @@ struct Cli {
     /// show a progress bar while the voices step makes the audio (only on a terminal)
     #[arg(long, global = true)]
     progress: bool,
+    /// write the reports as one JSON object on stdout at the end of the command, and not as tables
+    #[arg(long, global = true)]
+    json: bool,
     /// maximum extracted size of one archive and maximum size of one download, in GiB (default: $MWPIPE_EXTRACT_LIMIT or 10)
     #[arg(long, value_name = "GIB", global = true)]
     extract_limit: Option<f64>,
@@ -344,12 +347,24 @@ fn deprecations(command: &Command) -> Vec<(&'static str, &'static str)> {
     }
 }
 
+/// True if the command writes its result on stdout (`voices export -`).
+fn writes_stdout(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Voices { command: Some(VoicesCommand::Export { file }) } | Command::ExportVoices { file }
+            if file == voices::transfer::STDIO
+    )
+}
+
 /// Run the command. A usage error stops clap with exit code 2; an error from `run` gives exit code 1.
 fn main() -> std::result::Result<(), Report> {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     util::enable_progress(cli.progress);
-    run(cli).map_err(Report)
+    util::enable_json(cli.json);
+    run(cli).map_err(Report)?;
+    util::finish_reports();
+    Ok(())
 }
 
 /// The error that `main` returns. The runtime shows it with `Debug`: show the `Display` text of the error instead.
@@ -383,6 +398,9 @@ fn run(cli: Cli) -> Result<()> {
         && cli.api_key_stdin
     {
         bail!("--api-key-stdin and a mod list on stdin both read stdin. Use a key file.");
+    }
+    if cli.json && writes_stdout(&cli.command) {
+        bail!("--json and an export to stdout (-) both write stdout. Export to a file, or do not use --json.");
     }
     let client = client_factory(&cli, settings.extract_limit)?;
 
@@ -505,12 +523,21 @@ mod tests {
     }
 
     #[rstest]
-    #[case::before(&["-v", "--dry-run", "--progress", "build-collection", "list.txt", "--install", "--voices"])]
-    #[case::after(&["build-collection", "list.txt", "--install", "--voices", "-v", "--dry-run", "--progress"])]
-    #[case::run(&["run", "--voices", "--verbose", "--dry-run", "--progress"])]
+    #[case::before(&["-v", "--dry-run", "--progress", "--json", "build-collection", "list.txt", "--install", "--voices"])]
+    #[case::after(&["build-collection", "list.txt", "--install", "--voices", "-v", "--dry-run", "--progress", "--json"])]
+    #[case::run(&["run", "--voices", "--verbose", "--dry-run", "--progress", "--json"])]
     fn global_options_go_before_or_after_the_command(#[case] args: &[&str]) {
         let cli = parse(args).unwrap();
-        assert!(cli.verbose && cli.dry_run && cli.progress);
+        assert!(cli.verbose && cli.dry_run && cli.progress && cli.json);
+    }
+
+    #[rstest]
+    #[case::export_stdout(&["voices", "export", "-"], true)]
+    #[case::old_export_stdout(&["export-voices", "-"], true)]
+    #[case::export_file(&["voices", "export", "voices.zip"], false)]
+    #[case::voices(&["voices"], false)]
+    fn an_export_to_stdout_writes_stdout(#[case] args: &[&str], #[case] expected: bool) {
+        assert_eq!(writes_stdout(&parse(args).unwrap().command), expected);
     }
 
     #[test]

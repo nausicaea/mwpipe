@@ -125,8 +125,9 @@ plugins = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
 
 ### Estimate the time and the cost
 
-The log of the step gives the files, texts and characters for each source. A text can be the audio of many
-files, thus the TTS time depends on the texts and their characters, not on the files.
+The step writes its reports on stdout, and the log on stderr. The reports give the counts of the lines, the files
+and characters for each voice, and the files, texts and characters for each source. A text can be the audio of
+many files, thus the TTS time depends on the texts and their characters, not on the files.
 
 Each run measures the time of its texts (without the first text: the server can load the model then). If the run
 has at least 10 texts, the step saves the rate in `<state>/voices-rate.json`. The rate includes all servers of
@@ -134,28 +135,54 @@ the run. Then each run and each dry run with the same `model` estimates the hour
 the cache, in total and for each source:
 
 ```text
-I voices: rate: 0.40 s for each text + 2.1 s for each 100 characters (99 texts measured with tts)
-I voices: estimate: 50.4 hours for 33991 texts (7999430 characters) that are not in the cache
-I voices: estimate:   Morrowind.esm                   23.0 hours   15520 texts   3655210 characters
+voices: estimate of the time for the texts that are not in the cache
+rate: 0.40 s for each text + 2.1 s for each 100 characters (99 texts measured with tts)
+source         hours  texts  characters
+Morrowind.esm   23.0  15520     3655210
+Tribunal.esm     4.1   2702      641309
+(all sources)   50.4  33991     7999430
 ```
 
 To get the cost on a rented server:
 
 1. Set the servers that you will rent in `voices.toml`, and set `limit = 100` in `[lines]`.
 2. Run the step once. Its texts stay in the cache: the full run does not make them again.
-3. Do a dry run for each set of settings (for example `greetings_only = true` and `false`). Give the log to
-   `scripts/voices-cost.py` with the price for one hour of all the servers that you rent together:
+3. Do a dry run with `--json` for each set of settings (for example `greetings_only = true` and `false`). Give
+   the output to `scripts/voices-cost.py` with the price for one hour of all the servers that you rent together:
 
    ```sh
-   ./mwpipe.sh --dry-run voices 2>&1 | scripts/voices-cost.py 0.22
+   ./mwpipe.sh --dry-run --json voices | scripts/voices-cost.py 0.22
    ```
 
    The scripts in `scripts/` need Python 3.9 or later, and no other packages. On macOS, install Python with
    the Xcode Command Line Tools (`xcode-select --install`) if `python3 --version` does not work.
 
-The script writes each estimate line with the cost. The estimate is good only for the servers of the measured
-run: other servers, or a different `concurrency`, need a new test run. The rate is a fit of the measured texts,
-thus a small test run gives a less accurate estimate.
+The script writes the rate, and the hours and the cost for each source and in total. The estimate is good only
+for the servers of the measured run: other servers, or a different `concurrency`, need a new test run. The rate is
+a fit of the measured texts, thus a small test run gives a less accurate estimate.
+
+### The reports as JSON
+
+With `--json`, mwpipe writes no tables. At the end of the command, it writes one JSON object on stdout. The log
+stays on stderr. If the command stops with an error, mwpipe writes no JSON object. `--json` does not work with
+`voices export -`, because the export then writes the ZIP file on stdout.
+
+The object of the voices step has these fields in `voices` (a field is missing if the step has no data for it):
+
+| Field | Contents |
+| --- | --- |
+| `counts.lines` | The counts of the lines: `lines` (VoV can play them), `changed` (by mods), `no_speaker`, `elsewhere` (only for actors that are not in the game world or not in the cell of the line), `macros_skipped`, and `rank_files` (the files for a rank of the player). |
+| `counts.voices` | A list: `voice`, `files` and `characters` for each voice. |
+| `counts.sources` | A list: `source`, `files`, `texts` and `characters` for each source, in the order of the files. |
+| `counts.files`, `counts.texts` | The number of files and of texts. |
+| `counts.characters`, `counts.text_characters` | The characters of all files (a text with many files counts many times), and of all texts (each text counts one time). |
+| `skipped` | The files that the voice `skip` removes: race/sex (or `creature`) and the number of files. |
+| `macros` | A list of the text macros that have no value: `written`, `lines`, `example` and `skipped` (true if `skip_macros` lists the macro). |
+| `estimate.rate` | The measured rate: `model`, `servers`, `texts` (the measured texts), `seconds_per_text` and `seconds_per_character`. |
+| `estimate.hours`, `estimate.texts`, `estimate.characters` | The estimate for the texts that are not in the cache. |
+| `estimate.sources` | A list: `source`, `hours`, `texts` and `characters` for each source. |
+
+There is no `estimate` if all texts are in the cache, or if no run measured the rate of the model.
 
 The step takes a long time: a complete Morrowind collection has more than 50,000 texts, and a TTS model that
 clones voices can need many seconds for one text. Thus the defaults of `voices.toml` make a short first run:

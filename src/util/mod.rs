@@ -8,6 +8,7 @@ mod json_file;
 mod logging;
 mod paths;
 mod progress;
+mod report;
 mod text;
 mod url;
 
@@ -18,5 +19,6 @@ pub use json_file::*;
 pub use logging::*;
 pub use paths::*;
 pub use progress::*;
+pub use report::*;
 pub use text::*;
 pub use url::*;
