@@ -119,6 +119,17 @@ pub type Skipped = BTreeMap<String, usize>;
 /// character have the voice of the first ID (`cloning::merge_copies`).
 pub type ReferenceHashes = HashMap<String, (String, String)>;
 
+/// The name of a voice for the user: without the prefix `original:` of a cloned voice.
+fn voice_name(voice: &str) -> &str {
+    voice.strip_prefix(ORIGINAL).and_then(|v| v.strip_prefix(':')).unwrap_or(voice)
+}
+
+/// The voices in `[pronunciation]` that no job uses, for example because of a spelling error in the name.
+pub fn unused_dictionaries<'a>(cfg: &'a VoiceConfig, jobs: &IndexMap<Dir, Job>) -> Vec<&'a str> {
+    let used: HashSet<String> = jobs.values().map(|job| voice_name(&job.voice).to_lowercase()).collect();
+    cfg.pronunciation.voices().filter(|voice| !used.contains(*voice)).collect()
+}
+
 /// The jobs of a plan: a job for each target. Also return the voices that are missing, with the targets that
 /// need them: no entry in voices.toml, or `original` without voice files in the game. Also return the number of
 /// targets that the voice `skip` removes, for each race and sex (or "creature").
@@ -186,9 +197,11 @@ pub fn make_jobs(
         if text.is_empty() {
             continue;
         }
-        let key = cache_key(cfg, &key_voice, text);
+        // the dictionary depends on the voice: apply it for each job, last before the key
+        let text = cfg.pronunciation.apply(voice_name(&voice), text);
+        let key = cache_key(cfg, &key_voice, &text);
         let source = info.source.clone();
-        jobs.insert(target.clone(), Job { path: target.clone(), voice, text: text.clone(), key, source });
+        jobs.insert(target.clone(), Job { path: target.clone(), voice, text, key, source });
     }
     (jobs, missing, skipped, removed)
 }
@@ -448,6 +461,45 @@ mod tests {
         assert_eq!(jobs[0].key, cache_key(&cfg, "reference:h1", "Hello."));
         let missing: Vec<&str> = missing.keys().map(String::as_str).collect();
         assert_eq!(missing, ["mudcrab (original)"]);
+    }
+
+    /// The jobs of three lines with a cloned voice (dark elf/m) and a voice of the server (nm), as path, text, key.
+    fn jobs_with(pronunciation: &str) -> (Vec<(String, String, String)>, Vec<String>) {
+        let infos = vec![
+            line("1", &[("race", "nord"), ("sex", "m"), ("text", "Hail %God.")]),
+            line("2", &[("race", "nord"), ("sex", "m")]),
+            line("3", &[("race", "dark elf"), ("sex", "m"), ("text", "Hail Vivec.")]),
+        ];
+        let order = order(infos, &[]);
+        let cfg = cfg(&format!(
+            "[voices]\n\"nord/m\" = \"NM\"\n\"dark elf/m\" = \"original\"\n[macros]\n\"%God\" = \"Vivec\"\n{pronunciation}"
+        ));
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        let references = HashMap::from([("dark elf/m".to_string(), ("dark elf/m".to_string(), "h".to_string()))]);
+        let (jobs, _, _, _) = make_jobs(&plan, &order, &cfg, &references);
+        let mut found: Vec<_> = jobs.values().map(|j| (j.path.join("/"), j.text.clone(), j.key.clone())).collect();
+        found.sort();
+        (found, unused_dictionaries(&cfg, &jobs).into_iter().map(String::from).collect())
+    }
+
+    #[rstest]
+    #[case::global("[pronunciation.global]\nvivec = \"Vivvek\"\n", ["Hail Vivvek.", "Hail Vivvek.", "Hello."], &[])]
+    #[case::cloned_voice("[pronunciation.\"Dark Elf/m\"]\nvivec = \"Vivvek\"\n", ["Hail Vivvek.", "Hail Vivec.", "Hello."], &[])]
+    #[case::server_voice("[pronunciation.nm]\nvivec = \"Vivvek\"\n", ["Hail Vivec.", "Hail Vivvek.", "Hello."], &[])]
+    #[case::unused("[pronunciation.\"nord/m\"]\nvivec = \"Vivvek\"\n", ["Hail Vivec.", "Hail Vivec.", "Hello."], &["nord/m"])]
+    fn a_dictionary_changes_only_the_keys_of_the_changed_texts(
+        #[case] pronunciation: &str,
+        #[case] texts: [&str; 3],
+        #[case] unused: &[&str],
+    ) {
+        let (before, _) = jobs_with("");
+        let (after, found_unused) = jobs_with(pronunciation);
+        assert_eq!(after.iter().map(|(_, text, _)| text.as_str()).collect::<Vec<_>>(), texts);
+        for (old, new) in before.iter().zip(&after) {
+            assert_eq!(old.0, new.0);
+            assert_eq!(old.1 == new.1, old.2 == new.2, "{old:?} {new:?}");
+        }
+        assert_eq!(found_unused, unused);
     }
 
     #[test]

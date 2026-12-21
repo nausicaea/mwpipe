@@ -19,6 +19,7 @@ mod jobs;
 pub mod normalize;
 mod plan;
 pub mod preview;
+pub mod pronunciation;
 pub mod records;
 pub mod text;
 pub mod transfer;
@@ -32,7 +33,7 @@ use crate::util::{Result, file_name, game_path, resolve_ci, sorted_dir, walk_fil
 
 use records::read_load_order;
 
-pub use jobs::{ReferenceHashes, RemovedMacros, make_jobs, report, report_changed, report_macros};
+pub use jobs::{ReferenceHashes, RemovedMacros, make_jobs, report, report_changed, report_macros, unused_dictionaries};
 pub use plan::{Plan, plan, unknown_plugins};
 
 /// A directory below Sound/Vo/AIV, as lower-case parts. A target adds the info ID as the last part.

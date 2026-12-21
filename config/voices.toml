@@ -93,6 +93,17 @@ t_yok_duadri = "skip"
 "%CrimeGoldTurnIn" = "the"   # "Pay the gold to the court..."
 "%PCCrimeLevel" = "the"      # "Pay the court the gold..."
 
+# The pronunciation dictionary: a word or a group of words = its spelling in plain English (not IPA) for the TTS
+# service. Upper and lower case are the same, only whole words match, and a longer entry has priority. Do not use
+# hyphens in a spelling. A change makes again only the lines that it changes.
+[pronunciation.global]
+# "Seyda Neen" = "Sayda Neen"
+
+# The same for one voice: an entry replaces the global entry for the same words. The name is the name of the
+# voice in the report, without "original:" ("race/sex", an actor ID, or the name of a voice of your server).
+# [pronunciation."dark elf/m"]
+# "Seyda Neen" = "Sayda Neen"
+
 # The voice "original": mwpipe joins voiced lines of the game into one WAV clip (24 kHz, mono) for each voice,
 # with the words of the lines, and gives it to the TTS service.
 [cloning]

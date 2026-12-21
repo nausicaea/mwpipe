@@ -254,6 +254,33 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 
 A change of `model` makes all files again, because the model is part of the cache key.
 
+## Pronunciation
+
+A TTS model can say the names of the game incorrectly. Give it a different spelling in `config/voices.toml`:
+
+```toml
+[pronunciation.global]             # for all voices
+"Seyda Neen" = "Sayda Neen"
+
+[pronunciation."dark elf/m"]       # for one voice
+"Seyda Neen" = "Sayda Nayn"
+```
+
+- An entry is a word or a group of words, and its spelling. The spelling is plain English text, not IPA. Do not
+  use hyphens in a spelling, because a model can read a hyphen as a word break.
+- Upper and lower case are the same. Only whole words match: `Vivec` matches in "Vivec's", but not in "Vivecs". A
+  longer entry has priority ("Dagoth Ur" before "Dagoth"). The order of the entries is not important.
+- An entry for one voice replaces the global entry for the same words. The other global entries stay.
+- The name of a voice is the name in the report of the counts, without `original:`. For a cloned voice, this is
+  the race and sex (`dark elf/m`) or an actor ID (`vivec_god`). For a voice of your server, it is the name of
+  that voice, not the race and sex. The step logs a warning if no file uses a voice of `[pronunciation]`.
+- No voice can have the name `global`. The step stops with an error if a voice has this name.
+
+The step applies the dictionary last, after the text macros. The subtitles of the game do not change. A change of
+the dictionary makes again only the lines whose spoken text changes. Do a dry run first: the estimate gives the
+number of texts to make. To listen to an entry, use `voices preview` (see
+[Listen to one line or one character](#listen-to-one-line-or-one-character)).
+
 ## More TTS servers
 
 The step can use more than one TTS server at the same time, for example LocalAI on this computer and LocalAI on
