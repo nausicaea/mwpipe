@@ -153,10 +153,13 @@ VoV plays one file for each info ID. The file cannot know the text of a macro, f
 
 | Macro | Action |
 | --- | --- |
-| `%PCName` | Remove it, and remove the punctuation around it. "Greetings, %PCName." becomes "Greetings." |
+| `%PCName` | Replace with `"%PCName,"` of `[macros]` if a comma is next to it, else with `"%PCName"`. Without a value (the default), remove it and the commas next to it. "Greetings, %PCName." becomes "Greetings." |
 | `%PCRace`, `%PCClass`, `%PCRank`, `%PCNextRank`, `%NextPCRank` | Replace with a neutral word ("outlander", "friend") from a table in `voices.toml`. `%NextPCRank` has no default: it is in promotion lines ("You are now a %NextPCRank in ..."), where no general word fits. |
 | `%Name`, `%Race`, `%Class`, `%Faction`, `%Rank` | The display name (FNAM of the NPC, RACE, CLAS, FACT; the rank name of FACT) from the speaker. One speaker (an actor line or an actor directory): its values; `%Rank` is its rank in its faction (NPDT). Else: the race of the file, and the class and faction conditions of the line. Without a value, the word from the `[macros]` table (default: remove). |
 | `%Cell` and other macros | The word from the `[macros]` table (default: remove; `%Cell` becomes "here"). |
+
+After a replacement, the step corrects "a" or "an" before the value: the first letter of the value decides. If the
+value has an article of its own ("a higher rank"), the step removes the article of the text.
 
 The log lists each macro that the step removes, with the number of lines and an example line, so that the user
 can add a value to `[macros]`.

@@ -12,7 +12,8 @@ use crate::util::{Context, Result};
 use super::norm;
 use super::pronunciation::Pronunciation;
 
-/// The replacements for the text macros of the dialogue. "" removes the macro. `%PCName` is always removed.
+/// The replacements for the text macros of the dialogue. "" removes the macro. `%PCName` has no
+/// default: the step removes it if voices.toml gives no value for "%PCName," or "%PCName".
 pub const DEFAULT_MACROS: &[(&str, &str)] = &[
     ("pcrace", "outlander"),
     ("pcclass", "traveler"),
@@ -245,7 +246,7 @@ pub struct VoiceConfig {
     /// before all other rules. The white space of the texts is as `norm` gives it after `parse`.
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
-    /// Macro name without "%" -> replacement.
+    /// Macro name without "%" -> replacement. "pcname," is the name of the player next to a comma.
     #[serde(default)]
     pub macros: BTreeMap<String, String>,
     /// The spellings for all speakers and for each speaker.
@@ -441,7 +442,7 @@ mod tests {
         VoiceConfig::parse(
             "[tts]\nendpoint = \"http://x:8080/v1/\"\nmodel = \"kokoro\"\n\
              [voices]\ndefault = \"n\"\n\"Dark Elf/m\" = \"dm\"\ncreature = \"c\"\n\
-             T_Val_Imga = \"skip\"\n\"t_val_imga/m\" = \"im\"\n[actors]\nFargoth = \"f\"\n[macros]\n\"%PCRace\" = \"stranger\"\n",
+             T_Val_Imga = \"skip\"\n\"t_val_imga/m\" = \"im\"\n[actors]\nFargoth = \"f\"\n[macros]\n\"%PCRace\" = \"stranger\"\n\"%PCName,\" = \"friend\"\n",
         )
         .unwrap()
     }
@@ -452,6 +453,7 @@ mod tests {
         assert_eq!((cfg.tts.endpoint.as_str(), cfg.tts.model.as_str()), ("http://x:8080/v1", "kokoro"));
         assert_eq!(cfg.tts.concurrency, 1);
         assert_eq!((cfg.macros["pcrace"].as_str(), cfg.macros["cell"].as_str()), ("stranger", "here"));
+        assert_eq!((cfg.macros["pcname,"].as_str(), cfg.macros.get("pcname")), ("friend", None));
         assert!(cfg.lines.regenerate_changed);
     }
 
