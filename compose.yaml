@@ -22,6 +22,7 @@ services:
       MWPIPE_OVERRIDES: /config/overrides.json
       RAYON_NUM_THREADS: ${RAYON_NUM_THREADS:-}   # set to 1 if delta_plugin runs out of memory
       VOICE_CLONING_CONSENT: ${VOICE_CLONING_CONSENT:-}   # voices step: "yes" allows the voice "original"
+      VOICE_PREVIEW_DIR: /voice-preview           # `voices preview`: see the mount below
     volumes:
       - { type: bind, source: "${OPENMW_DATA_DIR}", target: "${OPENMW_DATA_DIR}" }
       - { type: bind, source: "${OPENMW_CONFIG_DIR}", target: "${OPENMW_CONFIG_DIR}" }
@@ -38,6 +39,8 @@ services:
       - { type: bind, source: "${TTS_REFERENCE_DIR:-./references}", target: /references }
       # Voices step, [cloning] designed_dir: the voices that you made with scripts/voice-designer.html
       - { type: bind, source: "${DESIGNED_VOICES_DIR:-./designed-voices}", target: /designed-voices, read_only: true }
+      # `voices preview` writes its files and index.html to this folder, and replaces the contents
+      - { type: bind, source: "${VOICE_PREVIEW_DIR:-./voice-preview}", target: /voice-preview }
     configs:
       - { source: overrides, target: /config/overrides.json }
       - { source: lumenaire, target: /config/lumenaire.toml }

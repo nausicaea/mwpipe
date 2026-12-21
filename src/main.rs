@@ -44,6 +44,7 @@ use crate::publish::{BuildOptions, build_collection};
 use crate::settings::{PathOptions, Settings, read_api_key};
 use crate::tools::SystemRunner;
 use crate::util::{Context, Error, Reports, Result, file_stem, init_logging};
+use crate::voices::preview::Filter;
 
 const EPILOG: &str = "These environment variables are equivalent to the path flags: OPENMW_DATA_DIR, OPENMW_CONFIG_DIR, \
     OPENMW_CONFIG, MORROWIND_DATA_FILES, MODS_DIR, DOWNLOADS_DIR, GENERATED_DIR, MWPIPE_CACHE_DIR, MWPIPE_STATE_DIR, \
@@ -241,9 +242,35 @@ enum VoicesCommand {
     /// copy the changed files to GeneratedVoices/ again. Use it one time for the files of mwpipe 1.18 and
     /// earlier. This command does not use a TTS service
     Normalize,
+    /// make the files of one line or one character, and write them with an index.html to the folder
+    /// VOICE_PREVIEW_DIR (default: ./voice-preview). This command replaces the contents of the folder. It does not
+    /// change GeneratedVoices/. The files stay in the cache for 'voices generate'. With --dry-run, it only shows
+    /// the texts
+    Preview(PreviewArgs),
     /// remove all LocalAI voice profiles that the key of mwpipe can see on the servers of [tts] in voices.toml,
     /// also the profiles that mwpipe did not make. The next 'voices generate' makes the profiles again
     PurgeProfiles,
+}
+
+/// The arguments of `voices preview`: one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[group(required = true, multiple = false)]
+struct PreviewArgs {
+    /// the info ID of a dialogue line: make all files of this line
+    #[arg(long, value_name = "INFO_ID")]
+    line: Option<String>,
+    /// the ID of an NPC or a creature: make the files that only this character uses
+    #[arg(long, value_name = "ACTOR_ID")]
+    actor: Option<String>,
+}
+
+impl PreviewArgs {
+    fn filter(self) -> Filter {
+        match (self.line, self.actor) {
+            (Some(line), _) => Filter::Line(line),
+            (None, actor) => Filter::Actor(actor.unwrap_or_default()), // clap requires one of them
+        }
+    }
 }
 
 /// The arguments of `run`.
@@ -428,6 +455,9 @@ fn run(cli: Cli, reports: &mut Reports) -> Result<()> {
         Command::Voices { command: Some(VoicesCommand::Import { file }) } | Command::ImportVoices { file } => {
             Workspace::new(settings, Options::default())?.import_voices(reports, &file)
         }
+        Command::Voices { command: Some(VoicesCommand::Preview(args)) } => {
+            Workspace::new(settings, Options::default())?.preview_voices(reports, &args.filter())
+        }
         Command::Voices { command: Some(VoicesCommand::PurgeProfiles) } => {
             Workspace::new(settings, Options::default())?.purge_voice_profiles()
         }
@@ -591,6 +621,25 @@ mod tests {
     fn voices_generates_by_default(#[case] args: &[&str], #[case] expected: Option<VoicesCommand>) {
         let Command::Voices { command } = parse(args).unwrap().command else { panic!("not voices") };
         assert_eq!(command, expected);
+    }
+
+    #[rstest]
+    #[case::line(&["voices", "preview", "--line", "123"], Some(Filter::Line("123".into())))]
+    #[case::actor(&["--dry-run", "voices", "preview", "--actor", "fargoth"], Some(Filter::Actor("fargoth".into())))]
+    #[case::nothing(&["voices", "preview"], None)]
+    #[case::both(&["voices", "preview", "--line", "1", "--actor", "a"], None)]
+    fn voices_preview_takes_one_filter(#[case] args: &[&str], #[case] expected: Option<Filter>) {
+        let filter = match parse(args) {
+            Ok(Cli { command: Command::Voices { command: Some(VoicesCommand::Preview(args)) }, .. }) => {
+                Some(args.filter())
+            }
+            Ok(_) => panic!("not voices preview"),
+            Err(err) => {
+                assert_eq!(err.exit_code(), 2);
+                None
+            }
+        };
+        assert_eq!(filter, expected);
     }
 
     #[rstest]

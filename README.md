@@ -214,6 +214,7 @@ differently.
 | --- | --- |
 | Nexus API key | `--api-key-file`, `NEXUS_API_KEY_FILE`, Docker secret `/run/secrets/nexus_api_key`, `NEXUS_API_KEY`, `--api-key-stdin`, prompt |
 | TTS API key (voices step, optional) | `TTS_API_KEY_FILE`, Docker secret `/run/secrets/tts_api_key`, `TTS_API_KEY`. No key is not an error. |
+| Folder of `voices preview` | `VOICE_PREVIEW_DIR` in `.env` (default `./voice-preview`). Each command replaces its contents. |
 | Consent to clone the game voices (voices step) | `VOICE_CLONING_CONSENT=yes` in `.env`. Without it, the voice `original` stops the step. |
 | Collection | positional argument, `MWPIPE_COLLECTION`, last fetched collection |
 | Paths | flags (`--data-dir`, `--openmw-cfg`, ...) have priority over environment variables (`OPENMW_DATA_DIR`, `OPENMW_CONFIG_DIR`, `OPENMW_CONFIG`, `MORROWIND_DATA_FILES`, `MODS_DIR`, `GENERATED_DIR`, `DOWNLOADS_DIR`, `MWPIPE_CACHE_DIR`, `MWPIPE_STATE_DIR`, `MWPIPE_CONFIG_DIR`) |
@@ -278,6 +279,13 @@ mwpipe distributes no audio and no voices: your own TTS service makes the files 
 The step needs VoV in the collection, a TTS server and `config/voices.toml`. The
 [voices guide](docs/voices-guide.md) gives the requirements, the settings, more TTS servers, the cloned
 voices of the game, and the export and import of the voice files.
+
+To listen to one line or one character before a long run, use `voices preview`. It writes the files and an
+`index.html` with audio players to `./voice-preview` (set `VOICE_PREVIEW_DIR` in `.env` for a different folder):
+
+```sh
+./mwpipe.sh voices preview --actor fargoth
+```
 
 ## Layout
 

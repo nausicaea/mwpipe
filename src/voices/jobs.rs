@@ -43,6 +43,14 @@ pub struct RemovedMacro {
 /// Lower-case macro name (without `%`) -> its use.
 pub type RemovedMacros = BTreeMap<String, RemovedMacro>;
 
+/// The NPC that says the line of a target, if it is only one: the actor of the line, or of an actor directory.
+pub(super) fn speaker<'a>(info: &Info, directory: &[String], order: &'a LoadOrder) -> Option<&'a Npc> {
+    order.npcs.get(&info.actor).or_else(|| match directory {
+        [first, _, actor, ..] if first != "creature" => order.npcs.get(actor),
+        _ => None,
+    })
+}
+
 /// The macros that the speaker of a target gives: one NPC (a line for one actor, or an actor directory), or else
 /// the race of the directory and the conditions of the line. The values are the display names of the game.
 ///
@@ -154,11 +162,8 @@ pub fn make_jobs(
         } else {
             (voice.clone(), voice.clone())
         };
-        let speaker = order.npcs.get(&info.actor).or_else(|| match directory {
-            [first, _, actor, ..] if first != "creature" => order.npcs.get(actor),
-            _ => None,
-        });
-        let values = speaker_macros(info, directory, speaker, &order.names, cfg.lines.player_ranks);
+        let values =
+            speaker_macros(info, directory, speaker(info, directory, order), &order.names, cfg.lines.player_ranks);
         let text = texts.entry((info.id.clone(), values)).or_insert_with_key(|(_, values)| {
             let prepared = text::prepare_text(&info.text, values, &cfg.macros);
             let mut skip = false;

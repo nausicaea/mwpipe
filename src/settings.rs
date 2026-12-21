@@ -99,17 +99,18 @@ pub struct PathOptions {
 /// The paths and options of one run. Use `from_options` to build it from the flags and the environment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub openmw_cfg: PathBuf,     // the openmw.cfg that OpenMW (and every tool) reads
-    pub data_dir: PathBuf,       // root of everything mwpipe writes
-    pub morrowind_data: PathBuf, // vanilla "Data Files" (Morrowind.esm, Morrowind.bsa, ...)
-    pub morrowind_ini: PathBuf,  // used to import fallback= values when openmw.cfg has none
-    pub mods_dir: PathBuf,       // extracted mods, one directory per mod
-    pub generated_dir: PathBuf,  // delta merge, groundcover, light fixes
-    pub cache_dir: PathBuf,      // disposable: downloads, hashes, mlox rules, scratch space
-    pub state_dir: PathBuf,      // collections, install manifest, cfg backups, builds
-    pub config_dir: PathBuf,     // overrides.json, lumenaire.toml
-    pub downloads_dir: PathBuf,  // archive cache (default: <cache>/downloads); drop manual downloads here
-    pub overrides_file: PathBuf, // optional per-mod tweaks, see README
+    pub openmw_cfg: PathBuf,        // the openmw.cfg that OpenMW (and every tool) reads
+    pub data_dir: PathBuf,          // root of everything mwpipe writes
+    pub morrowind_data: PathBuf,    // vanilla "Data Files" (Morrowind.esm, Morrowind.bsa, ...)
+    pub morrowind_ini: PathBuf,     // used to import fallback= values when openmw.cfg has none
+    pub mods_dir: PathBuf,          // extracted mods, one directory per mod
+    pub generated_dir: PathBuf,     // delta merge, groundcover, light fixes
+    pub cache_dir: PathBuf,         // disposable: downloads, hashes, mlox rules, scratch space
+    pub state_dir: PathBuf,         // collections, install manifest, cfg backups, builds
+    pub config_dir: PathBuf,        // overrides.json, lumenaire.toml
+    pub downloads_dir: PathBuf,     // archive cache (default: <cache>/downloads); drop manual downloads here
+    pub overrides_file: PathBuf,    // optional per-mod tweaks, see README
+    pub voice_preview_dir: PathBuf, // the files and index.html of `voices preview`
     pub dry_run: bool,
     pub extract_limit: u64, // bytes: the maximum extracted size of one archive
 }
@@ -142,6 +143,7 @@ impl Settings {
             state_dir: pick(&args.state_dir, "MWPIPE_STATE_DIR", defaults.state),
             downloads_dir: pick(&args.downloads_dir, "DOWNLOADS_DIR", cache_dir.join("downloads")),
             overrides_file: env_path("MWPIPE_OVERRIDES").unwrap_or_else(|| config_dir.join("overrides.json")),
+            voice_preview_dir: env_path("VOICE_PREVIEW_DIR").unwrap_or_else(|| PathBuf::from("voice-preview")),
             morrowind_data,
             cache_dir,
             config_dir,

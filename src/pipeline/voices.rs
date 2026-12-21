@@ -26,6 +26,7 @@ use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 use super::Workspace;
 use super::plugins::plugins_by_name;
 
+mod preview;
 mod references;
 
 use references::{reference_hashes, references};
@@ -38,10 +39,16 @@ const RATE: &str = "voices-rate.json";
 
 impl Workspace {
     pub fn voices(&self, reports: &mut Reports) -> Result<()> {
+        let (tts, cloner, consent) = self.http_services()?;
+        self.voices_with(reports, &tts, &cloner, consent)
+    }
+
+    /// The clients for the servers of voices.toml, and the consent of the user (see `Services`).
+    fn http_services(&self) -> Result<(HttpTts, HttpCloner, bool)> {
         let (_, keys) = self.voice_settings()?;
         let cloner = HttpCloner::new(keys.clone(), self.settings.state_dir.join(PROFILES));
         let consent = cloning::consent_given(std::env::var(CONSENT_VAR).ok().as_deref());
-        self.voices_with(reports, &HttpTts::new(keys), &cloner, consent)
+        Ok((HttpTts::new(keys), cloner, consent))
     }
 
     /// Set the peak of the files in the cache to −1 dBFS one time, and copy the changed files to the voices
@@ -174,8 +181,7 @@ impl Workspace {
     fn make_voices(&self, reports: &mut Reports, services: Option<Services>) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
-        let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| !d.starts_with(&out_dir)).cloned().collect();
-        check_vov(&cfg, &data_dirs)?;
+        let data_dirs = self.game_dirs(&cfg)?;
         let inputs = self.voice_jobs(reports, &cfg, &data_dirs)?;
         let rate_file = self.settings.state_dir.join(RATE);
         if self.settings.dry_run {
@@ -218,9 +224,27 @@ impl Workspace {
         Ok(())
     }
 
+    /// The data directories without the output of the voices step. Stop if none has VoV.
+    fn game_dirs(&self, cfg: &OpenMWConfig) -> Result<Vec<PathBuf>> {
+        let out_dir = self.settings.voices_dir();
+        let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| !d.starts_with(&out_dir)).cloned().collect();
+        check_vov(cfg, &data_dirs)?;
+        Ok(data_dirs)
+    }
+
     /// Read the plugins of the load order and the references, and calculate the files to make. Stop if
     /// voices.toml gives no voice for some files.
     fn voice_jobs(&self, reports: &mut Reports, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Inputs> {
+        let scan = self.scan_voices(cfg, data_dirs)?;
+        let (jobs, removed) = scan.jobs(reports)?;
+        voices::report(reports, &scan.plan, &jobs);
+        voices::report_changed(reports, &scan.plan);
+        voices::report_macros(reports, &removed);
+        Ok(self.inputs(scan, jobs))
+    }
+
+    /// Read the plugins of the load order and the references, and calculate the plan.
+    fn scan_voices(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Scan> {
         let mut vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
         let available = plugins_by_name(data_dirs);
         let plugins: Vec<PathBuf> = cfg
@@ -241,7 +265,31 @@ impl Workspace {
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
-        let (jobs, mut missing, skipped, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
+        Ok(Scan { vcfg, references, hashes, order, plan })
+    }
+
+    /// The jobs of a scan, with the settings and the references that make them.
+    fn inputs(&self, scan: Scan, jobs: IndexMap<voices::Dir, Job>) -> Inputs {
+        Inputs { vcfg: scan.vcfg, references: scan.references, jobs, cache: self.settings.cache_dir.join("voices") }
+    }
+}
+
+/// The load order, the settings with the voices of the references, and the plan of the files.
+struct Scan {
+    vcfg: VoiceConfig,
+    /// The reference clips of the voice `original`, by reference name.
+    references: BTreeMap<String, Reference>,
+    hashes: voices::ReferenceHashes,
+    order: LoadOrder,
+    plan: voices::Plan,
+}
+
+impl Scan {
+    /// The jobs of the plan, and the text macros that have no value. Stop if voices.toml gives no voice for some
+    /// files.
+    fn jobs(&self, reports: &mut Reports) -> Result<(IndexMap<voices::Dir, Job>, voices::RemovedMacros)> {
+        let (jobs, mut missing, skipped, removed) =
+            voices::make_jobs(&self.plan, &self.order, &self.vcfg, &self.hashes);
         report_skipped(reports, &skipped);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
@@ -250,10 +298,7 @@ impl Workspace {
             );
         }
         check_missing(&missing)?;
-        voices::report(reports, &plan, &jobs);
-        voices::report_changed(reports, &plan);
-        voices::report_macros(reports, &removed);
-        Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
+        Ok((jobs, removed))
     }
 }
 
@@ -559,10 +604,10 @@ mod tests {
 
     /// The tests make all lines, not only the greetings of the defaults.
     const LINES: &str = "[lines]\ngreetings_only = false\nplayer_ranks = true\n";
-    const CONFIG: &str = "[lines]\ngreetings_only = false\nplayer_ranks = true\n[tts]\nendpoint = \"http://tts/v1\"\n[voices]\ndefault = \"n\"\n";
+    pub(super) const CONFIG: &str = "[lines]\ngreetings_only = false\nplayer_ranks = true\n[tts]\nendpoint = \"http://tts/v1\"\n[voices]\ndefault = \"n\"\n";
 
     /// Morrowind.esm with lines 1 and 2, VoV with files for both, and a mod that changes line 2 and adds line 3.
-    fn setup(dir: &Path) -> Settings {
+    pub(super) fn setup(dir: &Path) -> Settings {
         let s = settings(dir);
         s.ensure_dirs().unwrap();
         touch(&s.config_dir.join("voices.toml"), CONFIG.as_bytes());
@@ -600,7 +645,7 @@ mod tests {
         cfg.save(&s.openmw_cfg, None).unwrap();
     }
 
-    fn run(s: &Settings, tts: &FakeTts) -> Result<()> {
+    pub(super) fn run(s: &Settings, tts: &FakeTts) -> Result<()> {
         run_with(s, tts, &FakeCloner::default(), true)
     }
 
@@ -610,7 +655,7 @@ mod tests {
     }
 
     /// The files of the voices step below Sound/Vo/AIV, for all sources, sorted.
-    fn output(s: &Settings) -> Vec<(String, String)> {
+    pub(super) fn output(s: &Settings) -> Vec<(String, String)> {
         let mut files: Vec<(String, String)> = output_dirs(&s.voices_dir())
             .iter()
             .flat_map(|dir| {

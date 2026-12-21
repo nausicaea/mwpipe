@@ -2,6 +2,7 @@
 designed-voices/*
 secrets/
 references/
+voice-preview/
 /target/
 .DS_Store
 __pycache__/

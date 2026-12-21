@@ -35,6 +35,7 @@ docker compose --profile tts up -d localai       # optional: the example LocalAI
 ./mwpipe.sh voices                               # make the files (the same as 'voices generate')
 ./mwpipe.sh voices --progress                    # ... with a progress bar
 ./mwpipe.sh --detach voices                      # ... in the background (-d); the command shows the log command
+./mwpipe.sh voices preview --actor fargoth       # make the files of one character, to listen to them
 ./mwpipe.sh voices normalize                     # set the peak of the files of mwpipe 1.18 and earlier
 ./mwpipe.sh voices purge-profiles                # remove all LocalAI voice profiles of the key of mwpipe
 ```
@@ -103,6 +104,33 @@ directories of the sources, and replaces the `data=` entry. It copies the files 
 Up to mwpipe 1.11, the directory of a source had the name of the plugin (`GeneratedVoices/Morrowind.esm/`). plox
 and gocoverify took these `data=` entries for plugins. The next `run`, `voices` or `voices import` adds `.voices`
 to the names of these directories and changes the `data=` entries.
+
+### Listen to one line or one character
+
+Use `voices preview` to examine a voice or a text rule before a long run. The command makes the files of one line
+or of one character:
+
+```sh
+./mwpipe.sh --dry-run voices preview --line 1234567890   # show the texts, make no file
+./mwpipe.sh voices preview --line 1234567890             # all files of the line with this info ID
+./mwpipe.sh voices preview --actor fargoth               # the files that only this NPC or creature uses
+```
+
+Then open `voice-preview/index.html` in a browser. For each file, the page shows the speaker, the voice, the text
+and an audio player. The page needs no web server.
+
+- The command uses the same plan, text rules, servers and cache as the step. Thus it makes only the files that
+  the step makes. For example, with `greetings_only = true` it makes only greetings, and it makes no file for a
+  line that has a file of VoV. The command stops with an error if there is no file to make.
+- With `--actor`, the command makes the lines with a condition for this character, and the files of its own
+  voice (an entry in `[actors]`, or a character with a cloned voice of its own). All other lines of the character
+  use the files of its race and sex. Use `--line` for these.
+- The command does not write to `GeneratedVoices/`, and it does not change `openmw.cfg` or the manifest. The files
+  stay in the cache, thus the next `voices generate` does not send them to the server again.
+- The files go to `./voice-preview` next to `mwpipe.sh`. Set `VOICE_PREVIEW_DIR` in `.env` for a different folder.
+- Each command replaces the page and the MP3 files of the folder. If the folder has files, but no page of
+  `voices preview`, the command stops and removes nothing.
+- `limit` in `[lines]` also applies. The page shows "no audio" for a file that the command did not make.
 
 ### Make the lines of some plugins first
 
@@ -196,6 +224,7 @@ The object of the voices step has these fields in `voices` (a field is missing i
 | `changed` | Only with `--show-modifications`: a list of the lines whose text a mod changed: `id` (the info ID), `source`, `old` and `new` (the texts). |
 | `skipped` | The files that the voice `skip` removes: race/sex (or `creature`) and the number of files. |
 | `macros` | A list of the text macros that have no value: `written`, `lines`, `example` and `skipped` (true if `skip_macros` lists the macro). |
+| `preview` | Only for `voices preview`: a list of its files: `path` (below `Sound/Vo/AIV`), `speaker`, `voice`, `text`, and `file` (the name in the folder, or null without audio or in a dry run). |
 | `estimate.rate` | The measured rate: `model`, `servers`, `texts` (the measured texts), `seconds_per_text` and `seconds_per_character`. |
 | `estimate.hours`, `estimate.texts`, `estimate.characters` | The estimate for the texts that are not in the cache. |
 | `estimate.sources` | A list: `source`, `hours`, `texts` and `characters` for each source. |
