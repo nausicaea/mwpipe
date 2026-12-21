@@ -218,16 +218,14 @@ pub fn run_collection(
     options: Options,
     client: Rc<dyn Nexus>,
     runner: Rc<dyn Runner>,
-    reports: Rc<Reports>,
+    reports: &mut Reports,
     current: &Current,
     steps: &[Step],
 ) -> Result<Workspace> {
-    let mut pipe = Pipeline::new(settings, options)?
-        .with_client(Box::new(move || Ok(client.clone())))
-        .with_runner(runner)
-        .with_reports(reports);
+    let mut pipe =
+        Pipeline::new(settings, options)?.with_client(Box::new(move || Ok(client.clone()))).with_runner(runner);
     save_json(&pipe.ws.current_file, current)?;
-    pipe.run(steps, None)?;
+    pipe.run(steps, None, reports)?;
     Ok(pipe.ws)
 }
 
@@ -238,8 +236,6 @@ pub struct Workspace {
     pub options: Options,
     pub overrides: Overrides,
     runner: Rc<dyn Runner>,
-    /// The reports of the command (tables on stdout, or `--json`).
-    pub reports: Rc<Reports>,
     pub current_file: PathBuf,
     pub manifest_file: PathBuf,
 }
@@ -272,11 +268,6 @@ impl Pipeline {
         self
     }
 
-    pub fn with_reports(mut self, reports: Rc<Reports>) -> Self {
-        self.ws = self.ws.with_reports(reports);
-        self
-    }
-
     fn client(&mut self) -> Result<Rc<dyn Nexus>> {
         if let Some(client) = &self.client {
             return Ok(client.clone());
@@ -295,7 +286,8 @@ impl Pipeline {
 
     // -- driver ------------------------------------------------------------------------------------
 
-    pub fn run(&mut self, steps: &[Step], reference: Option<&CollectionRef>) -> Result<()> {
+    /// Run `steps`. The steps write their reports to `reports` (tables on stdout, or `--json`).
+    pub fn run(&mut self, steps: &[Step], reference: Option<&CollectionRef>, reports: &mut Reports) -> Result<()> {
         self.ws.settings.ensure_dirs()?;
         self.ws.check_installation(steps)?;
         let mut stripped = false;
@@ -318,8 +310,8 @@ impl Pipeline {
                 Step::Delta => self.ws.delta()?,
                 Step::Groundcover => self.ws.groundcover()?,
                 Step::Lightfix => self.ws.lightfix()?,
-                Step::Voices => self.ws.voices()?,
-                Step::Textures => self.ws.textures()?,
+                Step::Voices => self.ws.voices(reports)?,
+                Step::Textures => self.ws.textures(reports)?,
             }
         }
         Ok(())
@@ -335,13 +327,7 @@ impl Workspace {
             settings,
             options,
             runner: Rc::new(SystemRunner),
-            reports: Rc::default(),
         })
-    }
-
-    pub fn with_reports(mut self, reports: Rc<Reports>) -> Self {
-        self.reports = reports;
-        self
     }
 
     pub fn current(&self) -> Result<Current> {

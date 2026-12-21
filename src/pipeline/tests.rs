@@ -5,7 +5,7 @@ use super::*;
 use crate::openmw_cfg::quote;
 use crate::testutil::dir;
 use crate::testutil::tes3;
-use crate::testutil::{FakeClient, make_zip, pipeline, settings, strings, touch, write_json};
+use crate::testutil::{FakeClient, make_zip, no_reports, pipeline, settings, strings, touch, write_json};
 use crate::tools;
 use crate::tools::tests::FnRunner;
 use crate::util::{file_name, md5sum};
@@ -141,10 +141,10 @@ fn configure_stops_without_morrowind_esm(dir: TempDir) {
 fn run_checks_the_installation_first(dir: TempDir) {
     let mut pipe = pipeline(dir.path(), Options::default());
     // configure needs Morrowind.esm: stop before the long steps start (download would fail: no collection)
-    let err = pipe.run(&[Step::Download, Step::Configure], None).unwrap_err();
+    let err = pipe.run(&[Step::Download, Step::Configure], None, &mut no_reports()).unwrap_err();
     assert!(err.to_string().contains("Morrowind.esm is not in"), "{err}");
     // without configure, it is only a warning
-    let (result, logs) = crate::util::capture_logs(|| pipe.run(&[Step::Download], None));
+    let (result, logs) = crate::util::capture_logs(|| pipe.run(&[Step::Download], None, &mut no_reports()));
     assert!(result.unwrap_err().to_string().contains("No collection is fetched yet"));
     assert!(logs[0].1.contains("Morrowind.esm is not in"));
 
@@ -197,7 +197,9 @@ fn full_offline(dir: TempDir) {
     );
 
     let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
-    crate::util::capture_logs(|| pipe.run(&[Step::Download, Step::Install, Step::Configure], None)).0.unwrap();
+    crate::util::capture_logs(|| pipe.run(&[Step::Download, Step::Install, Step::Configure], None, &mut no_reports()))
+        .0
+        .unwrap();
     let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
     // the collection lists scripts.omwscripts as disabled, so it is not appended like other Lua plugins
     assert_eq!(cfg.content, ["Morrowind.esm", "Tribunal.esm", "ModA.esp"]);
@@ -240,8 +242,8 @@ fn full_offline(dir: TempDir) {
     let post = Step::POSTPROCESS;
     let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner.clone());
     crate::util::capture_logs(|| {
-        pipe.run(&post, None).unwrap();
-        pipe.run(&post, None).unwrap(); // idempotent re-run
+        pipe.run(&post, None, &mut no_reports()).unwrap();
+        pipe.run(&post, None, &mut no_reports()).unwrap(); // idempotent re-run
     });
     assert!(!runner.names().contains(&"plox".to_string())); // the collection's load order is trusted by default
     assert_eq!(runner.names().iter().filter(|n| *n == "lumenaire").count(), 2);
@@ -254,7 +256,7 @@ fn full_offline(dir: TempDir) {
     // --sort plox: plox runs (here it reverses the order) and generated plugins stay last.
     let opts = Options { sort_mode: SortMode::Plox, ..Options::default() };
     let mut pipe = Pipeline::new(s.clone(), opts).unwrap().with_runner(runner.clone());
-    crate::util::capture_logs(|| pipe.run(&post, None)).0.unwrap();
+    crate::util::capture_logs(|| pipe.run(&post, None, &mut no_reports())).0.unwrap();
     assert!(runner.names().contains(&"plox".to_string()));
     let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
     assert_eq!(cfg.content[0], "ModA.esp");
@@ -312,7 +314,7 @@ fn groundcover_tool_gets_no_userdata_token(dir: TempDir) {
         Ok(())
     }));
     let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner);
-    crate::util::capture_logs(|| pipe.run(&[Step::Groundcover], None)).0.unwrap();
+    crate::util::capture_logs(|| pipe.run(&[Step::Groundcover], None, &mut no_reports())).0.unwrap();
     let first = seen.borrow()[0].clone();
     assert!(!first.contains("?userdata?"));
     assert!(first.contains(&format!("data-local={}", quote(&s.data_dir.join("data").display().to_string()))));
@@ -366,7 +368,7 @@ fn textures_step_reports_and_writes_list(dir: TempDir) {
     cfg.data = vec![s.morrowind_data.clone(), module, s.generated_dir.clone()];
     cfg.save(&s.openmw_cfg, Some(&s.state_dir.join("backups"))).unwrap();
     let (result, out) = crate::testutil::capture_reports(false, |r| {
-        Pipeline::new(s.clone(), Options::default()).unwrap().with_reports(r.clone()).ws.textures()
+        Pipeline::new(s.clone(), Options::default()).unwrap().ws.textures(r)
     });
     result.unwrap();
     assert!(out.lines().any(|l| l.starts_with("000 Facelift") && l.contains(" 1  bh/bh_fp_hair")), "{out}");

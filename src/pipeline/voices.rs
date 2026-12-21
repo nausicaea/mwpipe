@@ -37,11 +37,11 @@ const MANIFEST: &str = "voices.json";
 const RATE: &str = "voices-rate.json";
 
 impl Workspace {
-    pub fn voices(&self) -> Result<()> {
+    pub fn voices(&self, reports: &mut Reports) -> Result<()> {
         let (_, keys) = self.voice_settings()?;
         let cloner = HttpCloner::new(keys.clone(), self.settings.state_dir.join(PROFILES));
         let consent = cloning::consent_given(std::env::var(CONSENT_VAR).ok().as_deref());
-        self.voices_with(&HttpTts::new(keys), &cloner, consent)
+        self.voices_with(reports, &HttpTts::new(keys), &cloner, consent)
     }
 
     /// Set the peak of the files in the cache to −1 dBFS one time, and copy the changed files to the voices
@@ -92,8 +92,14 @@ impl Workspace {
     }
 
     /// `consent`: the user allows mwpipe to give clips of the game voices to the TTS service, to clone them.
-    pub(super) fn voices_with(&self, tts: &dyn Tts, cloner: &dyn Cloner, consent: bool) -> Result<()> {
-        self.make_voices(Some(Services { tts, cloner, consent }))
+    pub(super) fn voices_with(
+        &self,
+        reports: &mut Reports,
+        tts: &dyn Tts,
+        cloner: &dyn Cloner,
+        consent: bool,
+    ) -> Result<()> {
+        self.make_voices(reports, Some(Services { tts, cloner, consent }))
     }
 
     /// Write the generated voices to a ZIP file (`-`: stdout), for `voices import` on another computer.
@@ -129,7 +135,7 @@ impl Workspace {
 
     /// Put the voices of a ZIP file of `voices export` (`-`: stdin) into the cache. Then put the files of the
     /// cache into the voices directory, as the voices step does, but make no new files.
-    pub fn import_voices(&self, source: &str) -> Result<()> {
+    pub fn import_voices(&self, reports: &mut Reports, source: &str) -> Result<()> {
         self.settings.ensure_dirs()?;
         let limit = self.settings.extract_limit;
         let file = if source == STDIO {
@@ -161,22 +167,22 @@ impl Workspace {
                 config.display()
             );
         }
-        self.make_voices(None)
+        self.make_voices(reports, None)
     }
 
     /// The voices step. `services: None`: make no new files, use only the files in the cache.
-    fn make_voices(&self, services: Option<Services>) -> Result<()> {
+    fn make_voices(&self, reports: &mut Reports, services: Option<Services>) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs: Vec<PathBuf> = cfg.data.iter().filter(|d| !d.starts_with(&out_dir)).cloned().collect();
         check_vov(&cfg, &data_dirs)?;
-        let inputs = self.voice_jobs(&cfg, &data_dirs)?;
+        let inputs = self.voice_jobs(reports, &cfg, &data_dirs)?;
         let rate_file = self.settings.state_dir.join(RATE);
         if self.settings.dry_run {
             if services.is_some() {
                 let selection = voices::generate::select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
                 log::info!("[dry-run] voices: would make {}", selection.describe(&inputs.jobs));
-                inputs.estimate(&self.reports, Rate::load(&rate_file)?.as_ref());
+                inputs.estimate(reports, Rate::load(&rate_file)?.as_ref());
             }
             log::info!("[dry-run] voices: no files generated");
             return Ok(());
@@ -195,7 +201,7 @@ impl Workspace {
                     }
                     None => Rate::load(&rate_file)?,
                 };
-                inputs.estimate(&self.reports, rate.as_ref());
+                inputs.estimate(reports, rate.as_ref());
                 failed
             }
             None => Vec::new(),
@@ -214,7 +220,7 @@ impl Workspace {
 
     /// Read the plugins of the load order and the references, and calculate the files to make. Stop if
     /// voices.toml gives no voice for some files.
-    fn voice_jobs(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Inputs> {
+    fn voice_jobs(&self, reports: &mut Reports, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Inputs> {
         let mut vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
         let available = plugins_by_name(data_dirs);
         let plugins: Vec<PathBuf> = cfg
@@ -236,7 +242,7 @@ impl Workspace {
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
         let (jobs, mut missing, skipped, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
-        report_skipped(&self.reports, &skipped);
+        report_skipped(reports, &skipped);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
                 "voices: {} creature lines skipped (set 'creature' in [voices], or the creature in [actors])",
@@ -244,8 +250,8 @@ impl Workspace {
             );
         }
         check_missing(&missing)?;
-        voices::report(&self.reports, &plan, &jobs);
-        voices::report_macros(&self.reports, &removed);
+        voices::report(reports, &plan, &jobs);
+        voices::report_macros(reports, &removed);
         Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
     }
 }
@@ -267,7 +273,7 @@ fn check_plugins(order: &LoadOrder, vcfg: &VoiceConfig) -> Result<()> {
 }
 
 /// Report the files that the voice `skip` removes, for each race and sex.
-fn report_skipped(reports: &Reports, skipped: &BTreeMap<String, usize>) {
+fn report_skipped(reports: &mut Reports, skipped: &BTreeMap<String, usize>) {
     if skipped.is_empty() {
         return;
     }
@@ -327,7 +333,7 @@ struct Inputs {
 
 impl Inputs {
     /// Log the estimated time of the texts that are not in the cache.
-    fn estimate(&self, reports: &Reports, rate: Option<&Rate>) {
+    fn estimate(&self, reports: &mut Reports, rate: Option<&Rate>) {
         let todo: Vec<&Job> = pending(&self.jobs, &self.cache).into_values().collect();
         estimate::report(reports, rate, &self.vcfg.tts.model, &todo);
     }
@@ -517,7 +523,7 @@ mod tests {
     use crate::openmw_cfg::OpenMWConfig;
     use crate::pipeline::{Manifest, Options, Pipeline, Step};
     use crate::settings::Settings;
-    use crate::testutil::capture_reports;
+    use crate::testutil::{capture_reports, no_reports};
     use crate::testutil::{dir, settings, touch};
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
@@ -599,7 +605,7 @@ mod tests {
 
     fn run_with(s: &Settings, tts: &FakeTts, cloner: &FakeCloner, consent: bool) -> Result<()> {
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();
-        capture_logs(|| ws.voices_with(tts, cloner, consent)).0
+        capture_logs(|| ws.voices_with(&mut no_reports(), tts, cloner, consent)).0
     }
 
     /// The files of the voices step below Sound/Vo/AIV, for all sources, sorted.
@@ -664,7 +670,7 @@ mod tests {
     /// Run the install step and point the data= line of Mod.esp to the folder that the install step made.
     fn install(s: &Settings) -> Vec<(log::Level, String)> {
         let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
-        let (result, logs) = capture_logs(|| pipe.run(&[Step::Install], None));
+        let (result, logs) = capture_logs(|| pipe.run(&[Step::Install], None, &mut no_reports()));
         result.unwrap();
         let manifest: Manifest = crate::util::load_json(&s.state_dir.join("manifest.json")).unwrap().unwrap();
         let mut cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
@@ -747,10 +753,10 @@ mod tests {
 
         let mut b = setup(&dir.path().join("b"));
         b.dry_run = true;
-        capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap())).0.unwrap();
+        capture_logs(|| ws(&b).import_voices(&mut no_reports(), zip.to_str().unwrap())).0.unwrap();
         assert!(output(&b).is_empty() && !b.cache_dir.join("voices").exists());
         b.dry_run = false;
-        let (result, logs) = capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap()));
+        let (result, logs) = capture_logs(|| ws(&b).import_voices(&mut no_reports(), zip.to_str().unwrap()));
         result.unwrap();
         let expected = [("nord/m/2.mp3", "ID3 Goodbye."), ("nord/m/3.mp3", "ID3 New line.")];
         assert_eq!(output(&b), expected.map(|(a, b)| (a.to_string(), b.to_string())));
@@ -760,7 +766,7 @@ mod tests {
         // B has a line that A did not make: the import places the other files and names the gap
         let changed = [dial("t", 0), info("2", "Goodbye.", -1, &[(b"RNAM", "Nord")]), info("4", "Other.", -1, &[])];
         plugin(&b.mods_dir.join("Mod/Mod.esp"), &changed);
-        let (result, logs) = capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap()));
+        let (result, logs) = capture_logs(|| ws(&b).import_voices(&mut no_reports(), zip.to_str().unwrap()));
         result.unwrap();
         assert_eq!(output(&b).len(), 1);
         assert!(logs.iter().any(|(_, line)| line.contains("1 files have no audio in the cache")), "{logs:?}");
@@ -798,7 +804,7 @@ mod tests {
         capture_logs(|| ws(&a).export_voices(zip.to_str().unwrap())).0.unwrap();
         let b = setup(&dir.path().join("b"));
         touch(&b.config_dir.join("voices.toml"), format!("{CONFIG}model = \"other\"\n").as_bytes());
-        let logs = capture_logs(|| ws(&b).import_voices(zip.to_str().unwrap())).1;
+        let logs = capture_logs(|| ws(&b).import_voices(&mut no_reports(), zip.to_str().unwrap())).1;
         assert!(logs.iter().any(|(_, line)| line.contains("is not the same as")), "{logs:?}");
     }
 
@@ -809,7 +815,7 @@ mod tests {
         let tts = FakeTts::default();
         let dry_run = |s: &Settings| {
             let ws = Workspace::new(s.clone(), Options::default()).unwrap();
-            let (result, logs) = capture_logs(|| ws.voices_with(&tts, &FakeCloner::default(), true));
+            let (result, logs) = capture_logs(|| ws.voices_with(&mut no_reports(), &tts, &FakeCloner::default(), true));
             result.unwrap();
             logs
         };
@@ -838,8 +844,8 @@ mod tests {
         let dry_run = |s: &Settings, json: bool| {
             let ((result, out), logs) = capture_logs(|| {
                 capture_reports(json, |reports| {
-                    let ws = Workspace::new(s.clone(), Options::default()).unwrap().with_reports(reports.clone());
-                    ws.voices_with(&FakeTts::default(), &FakeCloner::default(), true)
+                    let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+                    ws.voices_with(reports, &FakeTts::default(), &FakeCloner::default(), true)
                 })
             });
             result.unwrap();
@@ -1159,7 +1165,7 @@ mod tests {
         }
         let tts = FakeTts::default();
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();
-        let (result, logs) = capture_logs(|| ws.voices_with(&tts, &FakeCloner::default(), true));
+        let (result, logs) = capture_logs(|| ws.voices_with(&mut no_reports(), &tts, &FakeCloner::default(), true));
         result.unwrap();
         // only the character "a" keeps its files: it has a voice of its own (unique_actors)
         let paths: Vec<String> = output(&s).into_iter().map(|(path, _)| path).collect();

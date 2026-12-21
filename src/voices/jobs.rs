@@ -313,7 +313,7 @@ fn counts_text(counts: &Counts) -> String {
 }
 
 /// Report the counts of the plan, the files and characters for each voice, and the texts for each source.
-pub fn report(reports: &Reports, plan: &Plan, jobs: &IndexMap<Dir, Job>) {
+pub fn report(reports: &mut Reports, plan: &Plan, jobs: &IndexMap<Dir, Job>) {
     let counts = counts(plan, jobs);
     reports.write(
         "voices.counts",
@@ -331,7 +331,7 @@ pub fn report(reports: &Reports, plan: &Plan, jobs: &IndexMap<Dir, Job>) {
 }
 
 /// Report the text macros that the step removed, so that the user can give them a value in `[macros]`.
-pub fn report_macros(reports: &Reports, removed: &RemovedMacros) {
+pub fn report_macros(reports: &mut Reports, removed: &RemovedMacros) {
     if removed.is_empty() {
         return;
     }

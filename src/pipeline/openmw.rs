@@ -11,7 +11,7 @@ use crate::mlox;
 use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
 use crate::textures::{report as report_textures, scan_missing_textures};
 use crate::tools::{self};
-use crate::util::{Context, Result, ext_lower, file_name, load_json_or_default, sorted_dir};
+use crate::util::{Context, Reports, Result, ext_lower, file_name, load_json_or_default, sorted_dir};
 use crate::voices::generate::{output_dirs, rename_old_dirs};
 
 use super::plugins::{detect_groundcover, drop_missing_masters, needs_lua_records, plugins_by_name};
@@ -319,7 +319,7 @@ impl Workspace {
     }
 
     /// Report the textures that the winning meshes use and that nothing provides. Show which mod needs each texture.
-    pub fn textures(&self) -> Result<()> {
+    pub fn textures(&self, reports: &mut Reports) -> Result<()> {
         let cfg = self.load_cfg()?;
         let wanted: HashSet<String> = cfg.archives.iter().map(|a| a.to_lowercase()).collect();
         let archives: Vec<PathBuf> = cfg
@@ -330,7 +330,7 @@ impl Workspace {
             .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
             .collect();
         let result = scan_missing_textures(&cfg.data, &archives, &self.settings.mods_dir);
-        report_textures(&self.reports, &result, Some(&self.settings.state_dir.join("missing-textures.txt")), 3)
+        report_textures(reports, &result, Some(&self.settings.state_dir.join("missing-textures.txt")), 3)
     }
 
     pub(super) fn register(&self, content: &[&str], groundcover: &[&str]) -> Result<()> {

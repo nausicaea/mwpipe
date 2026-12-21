@@ -165,7 +165,7 @@ pub struct SourceEstimate<'a> {
 
 /// Report the estimated time of the texts that are not in the cache, in total and for each source. Without a rate
 /// for the model, tell the user how to measure one.
-pub fn report(reports: &Reports, rate: Option<&Rate>, model: &str, todo: &[&Job]) {
+pub fn report(reports: &mut Reports, rate: Option<&Rate>, model: &str, todo: &[&Job]) {
     if todo.is_empty() {
         return;
     }

@@ -4,7 +4,7 @@ use super::*;
 use crate::collection::Collection;
 use crate::nexus::ModId;
 use crate::testutil::dir;
-use crate::testutil::{FakeClient, settings, tmp, touch, zip_bytes};
+use crate::testutil::{FakeClient, no_reports, settings, tmp, touch, zip_bytes};
 use crate::tools::tests::FnRunner;
 use rstest::{fixture, rstest};
 use serde_json::{Value, json};
@@ -53,7 +53,8 @@ fn no_upload(name: &str) -> BuildOptions {
 
 fn build_with(e: &Env, client: &Rc<FakeClient>, runner: Rc<dyn Runner>, text: &str, o: &BuildOptions) -> Result<Value> {
     let result =
-        crate::util::capture_logs(|| build_collection(&e.settings, client.clone(), runner, Rc::default(), text, o)).0;
+        crate::util::capture_logs(|| build_collection(&e.settings, client.clone(), runner, &mut no_reports(), text, o))
+            .0;
     result.map(|r| serde_json::to_value(r).unwrap())
 }
 
@@ -232,7 +233,7 @@ fn variant_folders_are_installed_and_recorded(#[from(env)] e: Env) {
         // the second time, the unchanged mod is not installed again, but it is still listed
         let client = client_with(archive(files));
         let (result, logs) = crate::util::capture_logs(|| {
-            build_collection(&e.settings, client, quiet(), Rc::default(), text, &no_upload("Variants"))
+            build_collection(&e.settings, client, quiet(), &mut no_reports(), text, &no_upload("Variants"))
         });
         let output: Vec<String> = logs.into_iter().map(|(_, l)| l).collect();
         let output = output.join("\n");
@@ -296,7 +297,7 @@ fn fomod_choices_are_applied_and_recorded(#[from(env)] e: Env) {
     let text =
         "+ https://www.nexusmods.com/morrowind/mods/1 | Main > Pick > B\nhttps://www.nexusmods.com/morrowind/mods/1\n";
     let (result, logs) = crate::util::capture_logs(|| {
-        build_collection(&e.settings, client, quiet(), Rc::default(), text, &no_upload("Fomod"))
+        build_collection(&e.settings, client, quiet(), &mut no_reports(), text, &no_upload("Fomod"))
     });
     let output: Vec<String> = logs.into_iter().map(|(_, l)| l).collect();
     let output = output.join("\n");
@@ -325,7 +326,7 @@ fn disabled_plugin_is_left_out_everywhere(#[from(env)] e: Env) {
     }));
     let text = "https://www.nexusmods.com/morrowind/mods/1\n- a (louder).esp\n- typo.esp\n";
     let (result, logs) = crate::util::capture_logs(|| {
-        build_collection(&e.settings, client, runner, Rc::default(), text, &no_upload("Either Or"))
+        build_collection(&e.settings, client, runner, &mut no_reports(), text, &no_upload("Either Or"))
     });
     assert!(seen.borrow()[0].contains("a.esp"));
     assert!(!seen.borrow()[0].contains("louder")); // plox never saw the alternative, so it reports no conflict
