@@ -131,6 +131,7 @@ pub fn settings(dir: &Path) -> Settings {
         config_dir: dir.join("config"),
         downloads_dir: dir.join("cache/downloads"),
         overrides_file: dir.join("config/overrides.json"),
+        voice_preview_dir: dir.join("voice-preview"),
         data_dir: data,
         dry_run: false,
         extract_limit: DEFAULT_LIMIT,

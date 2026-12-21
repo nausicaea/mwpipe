@@ -22,6 +22,8 @@ controls (the details are in [README.md](README.md), "Input and secrets"):
   or `TTS_API_KEY`, never from `voices.toml` or a flag. mwpipe sends it only to the configured endpoint, and not again after a redirect to
   a different host. With more servers (`[[tts.servers]]`), each key has the name of one server (`name=key`),
   and mwpipe sends it only to that server. A key without a name goes only to the first server. The step keeps each output file inside `GeneratedVoices/`, also for IDs from plugins.
+- `voices preview` escapes the texts and names from plugins in its `index.html`. Its file names have only ASCII
+  letters, digits, `-` and `_`. It removes files only from a folder that has a page of `voices preview`.
 - The voice `original` gives clips of the game voices to the TTS service only with `VOICE_CLONING_CONSENT=yes`.
   The names of the reference files have only letters, digits, `_` and `-`, also for IDs from plugins. mwpipe
   reads at most 64 MiB for one file of a BSA, and decodes at most 120 s of one clip.

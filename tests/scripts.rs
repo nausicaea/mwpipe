@@ -148,6 +148,8 @@ fn existing_secrets_are_not_changed_and_paths_can_be_set() {
 #[case::set("TTS_REFERENCE_DIR", Some("refs/voices"), "refs/voices")]
 #[case::designed_default("DESIGNED_VOICES_DIR", None, "designed-voices")]
 #[case::designed_set("DESIGNED_VOICES_DIR", Some("my/voices"), "my/voices")]
+#[case::preview_default("VOICE_PREVIEW_DIR", None, "voice-preview")]
+#[case::preview_set("VOICE_PREVIEW_DIR", Some("my/preview"), "my/preview")]
 fn voice_folders_are_created(#[case] name: &str, #[case] var: Option<&str>, #[case] expected: &str) {
     let w = Wrapper::new().with_env_file();
     let path = var.map(|v| w.project().join(v));
@@ -166,6 +168,22 @@ fn compose_passes_the_cloning_settings() {
             r#"source: "${DESIGNED_VOICES_DIR:-./designed-voices}", target: /designed-voices, read_only: true"#
         )
     );
+}
+
+#[test]
+fn compose_mounts_the_preview_folder() {
+    let service = mwpipe_service("compose.yaml");
+    let mount = service["volumes"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .find(|v| v["source"].as_str() == Some("${VOICE_PREVIEW_DIR:-./voice-preview}"))
+        .unwrap();
+    // mwpipe writes to the mount, and it gets the path of the mount in the container
+    assert_eq!((mount["type"].as_str(), mount["read_only"].as_bool()), (Some("bind"), None));
+    assert_eq!(mount["target"].as_str(), service["environment"]["VOICE_PREVIEW_DIR"].as_str());
+    assert_eq!(mount["target"].as_str(), Some("/voice-preview"));
+    assert!(read(".gitignore").lines().any(|line| line == "voice-preview/"));
 }
 
 #[test]

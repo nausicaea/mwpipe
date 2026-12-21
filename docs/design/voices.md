@@ -360,6 +360,8 @@ do not get.
 - The mwpipe image needs no audio tools. mwpipe decodes the MP3 clips of the game itself.
 - `compose.yaml` passes `VOICE_CLONING_CONSENT`, and mounts `TTS_REFERENCE_DIR` (default `./references`) at
   `/references` for the method `directory`. `mwpipe.sh` makes that folder, so that it belongs to the user.
+- `compose.yaml` mounts `VOICE_PREVIEW_DIR` (default `./voice-preview`) at `/voice-preview` in the same way, for the
+  files and the `index.html` of `voices preview` (ADR-0017).
 
 ## Cache
 
