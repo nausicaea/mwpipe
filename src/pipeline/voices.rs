@@ -251,6 +251,7 @@ impl Workspace {
         }
         check_missing(&missing)?;
         voices::report(reports, &plan, &jobs);
+        voices::report_changed(reports, &plan);
         voices::report_macros(reports, &removed);
         Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
     }
@@ -523,7 +524,7 @@ mod tests {
     use crate::openmw_cfg::OpenMWConfig;
     use crate::pipeline::{Manifest, Options, Pipeline, Step};
     use crate::settings::Settings;
-    use crate::testutil::{capture_reports, no_reports};
+    use crate::testutil::{capture_detailed_reports, capture_reports, no_reports};
     use crate::testutil::{dir, settings, touch};
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
@@ -876,6 +877,35 @@ mod tests {
         assert_eq!(value["voices"]["estimate"]["hours"], 2.0, "{out}");
         assert_eq!(value["voices"]["estimate"]["texts"], 2, "{out}");
         assert!(value["voices"]["counts"]["sources"].is_array(), "{out}");
+    }
+
+    #[rstest]
+    #[case::table(false, false)]
+    #[case::table_modifications(false, true)]
+    #[case::json(true, false)]
+    #[case::json_modifications(true, true)]
+    fn reports_the_lines_whose_text_a_mod_changed(dir: TempDir, #[case] json: bool, #[case] modifications: bool) {
+        let mut s = setup(dir.path());
+        s.dry_run = true;
+        let ws = Workspace::new(s, Options::default()).unwrap();
+        let (result, out) = capture_logs(|| {
+            capture_detailed_reports(json, modifications, |reports| {
+                ws.voices_with(reports, &FakeTts::default(), &FakeCloner::default(), true)
+            })
+        })
+        .0;
+        result.unwrap();
+        if json {
+            let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(value["voices"]["counts"]["lines"]["changed"], 1, "{out}");
+            let expected = modifications
+                .then(|| serde_json::json!([{"id": "2", "source": "Morrowind.esm", "old": "Bye.", "new": "Goodbye."}]));
+            assert_eq!(value["voices"].get("changed"), expected.as_ref(), "{out}");
+        } else {
+            assert!(out.lines().any(|l| l.starts_with("changed by mods") && l.ends_with(" 1")), "{out}");
+            let row = out.lines().find(|l| l.starts_with("2 ")).map(|l| l.split_whitespace().collect::<Vec<_>>());
+            assert_eq!(row, modifications.then(|| vec!["2", "Morrowind.esm", "Bye.", "Goodbye."]), "{out}");
+        }
     }
 
     /// Up to mwpipe 1.8, the output directory itself was the data= line.

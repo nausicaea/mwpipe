@@ -80,6 +80,7 @@ fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
     after_help = EPILOG
 )]
 struct Cli {
+    /// show the debug lines in the log
     #[arg(short, long, global = true)]
     verbose: bool,
     /// show the changes, but do not write them
@@ -88,6 +89,9 @@ struct Cli {
     /// show a progress bar while the voices step makes the audio (only on a terminal)
     #[arg(long, global = true)]
     progress: bool,
+    /// report each line whose text a mod changed: the info ID, the source, the old text and the new text (voices step)
+    #[arg(long, global = true)]
+    show_modifications: bool,
     /// write the reports as one JSON object on stdout at the end of the command, and not as tables
     #[arg(long, global = true)]
     json: bool,
@@ -361,7 +365,7 @@ fn main() -> std::result::Result<(), Report> {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     util::enable_progress(cli.progress);
-    let mut reports = Reports::stdout(cli.json);
+    let mut reports = Reports::stdout(cli.json).with_modifications(cli.show_modifications);
     run(cli, &mut reports).map_err(Report)?;
     reports.finish();
     Ok(())
@@ -530,10 +534,12 @@ mod tests {
     #[rstest]
     #[case::before(&["-v", "--dry-run", "--progress", "--json", "build-collection", "list.txt", "--install", "--voices"])]
     #[case::after(&["build-collection", "list.txt", "--install", "--voices", "-v", "--dry-run", "--progress", "--json"])]
-    #[case::run(&["run", "--voices", "--verbose", "--dry-run", "--progress", "--json"])]
+    #[case::run(&["run", "--voices", "--verbose", "--dry-run", "--progress", "--json", "--show-modifications"])]
+    #[case::voices(&["--show-modifications", "voices", "-v", "--dry-run", "--progress", "--json"])]
     fn global_options_go_before_or_after_the_command(#[case] args: &[&str]) {
         let cli = parse(args).unwrap();
         assert!(cli.verbose && cli.dry_run && cli.progress && cli.json);
+        assert_eq!(cli.show_modifications, args.contains(&"--show-modifications"));
     }
 
     #[rstest]

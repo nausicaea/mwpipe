@@ -344,7 +344,7 @@ GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces 
 | `delta_plugin` runs out of memory | The merge needs much memory. | Set `RAYON_NUM_THREADS=1`. |
 
 To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. The options of
-`mwpipe` itself (`-v`, `--dry-run`, `--progress`, `--json`, the paths and the key file) can be before or after the command.
+`mwpipe` itself (`-v`, `--dry-run`, `--progress`, `--json`, `--show-modifications`, the paths and the key file) can be before or after the command.
 
 ## Overrides
 
