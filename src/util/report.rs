@@ -71,8 +71,8 @@ impl Table {
 /// The reports of one command: tables on the output, or (`--json`) one JSON object at the end.
 pub struct Reports {
     json: bool,
-    /// `--verbose`: the reports also give the details, for example each line and not only the number of lines.
-    details: bool,
+    /// `--show-modifications`: also report each line whose text a mod changed.
+    modifications: bool,
     /// The reports of the command, for `--json`.
     values: Map<String, Value>,
     /// Where the reports go: stdout, or a buffer in the tests.
@@ -82,18 +82,18 @@ pub struct Reports {
 impl Reports {
     /// Reports to `output`. `json`: one JSON object at the end (`finish`), and no tables.
     pub fn new(json: bool, output: Box<dyn Write>) -> Reports {
-        Reports { json, details: false, values: Map::new(), output }
+        Reports { json, modifications: false, values: Map::new(), output }
     }
 
-    /// The same reports, and with `details` (`--verbose`) also the details.
-    pub fn with_details(mut self, details: bool) -> Reports {
-        self.details = details;
+    /// The same reports, and with `modifications` (`--show-modifications`) also each line whose text a mod changed.
+    pub fn with_modifications(mut self, modifications: bool) -> Reports {
+        self.modifications = modifications;
         self
     }
 
-    /// Return true if the reports give the details (`--verbose`).
-    pub fn details(&self) -> bool {
-        self.details
+    /// Return true if the reports give each line whose text a mod changed (`--show-modifications`).
+    pub fn modifications(&self) -> bool {
+        self.modifications
     }
 
     /// Reports to stdout (`--json`: `json`).

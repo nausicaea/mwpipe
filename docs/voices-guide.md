@@ -31,6 +31,7 @@ Requirements:
 ```sh
 docker compose --profile tts up -d localai       # optional: the example LocalAI service
 ./mwpipe.sh --dry-run voices                     # count the lines, characters and files to make, make nothing
+./mwpipe.sh --dry-run --show-modifications voices # ... and show each line whose text a mod changed
 ./mwpipe.sh voices                               # make the files (the same as 'voices generate')
 ./mwpipe.sh voices --progress                    # ... with a progress bar
 ./mwpipe.sh --detach voices                      # ... in the background (-d); the command shows the log command
@@ -127,8 +128,8 @@ plugins = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
 
 With `regenerate_changed = true` in `[lines]` (the default), the step makes again each line whose text is
 different from the text in the base game (`Morrowind.esm`, `Tribunal.esm`, `Bloodmoon.esm`, and Patch for Purists if it is in `content=`).
-The report of the counts gives the number of these lines (`changed by mods`). With `-v`, the step also writes the
-report of each changed line: the info ID, the source, the old text and the new text.
+The report of the counts gives the number of these lines (`changed by mods`). With `--show-modifications`, the step also
+writes the report of each changed line: the info ID, the source, the old text and the new text.
 
 ```text
 voices: the lines whose text a mod changed. The step makes them again
@@ -136,8 +137,8 @@ info ID  source         old text  new text
 2        Morrowind.esm  Bye.      Goodbye.
 ```
 
-The source is the plugin that adds the line first, not the mod that changes it. Use a dry run with `-v` to examine
-the changes before the step makes the audio: `./mwpipe.sh --dry-run -v voices`.
+The source is the plugin that adds the line first, not the mod that changes it. Use a dry run with `--show-modifications`
+to examine the changes before the step makes the audio: `./mwpipe.sh --dry-run --show-modifications voices`.
 
 ### Estimate the time and the cost
 
@@ -192,7 +193,7 @@ The object of the voices step has these fields in `voices` (a field is missing i
 | `counts.sources` | A list: `source`, `files`, `texts` and `characters` for each source, in the order of the files. |
 | `counts.files`, `counts.texts` | The number of files and of texts. |
 | `counts.characters`, `counts.text_characters` | The characters of all files (a text with many files counts many times), and of all texts (each text counts one time). |
-| `changed` | Only with `-v`: a list of the lines whose text a mod changed: `id` (the info ID), `source`, `old` and `new` (the texts). |
+| `changed` | Only with `--show-modifications`: a list of the lines whose text a mod changed: `id` (the info ID), `source`, `old` and `new` (the texts). |
 | `skipped` | The files that the voice `skip` removes: race/sex (or `creature`) and the number of files. |
 | `macros` | A list of the text macros that have no value: `written`, `lines`, `example` and `skipped` (true if `skip_macros` lists the macro). |
 | `estimate.rate` | The measured rate: `model`, `servers`, `texts` (the measured texts), `seconds_per_text` and `seconds_per_character`. |

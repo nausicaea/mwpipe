@@ -58,10 +58,11 @@ pub fn capture_reports<R>(json: bool, f: impl FnOnce(&mut Reports) -> R) -> (R, 
     capture_detailed_reports(json, false, f)
 }
 
-/// As `capture_reports`, and with `details` (as `--verbose`) the reports also give the details.
-pub fn capture_detailed_reports<R>(json: bool, details: bool, f: impl FnOnce(&mut Reports) -> R) -> (R, String) {
+/// As `capture_reports`, and with `modifications` (as `--show-modifications`) the reports also give each line
+/// whose text a mod changed.
+pub fn capture_detailed_reports<R>(json: bool, modifications: bool, f: impl FnOnce(&mut Reports) -> R) -> (R, String) {
     let out = Output::default();
-    let mut reports = Reports::new(json, Box::new(out.clone())).with_details(details);
+    let mut reports = Reports::new(json, Box::new(out.clone())).with_modifications(modifications);
     let result = f(&mut reports);
     reports.finish();
     (result, out.text())

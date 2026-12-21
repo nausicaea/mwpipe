@@ -881,15 +881,15 @@ mod tests {
 
     #[rstest]
     #[case::table(false, false)]
-    #[case::table_verbose(false, true)]
+    #[case::table_modifications(false, true)]
     #[case::json(true, false)]
-    #[case::json_verbose(true, true)]
-    fn reports_the_lines_whose_text_a_mod_changed(dir: TempDir, #[case] json: bool, #[case] verbose: bool) {
+    #[case::json_modifications(true, true)]
+    fn reports_the_lines_whose_text_a_mod_changed(dir: TempDir, #[case] json: bool, #[case] modifications: bool) {
         let mut s = setup(dir.path());
         s.dry_run = true;
         let ws = Workspace::new(s, Options::default()).unwrap();
         let (result, out) = capture_logs(|| {
-            capture_detailed_reports(json, verbose, |reports| {
+            capture_detailed_reports(json, modifications, |reports| {
                 ws.voices_with(reports, &FakeTts::default(), &FakeCloner::default(), true)
             })
         })
@@ -898,13 +898,13 @@ mod tests {
         if json {
             let value: serde_json::Value = serde_json::from_str(&out).unwrap();
             assert_eq!(value["voices"]["counts"]["lines"]["changed"], 1, "{out}");
-            let expected = verbose
+            let expected = modifications
                 .then(|| serde_json::json!([{"id": "2", "source": "Morrowind.esm", "old": "Bye.", "new": "Goodbye."}]));
             assert_eq!(value["voices"].get("changed"), expected.as_ref(), "{out}");
         } else {
             assert!(out.lines().any(|l| l.starts_with("changed by mods") && l.ends_with(" 1")), "{out}");
             let row = out.lines().find(|l| l.starts_with("2 ")).map(|l| l.split_whitespace().collect::<Vec<_>>());
-            assert_eq!(row, verbose.then(|| vec!["2", "Morrowind.esm", "Bye.", "Goodbye."]), "{out}");
+            assert_eq!(row, modifications.then(|| vec!["2", "Morrowind.esm", "Bye.", "Goodbye."]), "{out}");
         }
     }
 

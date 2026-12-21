@@ -330,10 +330,10 @@ pub fn report(reports: &mut Reports, plan: &Plan, jobs: &IndexMap<Dir, Job>) {
     }
 }
 
-/// With `--verbose`: report each line whose text a mod changed, with the old text and the new text. The counts
+/// With `--show-modifications`: report each line whose text a mod changed, with the old text and the new text. The counts
 /// give the number of these lines.
 pub fn report_changed(reports: &mut Reports, plan: &Plan) {
-    if !reports.details() || plan.changed.is_empty() {
+    if !reports.modifications() || plan.changed.is_empty() {
         return;
     }
     let title = "voices: the lines whose text a mod changed. The step makes them again";
