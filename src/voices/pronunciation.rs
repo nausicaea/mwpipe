@@ -1,6 +1,6 @@
 //! The pronunciation dictionary: `[pronunciation]` in `voices.toml` (ADR-0018, rules 5 and 6).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use regex::{Captures, Regex};
 use serde::Deserialize;
@@ -10,23 +10,23 @@ use crate::util::{Error, Result};
 
 use super::norm;
 
-/// The table for all voices. No voice can have this name.
-pub const GLOBAL: &str = "global";
+/// The table for all speakers. A race or an actor with this ID cannot have a table.
+const GLOBAL: &str = "global";
 
 /// Words (as `key`) -> their spelling for the TTS service.
 type Entries = BTreeMap<String, String>;
 
-/// `[pronunciation.global]` and the tables for each voice.
-#[derive(Debug, Clone, Default, Deserialize)]
+/// `[pronunciation.global]` and the tables for each speaker.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(try_from = "BTreeMap<String, Entries>")]
 pub struct Pronunciation {
-    global: Dictionary,
-    /// Voice name in lower case -> the global entries with the entries of the voice.
-    voices: BTreeMap<String, Dictionary>,
+    global: Entries,
+    /// Speaker (a key of `speaker_keys`) -> its entries.
+    speakers: BTreeMap<String, Entries>,
 }
 
-/// The entries that apply to a voice, and one pattern that finds them all.
-#[derive(Debug, Clone, Default)]
+/// The entries that apply to a speaker, and one pattern that finds them all.
+#[derive(Debug, Default)]
 struct Dictionary {
     entries: Entries,
     /// None if there are no entries.
@@ -81,39 +81,73 @@ impl TryFrom<BTreeMap<String, Entries>> for Pronunciation {
 
     fn try_from(mut tables: BTreeMap<String, Entries>) -> Result<Pronunciation> {
         let global = entries(GLOBAL, tables.remove(GLOBAL).unwrap_or_default())?;
-        let mut voices = BTreeMap::new();
-        for (voice, raw) in tables {
-            let mut all = global.clone();
-            all.extend(entries(&voice, raw)?);
-            if voices.insert(voice.to_lowercase(), Dictionary::new(all)?).is_some() {
-                bail!("[pronunciation] has the voice \"{voice}\" two times (upper and lower case are the same)");
+        let mut speakers = BTreeMap::new();
+        let mut all = global.clone();
+        for (speaker, raw) in tables {
+            let own = entries(&speaker, raw)?;
+            all.extend(own.clone());
+            if speakers.insert(speaker.to_lowercase(), own).is_some() {
+                bail!("[pronunciation] has \"{speaker}\" two times (upper and lower case are the same)");
             }
         }
-        Ok(Pronunciation { global: Dictionary::new(global)?, voices })
+        // a speaker has a part of these entries: if this pattern is not too large, no pattern of a speaker is
+        Dictionary::new(all)?;
+        Ok(Pronunciation { global, speakers })
+    }
+}
+
+/// The tables that apply to a target directory (the parts below Sound/Vo/AIV, without the file name), as
+/// `VoiceConfig::voice_for` finds its voice. The most specific table is last: the race, "race/sex" and the actor, or
+/// "creature" and the actor.
+fn speaker_keys(dir: &[String]) -> Vec<String> {
+    match dir {
+        [first, rest @ ..] if first == "creature" => {
+            std::iter::once(first.clone()).chain(rest.first().cloned()).collect()
+        }
+        [race, sex, rest @ ..] => {
+            [race.clone(), format!("{race}/{sex}")].into_iter().chain(rest.first().cloned()).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
 impl Pronunciation {
-    /// The text with the spellings for this voice (its name, without `original:`).
-    pub fn apply(&self, voice: &str, text: &str) -> String {
-        self.voices.get(&voice.to_lowercase()).unwrap_or(&self.global).apply(text)
+    /// The speakers that have a table for this target directory. The most specific speaker is last.
+    pub fn speakers_of(&self, dir: &[String]) -> Vec<&str> {
+        let found = speaker_keys(dir);
+        found.iter().filter_map(|k| self.speakers.get_key_value(k)).map(|(k, _)| k.as_str()).collect()
     }
 
-    /// The names of the voices that have a table, in lower case.
-    pub fn voices(&self) -> impl Iterator<Item = &str> {
-        self.voices.keys().map(String::as_str)
+    /// All speakers that have a table, in lower case.
+    pub fn speakers(&self) -> impl Iterator<Item = &str> {
+        self.speakers.keys().map(String::as_str)
     }
 }
 
-/// Stop if a voice has the name of the global table.
-pub fn check_voice_names<'a>(mut names: impl Iterator<Item = &'a String>) -> Result<()> {
-    if names.any(|name| name.eq_ignore_ascii_case(GLOBAL)) {
-        bail!(
-            "A voice has the name \"{GLOBAL}\", but [pronunciation.{GLOBAL}] of voices.toml is for all voices. Use a \
-             voice with a different name"
-        );
+/// Applies the dictionary. It keeps the pattern of each group of speakers, because many files have the same one.
+pub struct Speller<'a> {
+    pronunciation: &'a Pronunciation,
+    dictionaries: HashMap<Vec<&'a str>, Dictionary>,
+}
+
+impl<'a> Speller<'a> {
+    pub fn new(pronunciation: &'a Pronunciation) -> Self {
+        Speller { pronunciation, dictionaries: HashMap::new() }
     }
-    Ok(())
+
+    /// The text with the spellings for the speaker of this target directory. A more specific table replaces the
+    /// entries for the same words; the other entries stay.
+    pub fn apply(&mut self, dir: &[String], text: &str) -> String {
+        let speakers = self.pronunciation.speakers_of(dir);
+        let dictionary = self.dictionaries.entry(speakers).or_insert_with_key(|speakers| {
+            let mut entries = self.pronunciation.global.clone();
+            for speaker in speakers {
+                entries.extend(self.pronunciation.speakers[*speaker].clone());
+            }
+            Dictionary::new(entries).expect("try_from checked the pattern of all entries")
+        });
+        dictionary.apply(text)
+    }
 }
 
 #[cfg(test)]
@@ -127,36 +161,47 @@ mod tests {
 
     const TABLES: &str = "[global]\n\"Dagoth\" = \"Daygoth\"\n\"Dagoth Ur\" = \"Daygoth Oor\"\nVivec = \"Vee-vek\"\n\
          Oor = \"wrong\"\n\"'wa\" = \"wah\"\n\"C.O.D.A.\" = \"coda\"\ncost = \"$1\"\n\
-         [\"Dark Elf/m\"]\nvivec = \"Vivvek\"\nMephala = \"Mefala\"\n";
+         [\"Dark Elf\"]\nvivec = \"race\"\nMephala = \"Mefala\"\n[\"dark elf/m\"]\nVivec = \"sex\"\n\
+         [Vivec_God]\nVivec = \"actor\"\n[creature]\nVivec = \"beast\"\n";
+
+    fn spell(tables: &str, dir: &str, text: &str) -> String {
+        let dir: Vec<String> = dir.split('/').map(String::from).collect();
+        Speller::new(&parse(tables).unwrap()).apply(&dir, text)
+    }
 
     #[rstest]
-    #[case::longest_first("n", "Dagoth Ur is a Dagoth.", "Daygoth Oor is a Daygoth.")]
-    #[case::part_of_a_longer_entry("n", "Dagoth Urx", "Daygoth Urx")]
-    #[case::whole_words("n", "Vivecs, xVivec, Vivec_1.", "Vivecs, xVivec, Vivec_1.")]
-    #[case::letter_with_accent("n", "Vivecé", "Vivecé")]
-    #[case::punctuation("n", "(Vivec's) Vivec-Vivec", "(Vee-vek's) Vee-vek-Vee-vek")]
-    #[case::case_insensitive("n", "VIVEC and vivec", "Vee-vek and Vee-vek")]
-    #[case::white_space("n", "Dagoth\n Ur", "Daygoth Oor")]
-    #[case::no_letter_at_the_edge("n", "A 'wa of C.O.D.A. now", "A wah of coda now")]
-    #[case::literal_spelling("n", "The cost.", "The $1.")]
-    #[case::voice_replaces_global("dark elf/m", "Vivec, Mephala, Dagoth", "Vivvek, Mefala, Daygoth")]
-    #[case::voice_name_case("DARK ELF/M", "Vivec", "Vivvek")]
-    #[case::other_voice("dark elf/f", "Vivec, Mephala", "Vee-vek, Mephala")]
-    fn apply(#[case] voice: &str, #[case] text: &str, #[case] expected: &str) {
-        assert_eq!(parse(TABLES).unwrap().apply(voice, text), expected);
+    #[case::longest_first("nord/m", "Dagoth Ur is a Dagoth.", "Daygoth Oor is a Daygoth.")]
+    #[case::part_of_a_longer_entry("nord/m", "Dagoth Urx", "Daygoth Urx")]
+    #[case::whole_words("nord/m", "Vivecs, xVivec, Vivec_1.", "Vivecs, xVivec, Vivec_1.")]
+    #[case::letter_with_accent("nord/m", "Vivecé", "Vivecé")]
+    #[case::punctuation("nord/m", "(Vivec's) Vivec-Vivec", "(Vee-vek's) Vee-vek-Vee-vek")]
+    #[case::case_insensitive("nord/m", "VIVEC and vivec", "Vee-vek and Vee-vek")]
+    #[case::white_space("nord/m", "Dagoth\n Ur", "Daygoth Oor")]
+    #[case::no_letter_at_the_edge("nord/m", "A 'wa of C.O.D.A. now", "A wah of coda now")]
+    #[case::literal_spelling("nord/m", "The cost.", "The $1.")]
+    #[case::other_race("nord/m", "Vivec, Mephala", "Vee-vek, Mephala")]
+    #[case::race("dark elf/f", "Vivec, Mephala, Dagoth", "race, Mefala, Daygoth")]
+    #[case::race_and_sex("dark elf/m", "Vivec, Mephala, Dagoth", "sex, Mefala, Daygoth")]
+    #[case::actor("dark elf/m/vivec_god", "Vivec, Mephala, Dagoth", "actor, Mefala, Daygoth")]
+    #[case::actor_without_a_table("dark elf/m/fargoth", "Vivec", "sex")]
+    #[case::creatures("creature", "Vivec, Dagoth", "beast, Daygoth")]
+    #[case::creature_without_a_table("creature/mudcrab", "Vivec", "beast")]
+    #[case::creature_actor("creature/vivec_god", "Vivec, Dagoth", "actor, Daygoth")]
+    fn apply(#[case] dir: &str, #[case] text: &str, #[case] expected: &str) {
+        assert_eq!(spell(TABLES, dir, text), expected);
     }
 
     #[rstest]
     #[case::nothing("")]
     #[case::empty_table("[global]\n")]
-    #[case::only_a_voice("[other]\nVivec = \"x\"\n")]
+    #[case::only_another_speaker("[other]\nVivec = \"x\"\n")]
     fn without_an_entry_the_text_stays(#[case] tables: &str) {
-        assert_eq!(parse(tables).unwrap().apply("n", "Vivec  is here."), "Vivec  is here.");
+        assert_eq!(spell(tables, "nord/m", "Vivec  is here."), "Vivec  is here.");
     }
 
     #[rstest]
     #[case::same_words("[global]\nVivec = \"a\"\nvivec = \"b\"\n", "\"vivec\" two times")]
-    #[case::same_voice("[\"A\"]\n[a]\n", "the voice \"a\" two times")]
+    #[case::same_speaker("[\"A\"]\n[a]\n", "has \"a\" two times")]
     #[case::no_words("[global]\n\" \" = \"a\"\n", "needs words and a spelling")]
     #[case::no_spelling("[n]\nVivec = \"\"\n", "[pronunciation.\"n\"] needs words and a spelling")]
     fn invalid(#[case] tables: &str, #[case] message: &str) {

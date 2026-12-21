@@ -99,10 +99,11 @@ t_yok_duadri = "skip"
 [pronunciation.global]
 # "Seyda Neen" = "Sayda Neen"
 
-# The same for one voice: an entry replaces the global entry for the same words. The name is the name of the
-# voice in the report, without "original:" ("race/sex", an actor ID, or the name of a voice of your server).
+# The same for some speakers, with the keys of [voices] and [actors]: a race, "race/sex", `creature`, or the ID of an
+# actor that has a voice of its own. The key is never the name of a voice. The most specific entry for the same words
+# applies: the actor, then "race/sex", then the race (or `creature`), then `global`.
 # [pronunciation."dark elf/m"]
-# "Seyda Neen" = "Sayda Neen"
+# "Seyda Neen" = "Sayda Nayn"
 
 # The voice "original": mwpipe joins voiced lines of the game into one WAV clip (24 kHz, mono) for each voice,
 # with the words of the lines, and gives it to the TTS service.

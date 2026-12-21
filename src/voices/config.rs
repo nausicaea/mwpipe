@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::bail;
 use crate::util::{Context, Result};
 
-use super::pronunciation::{Pronunciation, check_voice_names};
+use super::pronunciation::Pronunciation;
 
 /// The replacements for the text macros of the dialogue. "" removes the macro. `%PCName` is always removed.
 pub const DEFAULT_MACROS: &[(&str, &str)] = &[
@@ -229,7 +229,7 @@ pub struct LineConfig {
 }
 
 /// The contents of voices.toml. The keys of the tables are in lower case after `load`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct VoiceConfig {
     pub tts: TtsConfig,
     #[serde(default)]
@@ -243,7 +243,7 @@ pub struct VoiceConfig {
     /// Macro name without "%" -> replacement.
     #[serde(default)]
     pub macros: BTreeMap<String, String>,
-    /// The spellings for all voices and for each voice.
+    /// The spellings for all speakers and for each speaker.
     #[serde(default)]
     pub pronunciation: Pronunciation,
     #[serde(default)]
@@ -352,7 +352,6 @@ impl VoiceConfig {
             );
         }
         cfg.actors = lower(&cfg.actors);
-        check_voice_names(cfg.voices.values().chain(cfg.actors.values()))?;
         let mine: BTreeMap<String, String> =
             cfg.macros.iter().map(|(k, v)| (k.trim_start_matches('%').to_lowercase(), v.clone())).collect();
         cfg.macros = DEFAULT_MACROS.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(mine).collect();
@@ -489,8 +488,6 @@ mod tests {
     #[case::no_scheme("[tts]\nendpoint = \"localai:8080\"\n")]
     #[case::bad_toml("[tts\n")]
     #[case::empty_reference("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"nord/m\" = []\n")]
-    #[case::voice_global("[tts]\nendpoint = \"http://x\"\n[voices]\n\"nord/m\" = \"global\"\n")]
-    #[case::actor_voice_global("[tts]\nendpoint = \"http://x\"\n[actors]\nfargoth = \"Global\"\n")]
     #[case::pronunciation("[tts]\nendpoint = \"http://x\"\n[pronunciation.global]\nVivec = \"\"\n")]
     fn invalid(#[case] text: &str) {
         assert!(VoiceConfig::parse(text).is_err());

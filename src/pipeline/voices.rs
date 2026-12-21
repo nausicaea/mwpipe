@@ -243,8 +243,8 @@ impl Workspace {
         let unused = voices::unused_dictionaries(&scan.vcfg, &jobs);
         if !unused.is_empty() {
             log::warn!(
-                "voices: [pronunciation] of voices.toml has these voices, but no file uses them: {}. Use the names of \
-                 the voices in the report, without \"{ORIGINAL}:\"",
+                "voices: [pronunciation] of voices.toml has {}, but no file of this run is for this speaker. Use a race, \
+                 \"race/sex\", \"creature\", or the ID of an actor that has a voice of its own",
                 unused.join(", ")
             );
         }
@@ -270,7 +270,6 @@ impl Workspace {
         report_actors(&order);
         let (references, copies) = references(&order, &mut vcfg, data_dirs, &archives)?;
         let hashes = reference_hashes(&references, &copies);
-        voices::pronunciation::check_voice_names(references.keys())?; // an actor with the ID "global"
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
@@ -982,7 +981,6 @@ mod tests {
     #[case::no_voice(&format!("{LINES}[tts]\nendpoint = \"http://tts/v1\"\n[voices]\n\"nord/f\" = \"x\"\n"), "nord/m: 2 files")]
     #[case::no_config("-", "needs")]
     #[case::unknown_plugin(&format!("{LINES}plugins = [\"Mod.esp\", \"Md.esp\"]\n[tts]\nendpoint = \"http://tts/v1\"\n[voices]\ndefault = \"n\"\n"), "has md.esp, but")]
-    #[case::voice_global(&format!("{LINES}[tts]\nendpoint = \"http://tts/v1\"\n[voices]\ndefault = \"global\"\n"), "A voice has the name \"global\"")]
     fn stops_before_generation(dir: TempDir, #[case] config: &str, #[case] message: &str) {
         let s = setup(dir.path());
         match config {

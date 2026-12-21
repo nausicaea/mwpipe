@@ -259,10 +259,10 @@ A change of `model` makes all files again, because the model is part of the cach
 A TTS model can say the names of the game incorrectly. Give it a different spelling in `config/voices.toml`:
 
 ```toml
-[pronunciation.global]             # for all voices
+[pronunciation.global]             # all speakers
 "Seyda Neen" = "Sayda Neen"
 
-[pronunciation."dark elf/m"]       # for one voice
+[pronunciation."dark elf/m"]       # one race and sex
 "Seyda Neen" = "Sayda Nayn"
 ```
 
@@ -270,11 +270,24 @@ A TTS model can say the names of the game incorrectly. Give it a different spell
   use hyphens in a spelling, because a model can read a hyphen as a word break.
 - Upper and lower case are the same. Only whole words match: `Vivec` matches in "Vivec's", but not in "Vivecs". A
   longer entry has priority ("Dagoth Ur" before "Dagoth"). The order of the entries is not important.
-- An entry for one voice replaces the global entry for the same words. The other global entries stay.
-- The name of a voice is the name in the report of the counts, without `original:`. For a cloned voice, this is
-  the race and sex (`dark elf/m`) or an actor ID (`vivec_god`). For a voice of your server, it is the name of
-  that voice, not the race and sex. The step logs a warning if no file uses a voice of `[pronunciation]`.
-- No voice can have the name `global`. The step stops with an error if a voice has this name.
+- The name of a table says who speaks. It has the same format as the keys of `[voices]` and `[actors]`, for cloned
+  voices and for voices of your server:
+
+  | Table | Speakers |
+  | --- | --- |
+  | `[pronunciation.global]` | All speakers |
+  | `[pronunciation."dark elf"]` | A race, both sexes |
+  | `[pronunciation."dark elf/m"]` | A race and sex |
+  | `[pronunciation.creature]` | All creatures |
+  | `[pronunciation.vivec_god]` | One actor (NPC or creature) |
+
+- If more than one table has the same words, the most specific table applies: the actor, then the race and sex,
+  then the race (or `creature`), then `global`. The other entries of all these tables stay.
+- The table of an actor applies only to files that are in the directory of that actor: an actor in `[actors]`, a
+  character with a cloned voice of its own, or a creature. Other actors use the files of their race and sex.
+- The step logs a warning if no file of the run is for the speaker of a table.
+- Do not use the name of a voice of your server (for example `dunmer-m`) as a table. If two races use the same
+  voice, write the entry for each race, or put it in `global`.
 
 The step applies the dictionary last, after the text macros. The subtitles of the game do not change. A change of
 the dictionary makes again only the lines whose spoken text changes. Do a dry run first: the estimate gives the

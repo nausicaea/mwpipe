@@ -49,9 +49,11 @@ The step applies the rules in this order:
    read phonetic symbols as sounds. Do not use hyphens in a spelling, because a model can read a hyphen as a
    word break. The match is case-insensitive and for whole words only. A longer entry has priority over a
    shorter entry ("Dagoth Ur" before "Dagoth"), thus the order of the entries in the file is not important.
-6. **Rules for each voice** (`[pronunciation."<voice>"]`, for example `[pronunciation."dark elf/m"]`): the same
-   format. An entry replaces the global entry for the same words, for this voice only. The name `global` is not
-   a voice: the step stops if a voice has this name.
+6. **Rules for each speaker** (`[pronunciation."<speaker>"]`, for example `[pronunciation."dark elf/m"]`): the same
+   format. `<speaker>` is a key as in `[voices]` and `[actors]`: a race, `race/sex`, `creature` or an actor ID. It is
+   never the name of a voice, thus the rules stay valid when the voice of a race changes. For the same words, the
+   most specific entry applies: the actor, then `race/sex`, then the race (or `creature`), then `global`. The table
+   of an actor applies only if the actor has files of its own.
 
 The example `voices.toml` has an empty `[pronunciation.global]` table with an example in a comment. mwpipe copies
 no dictionary from another project.
@@ -62,8 +64,8 @@ no dictionary from another project.
 - Good: The rules are text in `voices.toml`: `git diff` shows each change.
 - Bad: A change of a common rule (for example the spelling of "Vivec") makes many lines again. A dry run shows the
   number of texts first.
-- Bad (small): The rules for each voice make the prepared text depend on the voice. The step applies them to
-  each job, not one time for each text. This is only text work in memory. The number of TTS requests does not
-  change, because the voice is already a part of the cache key.
+- Bad (small): The rules for each speaker make the prepared text depend on the speaker. The step applies them to
+  each job, not one time for each text. This is only text work in memory. If two speakers have the same voice but
+  different spellings for a line, the step makes two texts instead of one.
 - Bad: The removal of stage directions and the correction of "a" and "an" change some current texts with no
   setting. The first run after the update makes these lines again.
