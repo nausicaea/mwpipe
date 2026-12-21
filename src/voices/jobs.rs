@@ -594,6 +594,17 @@ mod tests {
         assert_eq!(removed["name"].example, "Hello %Name.");
     }
 
+    #[test]
+    fn a_line_without_words_gets_no_file() {
+        let nord = |id: &str, text: &str| line(id, &[("race", "nord"), ("sex", "m"), ("text", text)]);
+        let order = order(vec![nord("1", "[He nods.]"), nord("2", "[Nods.] Yes.")], &[]);
+        let cfg = cfg("[voices]\ndefault = \"n\"\n");
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        let (jobs, _, _, _) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let found: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.text.as_str())).collect();
+        assert_eq!(found, [("nord/m/2".to_string(), "Yes.")]);
+    }
+
     #[rstest]
     #[case::fill_all("", &[("nord/f/guild/1", "You left the Fighters Guild."), ("nord/m/1", "You left the.")])]
     #[case::skip_listed("[lines]\nskip_macros = [\"%Faction\"]\n", &[("nord/f/guild/1", "You left the Fighters Guild.")])]
