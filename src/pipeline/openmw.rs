@@ -330,7 +330,7 @@ impl Workspace {
             .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
             .collect();
         let result = scan_missing_textures(&cfg.data, &archives, &self.settings.mods_dir);
-        report_textures(&result, Some(&self.settings.state_dir.join("missing-textures.txt")), 3)
+        report_textures(&self.reports, &result, Some(&self.settings.state_dir.join("missing-textures.txt")), 3)
     }
 
     pub(super) fn register(&self, content: &[&str], groundcover: &[&str]) -> Result<()> {

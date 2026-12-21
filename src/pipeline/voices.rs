@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use crate::bail;
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
-use crate::util::{Context, Result, check_writable, ext_lower, file_name, sorted_dir};
+use crate::util::{Align, Context, Reports, Result, Table, check_writable, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
@@ -176,7 +176,7 @@ impl Workspace {
             if services.is_some() {
                 let selection = voices::generate::select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
                 log::info!("[dry-run] voices: would make {}", selection.describe(&inputs.jobs));
-                inputs.estimate(Rate::load(&rate_file)?.as_ref());
+                inputs.estimate(&self.reports, Rate::load(&rate_file)?.as_ref());
             }
             log::info!("[dry-run] voices: no files generated");
             return Ok(());
@@ -195,7 +195,7 @@ impl Workspace {
                     }
                     None => Rate::load(&rate_file)?,
                 };
-                inputs.estimate(rate.as_ref());
+                inputs.estimate(&self.reports, rate.as_ref());
                 failed
             }
             None => Vec::new(),
@@ -236,7 +236,7 @@ impl Workspace {
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
         let (jobs, mut missing, skipped, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
-        report_skipped(&skipped);
+        report_skipped(&self.reports, &skipped);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
                 "voices: {} creature lines skipped (set 'creature' in [voices], or the creature in [actors])",
@@ -244,8 +244,8 @@ impl Workspace {
             );
         }
         check_missing(&missing)?;
-        voices::report(&plan, &jobs);
-        voices::report_macros(&removed);
+        voices::report(&self.reports, &plan, &jobs);
+        voices::report_macros(&self.reports, &removed);
         Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
     }
 }
@@ -266,16 +266,20 @@ fn check_plugins(order: &LoadOrder, vcfg: &VoiceConfig) -> Result<()> {
     Ok(())
 }
 
-/// Log the files that the voice `skip` removes, for each race and sex.
-fn report_skipped(skipped: &BTreeMap<String, usize>) {
+/// Report the files that the voice `skip` removes, for each race and sex.
+fn report_skipped(reports: &Reports, skipped: &BTreeMap<String, usize>) {
     if skipped.is_empty() {
         return;
     }
     let total: usize = skipped.values().sum();
-    log::info!("voices: {total} files skipped, because voices.toml gives them the voice \"{SKIP}\":");
-    for (name, files) in skipped {
-        log::info!("voices:   {name:<28} {files:>6} files");
-    }
+    let title = format!("voices: {total} files skipped, because voices.toml gives them the voice \"{SKIP}\"");
+    reports.write("voices.skipped", &title, skipped, || {
+        let mut table = Table::new(&[("race/sex", Align::Left), ("files", Align::Right)]);
+        for (name, files) in skipped {
+            table.row([name.clone(), files.to_string()]);
+        }
+        table.render()
+    });
 }
 
 /// Stop if no data directory has VoV. Warn if VoV is not in the load order.
@@ -323,9 +327,9 @@ struct Inputs {
 
 impl Inputs {
     /// Log the estimated time of the texts that are not in the cache.
-    fn estimate(&self, rate: Option<&Rate>) {
+    fn estimate(&self, reports: &Reports, rate: Option<&Rate>) {
         let todo: Vec<&Job> = pending(&self.jobs, &self.cache).into_values().collect();
-        estimate::report(rate, &self.vcfg.tts.model, &todo);
+        estimate::report(reports, rate, &self.vcfg.tts.model, &todo);
     }
 
     /// Make the missing audio with the servers that answer. Return the texts that failed. With more cloned
@@ -513,6 +517,7 @@ mod tests {
     use crate::openmw_cfg::OpenMWConfig;
     use crate::pipeline::{Manifest, Options, Pipeline, Step};
     use crate::settings::Settings;
+    use crate::testutil::capture_reports;
     use crate::testutil::{dir, settings, touch};
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
@@ -830,14 +835,21 @@ mod tests {
     fn dry_run_estimates_the_time_for_each_source(dir: TempDir) {
         let mut s = setup(dir.path());
         s.dry_run = true;
-        let dry_run = |s: &Settings| {
-            let ws = Workspace::new(s.clone(), Options::default()).unwrap();
-            capture_logs(|| ws.voices_with(&FakeTts::default(), &FakeCloner::default(), true)).1
+        let dry_run = |s: &Settings, json: bool| {
+            let ((result, out), logs) = capture_logs(|| {
+                capture_reports(json, |reports| {
+                    let ws = Workspace::new(s.clone(), Options::default()).unwrap().with_reports(reports.clone());
+                    ws.voices_with(&FakeTts::default(), &FakeCloner::default(), true)
+                })
+            });
+            result.unwrap();
+            (out, logs.into_iter().map(|(_, line)| line).collect::<Vec<_>>())
         };
-        let has = |logs: &[(log::Level, String)], text: &str| logs.iter().any(|(_, line)| line.contains(text));
-        let logs = dry_run(&s);
-        assert!(has(&logs, "no estimate of the time"), "{logs:?}");
-        assert!(has(&logs, "Morrowind.esm") && has(&logs, "Mod.esp"), "{logs:?}");
+        let (out, logs) = dry_run(&s, false);
+        assert!(logs.iter().any(|l| l.contains("no estimate of the time")), "{logs:?}");
+        assert!(out.contains("Morrowind.esm") && out.contains("Mod.esp"), "{out}");
+        // the report lines go only to stdout
+        assert!(logs.iter().all(|l| !l.contains("Morrowind.esm") && !l.contains("Mod.esp")), "{logs:?}");
 
         let model = VoiceConfig::load(&s.config_dir.join("voices.toml")).unwrap().tts.model;
         let rate = Rate {
@@ -848,9 +860,16 @@ mod tests {
             seconds_per_character: 0.0,
         };
         rate.save(&s.state_dir.join("voices-rate.json")).unwrap();
-        let logs = dry_run(&s);
-        assert!(has(&logs, "estimate: 2.0 hours for 2 texts"), "{logs:?}");
-        assert!(has(&logs, "estimate:   Morrowind.esm") && has(&logs, "estimate:   Mod.esp"), "{logs:?}");
+        let (out, logs) = dry_run(&s, false);
+        assert!(out.lines().any(|l| l.starts_with("(all sources)") && l.contains("2.0")), "{out}");
+        assert!(out.lines().any(|l| l.starts_with("Mod.esp ")), "{out}");
+        assert!(logs.iter().any(|l| l == "I voices: estimate of the time for the texts that are not in the cache"));
+
+        let (out, _) = dry_run(&s, true);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["voices"]["estimate"]["hours"], 2.0, "{out}");
+        assert_eq!(value["voices"]["estimate"]["texts"], 2, "{out}");
+        assert!(value["voices"]["counts"]["sources"].is_array(), "{out}");
     }
 
     /// Up to mwpipe 1.8, the output directory itself was the data= line.

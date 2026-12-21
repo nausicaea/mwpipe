@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::util::{Context, Result, ext_lower, file_name, game_path, sorted_dir, walk_files};
+use serde::Serialize;
+
+use crate::util::{Align, Context, Reports, Result, Table, ext_lower, file_name, game_path, sorted_dir, walk_files};
 
 const TEXTURE_EXTS: &[&str] = &["dds", "tga", "bmp", "jpg", "png"]; // OpenMW falls back between these
 
@@ -154,25 +156,56 @@ fn mod_name(root: &Path, mods_dir: &Path) -> String {
     }
 }
 
-pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize) -> Result<()> {
+/// The texture report (`textures` in the JSON of `--json`).
+#[derive(Debug, Serialize)]
+pub struct TextureReport<'a> {
+    /// The number of scanned meshes.
+    pub meshes: usize,
+    /// The number of missing textures.
+    pub missing: usize,
+    /// The missing textures for each mod, the mod with the most textures first.
+    pub mods: Vec<ModTextures>,
+    /// The file with the full list (texture, mod, mesh).
+    pub list: Option<&'a Path>,
+}
+
+/// The missing textures of one mod.
+#[derive(Debug, Serialize)]
+pub struct ModTextures {
+    #[serde(rename = "mod")]
+    pub module: String,
+    pub textures: Vec<String>,
+}
+
+/// Report the missing textures for each mod, with `examples` names for each mod in the table. Write the full list
+/// to `out_file`.
+pub fn report(reports: &Reports, result: &MissingTextures, out_file: Option<&Path>, examples: usize) -> Result<()> {
+    let mut mods: Vec<ModTextures> =
+        result.by_mod().into_iter().map(|(module, textures)| ModTextures { module, textures }).collect();
+    mods.sort_by_key(|m| std::cmp::Reverse(m.textures.len())); // stable: the names stay sorted
+    let list = out_file.filter(|_| !result.missing.is_empty());
+    let report = TextureReport { meshes: result.meshes, missing: result.missing.len(), mods, list };
     if result.missing.is_empty() {
-        log::info!("textures: mwpipe found every texture that the {} scanned meshes use", result.meshes);
+        let title = format!("textures: mwpipe found every texture that the {} scanned meshes use", result.meshes);
+        reports.write("textures", &title, &report, String::new);
         return Ok(());
     }
     log::warn!(
         "textures: mwpipe did not find {} textures that meshes use in any data folder or BSA",
         result.missing.len()
     );
-    let mut by_mod: Vec<(String, Vec<String>)> = result.by_mod().into_iter().collect();
-    by_mod.sort_by_key(|(_, names)| std::cmp::Reverse(names.len())); // stable: the names stay sorted
-    for (module, names) in &by_mod {
-        let mut shown = names.iter().take(examples).cloned().collect::<Vec<_>>().join(", ");
-        if names.len() > examples {
-            shown.push_str(", ...");
+    reports.write("textures", "textures: the missing textures for each mod", &report, || {
+        let mut table = Table::new(&[("mod", Align::Left), ("missing", Align::Right), ("examples", Align::Left)]);
+        for m in &report.mods {
+            let mut shown = m.textures.iter().take(examples).cloned().collect::<Vec<_>>().join(", ");
+            if m.textures.len() > examples {
+                shown.push_str(", ...");
+            }
+            table.row([m.module.clone(), m.textures.len().to_string(), shown]);
         }
-        log::warn!("  {module}: {} missing, e.g. {shown}", names.len());
-    }
-    if let Some(out_file) = out_file {
+        table.render()
+    });
+    if let Some(out_file) = list {
         let mut text = String::from("texture\tmod\tmesh\n");
         for (texture, users) in &result.missing {
             for user in users {
@@ -183,7 +216,7 @@ pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize
             fs::create_dir_all(parent).ctx(parent)?;
         }
         fs::write(out_file, text).ctx(out_file)?;
-        log::warn!("  full list: {}", out_file.display());
+        log::warn!("textures: the full list is in {}", out_file.display());
     }
     Ok(())
 }
@@ -192,6 +225,7 @@ pub fn report(result: &MissingTextures, out_file: Option<&Path>, examples: usize
 pub(crate) mod tests {
     use super::*;
     use crate::bsa::tests::bsa;
+    use crate::testutil::capture_reports;
     use crate::testutil::dir;
     use crate::testutil::touch;
     use rstest::rstest;
@@ -278,10 +312,12 @@ pub(crate) mod tests {
 
     #[test]
     fn nothing_missing() {
-        let (result, logs) =
-            crate::util::capture_logs(|| report(&MissingTextures { meshes: 4, ..Default::default() }, None, 3));
+        let ((result, out), logs) = crate::util::capture_logs(|| {
+            capture_reports(false, |r| report(r, &MissingTextures { meshes: 4, ..Default::default() }, None, 3))
+        });
         result.unwrap();
         assert!(logs[0].1.contains("4 scanned meshes"));
+        assert!(out.starts_with("textures: mwpipe found every texture that the 4 scanned meshes use\n"), "{out}");
     }
 
     #[rstest]
@@ -298,12 +334,33 @@ pub(crate) mod tests {
             ]),
         };
         let out = dir.path().join("state/missing.txt");
-        let (r, logs) = crate::util::capture_logs(|| report(&result, Some(&out), 2));
+        let ((r, text), logs) =
+            crate::util::capture_logs(|| capture_reports(false, |r| report(r, &result, Some(&out), 2)));
         r.unwrap();
-        let text: String = logs.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("Mod A: 4 missing"));
-        assert!(text.contains(", ..."));
-        assert!(text.find("Mod A").unwrap() < text.find("Mod B").unwrap());
+        assert_eq!(
+            text,
+            "textures: the missing textures for each mod\n\
+             mod    missing  examples\n\
+             Mod A        4  tx_a, tx_b, ...\n\
+             Mod B        1  tx_c\n\n"
+        );
+        assert!(logs.iter().all(|(_, l)| !l.contains("Mod A")), "{logs:?}");
+
+        let (r, json) = capture_reports(true, |r| report(r, &result, Some(&out), 2));
+        r.unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["textures"],
+            serde_json::json!({
+                "meshes": 2,
+                "missing": 5,
+                "mods": [
+                    {"mod": "Mod A", "textures": ["tx_a", "tx_b", "tx_d", "tx_e"]},
+                    {"mod": "Mod B", "textures": ["tx_c"]},
+                ],
+                "list": out,
+            })
+        );
         let listing = fs::read_to_string(&out).unwrap();
         let lines: Vec<&str> = listing.lines().collect();
         assert_eq!(lines[0], "texture\tmod\tmesh");

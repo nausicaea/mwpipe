@@ -37,7 +37,7 @@ use crate::nexus::{CollectionRef, Nexus};
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::Settings;
 use crate::tools::{Runner, SystemRunner};
-use crate::util::{Result, load_json, load_json_or_default, save_json};
+use crate::util::{Reports, Result, load_json, load_json_or_default, save_json};
 
 pub use plugins::plugins_by_name;
 
@@ -218,11 +218,14 @@ pub fn run_collection(
     options: Options,
     client: Rc<dyn Nexus>,
     runner: Rc<dyn Runner>,
+    reports: Rc<Reports>,
     current: &Current,
     steps: &[Step],
 ) -> Result<Workspace> {
-    let mut pipe =
-        Pipeline::new(settings, options)?.with_client(Box::new(move || Ok(client.clone()))).with_runner(runner);
+    let mut pipe = Pipeline::new(settings, options)?
+        .with_client(Box::new(move || Ok(client.clone())))
+        .with_runner(runner)
+        .with_reports(reports);
     save_json(&pipe.ws.current_file, current)?;
     pipe.run(steps, None)?;
     Ok(pipe.ws)
@@ -235,6 +238,8 @@ pub struct Workspace {
     pub options: Options,
     pub overrides: Overrides,
     runner: Rc<dyn Runner>,
+    /// The reports of the command (tables on stdout, or `--json`).
+    pub reports: Rc<Reports>,
     pub current_file: PathBuf,
     pub manifest_file: PathBuf,
 }
@@ -264,6 +269,11 @@ impl Pipeline {
 
     pub fn with_runner(mut self, runner: Rc<dyn Runner>) -> Self {
         self.ws.runner = runner;
+        self
+    }
+
+    pub fn with_reports(mut self, reports: Rc<Reports>) -> Self {
+        self.ws = self.ws.with_reports(reports);
         self
     }
 
@@ -325,7 +335,13 @@ impl Workspace {
             settings,
             options,
             runner: Rc::new(SystemRunner),
+            reports: Rc::default(),
         })
+    }
+
+    pub fn with_reports(mut self, reports: Rc<Reports>) -> Self {
+        self.reports = reports;
+        self
     }
 
     pub fn current(&self) -> Result<Current> {

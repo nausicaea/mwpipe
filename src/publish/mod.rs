@@ -35,7 +35,7 @@ use crate::pipeline::{
 };
 use crate::settings::Settings;
 use crate::tools::Runner;
-use crate::util::{Context, Result, file_name, load_json_or_default, save_json};
+use crate::util::{Context, Reports, Result, file_name, load_json_or_default, save_json};
 
 use manifest::{Info, make_bundle, v3_manifest, vortex_manifest};
 use resolve::{apply_picks, fetch_archives, resolve};
@@ -204,10 +204,12 @@ pub struct BuildOptions {
 /// Install a built collection.json into the real setup of the user, as `mwpipe run` installs a fetched collection.
 ///
 /// The file becomes the current collection. Thus a later `mwpipe run` without a collection uses it again.
+#[allow(clippy::too_many_arguments)] // the handles of the pipeline, and the build
 fn install_build(
     settings: &Settings,
     client: &Rc<dyn Nexus>,
     runner: &Rc<dyn Runner>,
+    reports: &Rc<Reports>,
     manifest: &Path,
     mut current: Current,
     steps: &[Step],
@@ -217,7 +219,15 @@ fn install_build(
     fs::create_dir_all(&target).ctx(&target)?;
     fs::copy(manifest, target.join("collection.json")).ctx(manifest)?;
     current.dir = target.strip_prefix(&settings.state_dir).unwrap_or(&target).to_path_buf();
-    run_collection(settings.clone(), options.clone(), client.clone(), runner.clone(), &current, steps)?;
+    run_collection(
+        settings.clone(),
+        options.clone(),
+        client.clone(),
+        runner.clone(),
+        reports.clone(),
+        &current,
+        steps,
+    )?;
     Ok(())
 }
 
@@ -339,6 +349,7 @@ pub fn build_collection(
     settings: &Settings,
     client: Rc<dyn Nexus>,
     runner: Rc<dyn Runner>,
+    reports: Rc<Reports>,
     modlist: &str,
     opts: &BuildOptions,
 ) -> Result<BuildResult> {
@@ -393,6 +404,7 @@ pub fn build_collection(
         scratch_options,
         client.clone(),
         runner.clone(),
+        reports.clone(),
         &Current { dir: PathBuf::from("draft"), ..current.clone() },
         &[Step::Install, Step::Configure, Step::Sort],
     )?;
@@ -427,6 +439,7 @@ pub fn build_collection(
             settings,
             &client,
             &runner,
+            &reports,
             &out_dir.join("collection.json"),
             current,
             steps,

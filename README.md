@@ -63,6 +63,12 @@ With `-d` (`--detach`) as the first argument, it runs mwpipe in the background, 
 `./mwpipe.sh -d voices`. The container stays after the run, for its log (`docker logs`).
 For all options, see `./mwpipe.sh --help` and `./mwpipe.sh run --help`.
 
+mwpipe writes its reports on stdout as tables: the texture report and the reports of the voices step. The log, the
+warnings, the errors and the progress bar go to stderr. Thus `./mwpipe.sh run --check-textures > report.txt` keeps
+only the reports. With `--json`, mwpipe writes the reports as one JSON object on stdout at the end of the command.
+For the fields of the texture report, see [Texture report](#texture-report). For the fields of the voices step, see
+[docs/voices-guide.md](docs/voices-guide.md#the-reports-as-json).
+
 Nexus Premium is necessary. Some mods are not hosted on Nexus. mwpipe lists these mods at the
 end of the download step. To install them, do these steps:
 
@@ -71,6 +77,21 @@ end of the download step. To install them, do these steps:
 
 In Docker, you can set `DOWNLOADS_DIR` in `.env` to a host directory below `$OPENMW_DATA_DIR`.
 Alternatively, copy the files into the volume with `docker cp`.
+
+### Texture report
+
+With `--check-textures`, the textures step scans the meshes that have priority in the data order. It reports the
+textures that these meshes use and that no data folder or BSA provides, for each mod:
+
+```text
+textures: the missing textures for each mod
+mod            missing  examples
+000 Facelift         4  bh/bh_fp_hair, tx_a, tx_b, ...
+```
+
+The full list (texture, mod, mesh) is in `missing-textures.txt` in the state directory. With `--json`, the field
+`textures` has `meshes` (the number of scanned meshes), `missing` (the number of missing textures), `mods` (a list:
+`mod` and all its `textures`) and `list` (the path of the full list, or null).
 
 ### Build a collection from a mod list
 
@@ -323,7 +344,7 @@ GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces 
 | `delta_plugin` runs out of memory | The merge needs much memory. | Set `RAYON_NUM_THREADS=1`. |
 
 To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. The options of
-`mwpipe` itself (`-v`, `--dry-run`, `--progress`, the paths and the key file) can be before or after the command.
+`mwpipe` itself (`-v`, `--dry-run`, `--progress`, `--json`, the paths and the key file) can be before or after the command.
 
 ## Overrides
 
