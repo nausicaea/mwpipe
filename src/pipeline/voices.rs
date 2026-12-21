@@ -240,6 +240,12 @@ impl Workspace {
         voices::report(reports, &scan.plan, &jobs);
         voices::report_changed(reports, &scan.plan);
         voices::report_macros(reports, &removed);
+        for text in voices::unused_overrides(&scan.order, &scan.vcfg) {
+            log::warn!(
+                "voices: [overrides] of voices.toml has {text:?}, but no line of the load order has this text. Use the \
+                 full text of the line as the plugin gives it. A mod can change the text of a line"
+            );
+        }
         let unused = voices::unused_dictionaries(&scan.vcfg, &jobs);
         if !unused.is_empty() {
             log::warn!(
@@ -708,6 +714,25 @@ mod tests {
         write_cfg(&s, &["Mod", "Pack"]);
         run(&s, &tts).unwrap();
         assert_eq!(output(&s), [("nord/m/2.mp3".to_string(), "Goodbye.".to_string())]);
+    }
+
+    #[rstest]
+    fn overrides_replace_the_texts_and_the_log_names_the_unused_ones(dir: TempDir) {
+        let s = setup(dir.path());
+        run(&s, &FakeTts::default()).unwrap();
+        // a mod changed line 2 from "Bye." to "Goodbye."
+        let config = format!("{CONFIG}[overrides]\n\"New line.\" = \"Spoken.\"\n\"Bye.\" = \"See you.\"\n");
+        touch(&s.config_dir.join("voices.toml"), config.as_bytes());
+        let tts = FakeTts::default();
+        let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+        let (result, logs) = capture_logs(|| ws.voices_with(&mut no_reports(), &tts, &FakeCloner::default(), true));
+        result.unwrap();
+        // the other line comes from the cache
+        assert_eq!(*tts.calls.lock().unwrap(), [("n".to_string(), "Spoken.".to_string())]);
+        let expected = [("nord/m/2.mp3", "Goodbye."), ("nord/m/3.mp3", "Spoken.")];
+        assert_eq!(output(&s), expected.map(|(a, b)| (a.to_string(), b.to_string())));
+        let unused: Vec<&String> = logs.iter().map(|(_, m)| m).filter(|m| m.contains("[overrides]")).collect();
+        assert!(unused.len() == 1 && unused[0].contains("\"Bye.\""), "{unused:?}");
     }
 
     /// A zip archive with binary files.

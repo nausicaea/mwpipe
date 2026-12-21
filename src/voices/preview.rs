@@ -42,7 +42,7 @@ impl Filter {
                 if plan.targets.is_empty() {
                     bail!(
                         "The voices step makes no file for the line {id}: VoV or a voice pack has a file for it, the \
-                         line has no speaker, or [lines] of voices.toml does not select it (for example \
+                         line has no speaker, its text in [overrides] of voices.toml is empty, or [lines] of voices.toml does not select it (for example \
                          greetings_only = true)."
                     );
                 }

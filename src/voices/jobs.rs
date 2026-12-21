@@ -235,6 +235,8 @@ pub struct LineCounts {
     pub elsewhere: usize,
     /// The lines skipped for text macros (`skip_macros`).
     pub macros_skipped: usize,
+    /// The lines skipped for an empty text in `[overrides]`.
+    pub overrides_skipped: usize,
     /// The files for a rank of the player (`player_ranks`).
     pub rank_files: usize,
 }
@@ -275,6 +277,7 @@ pub fn counts<'a>(plan: &Plan, jobs: &'a IndexMap<Dir, Job>) -> Counts<'a> {
             no_speaker: plan.no_speaker,
             elsewhere: plan.elsewhere,
             macros_skipped: plan.macros_skipped,
+            overrides_skipped: plan.overrides_skipped,
             rank_files,
         },
         voices: by_voice
@@ -306,6 +309,7 @@ fn counts_text(counts: &Counts) -> String {
     lines.row(["no speaker that mwpipe can find".to_string(), c.no_speaker.to_string()]);
     lines.row(["only for actors not in the game world or not in the cell".to_string(), c.elsewhere.to_string()]);
     lines.row(["skipped for text macros".to_string(), c.macros_skipped.to_string()]);
+    lines.row(["skipped for an empty override".to_string(), c.overrides_skipped.to_string()]);
     let mut voices = Table::new(&[("voice", Align::Left), ("files", Align::Right), ("characters", Align::Right)]);
     for v in &counts.voices {
         voices.row([v.voice.to_string(), v.files.to_string(), v.characters.to_string()]);
@@ -463,7 +467,7 @@ mod tests {
     }
 
     /// The jobs of three lines with a cloned voice (dark elf/m) and a voice of the server (NM for nord/m), as path, text, key.
-    fn jobs_with(pronunciation: &str) -> (Vec<(String, String, String)>, Vec<String>) {
+    fn jobs_with(settings: &str) -> (Vec<(String, String, String)>, Vec<String>) {
         let infos = vec![
             line("1", &[("race", "nord"), ("sex", "m"), ("text", "Hail %God.")]),
             line("2", &[("race", "nord"), ("sex", "m")]),
@@ -471,7 +475,7 @@ mod tests {
         ];
         let order = order(infos, &[]);
         let cfg = cfg(&format!(
-            "[voices]\n\"nord/m\" = \"NM\"\n\"dark elf/m\" = \"original\"\n[macros]\n\"%God\" = \"Vivec\"\n{pronunciation}"
+            "[voices]\n\"nord/m\" = \"NM\"\n\"dark elf/m\" = \"original\"\n[macros]\n\"%God\" = \"Vivec\"\n{settings}"
         ));
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
         let references = HashMap::from([("dark elf/m".to_string(), ("dark elf/m".to_string(), "h".to_string()))]);
@@ -499,6 +503,26 @@ mod tests {
             assert_eq!(old.1 == new.1, old.2 == new.2, "{old:?} {new:?}");
         }
         assert_eq!(found_unused, unused);
+    }
+
+    #[rstest]
+    #[case::text("\"Hail Vivec.\" = \"Hi.\"", &["Hail Vivec.", "Hello.", "Hi."])]
+    #[case::other_rules_apply("\"Hail Vivec.\" = \"Hail @%God#.\"", &["Hail Vivec.", "Hello.", "Hail Vivec."])]
+    #[case::text_of_the_plugin("\"Hail %God.\" = \"Hi.\"", &["Hi.", "Hello.", "Hail Vivec."])]
+    #[case::empty("\"Hail Vivec.\" = \"\"", &["Hail Vivec.", "Hello."])]
+    fn an_override_changes_only_the_key_of_its_line(#[case] overrides: &str, #[case] texts: &[&str]) {
+        // by the info ID: lines 1 and 2 are for nord/m, line 3 for dark elf/m
+        let jobs = |settings: &str| {
+            let (mut jobs, _) = jobs_with(settings);
+            jobs.sort_by_key(|(path, _, _)| path.rsplit('/').next().map(String::from));
+            jobs
+        };
+        let (before, after) = (jobs(""), jobs(&format!("[overrides]\n{overrides}\n")));
+        assert_eq!(after.iter().map(|(_, text, _)| text.as_str()).collect::<Vec<_>>(), texts);
+        for (old, new) in before.iter().zip(&after) {
+            assert_eq!(old.0, new.0);
+            assert_eq!(old.1 == new.1, old.2 == new.2, "{old:?} {new:?}");
+        }
     }
 
     #[test]

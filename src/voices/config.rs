@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::bail;
 use crate::util::{Context, Result};
 
+use super::norm;
 use super::pronunciation::Pronunciation;
 
 /// The replacements for the text macros of the dialogue. "" removes the macro. `%PCName` is always removed.
@@ -240,6 +241,10 @@ pub struct VoiceConfig {
     /// Actor ID -> voice name.
     #[serde(default)]
     pub actors: BTreeMap<String, String>,
+    /// The full text of a line, as the plugin gives it -> the text to speak ("": no file). The step replaces the text
+    /// before all other rules. The white space of the texts is as `norm` gives it after `parse`.
+    #[serde(default)]
+    pub overrides: BTreeMap<String, String>,
     /// Macro name without "%" -> replacement.
     #[serde(default)]
     pub macros: BTreeMap<String, String>,
@@ -352,6 +357,17 @@ impl VoiceConfig {
             );
         }
         cfg.actors = lower(&cfg.actors);
+        let mut overrides = BTreeMap::new();
+        for (text, spoken) in &cfg.overrides {
+            let key = norm(text);
+            if key.is_empty() {
+                bail!("[overrides] has an empty text. Give the full text of a line");
+            }
+            if overrides.insert(key, norm(spoken)).is_some() {
+                bail!("[overrides] has the text {text:?} two times (a line break is the same as a space)");
+            }
+        }
+        cfg.overrides = overrides;
         let mine: BTreeMap<String, String> =
             cfg.macros.iter().map(|(k, v)| (k.trim_start_matches('%').to_lowercase(), v.clone())).collect();
         cfg.macros = DEFAULT_MACROS.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(mine).collect();
@@ -389,6 +405,14 @@ impl VoiceConfig {
     /// Return true if a voice in this file is `original`, or mwpipe clones the voices of unique characters.
     pub fn uses_cloning(&self) -> bool {
         self.cloning.unique_actors || self.voices.values().chain(self.actors.values()).any(|v| v == ORIGINAL)
+    }
+
+    /// The text to speak in place of the text of a line (`[overrides]`). An empty text makes no file.
+    pub fn override_for(&self, text: &str) -> Option<&str> {
+        if self.overrides.is_empty() {
+            return None;
+        }
+        self.overrides.get(&norm(text)).map(String::as_str)
     }
 
     /// The voice of a target directory (the parts below Sound/Vo/AIV, without the file name): the actor, then
@@ -488,6 +512,8 @@ mod tests {
     #[case::no_scheme("[tts]\nendpoint = \"localai:8080\"\n")]
     #[case::bad_toml("[tts\n")]
     #[case::empty_reference("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"nord/m\" = []\n")]
+    #[case::override_without_text("[tts]\nendpoint = \"http://x\"\n[overrides]\n\" \" = \"a\"\n")]
+    #[case::same_override("[tts]\nendpoint = \"http://x\"\n[overrides]\n\"A b\" = \"a\"\n\"A  b\" = \"b\"\n")]
     #[case::pronunciation("[tts]\nendpoint = \"http://x\"\n[pronunciation.global]\nVivec = \"\"\n")]
     fn invalid(#[case] text: &str) {
         assert!(VoiceConfig::parse(text).is_err());
