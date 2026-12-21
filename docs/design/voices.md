@@ -119,7 +119,7 @@ Thus it can run after the post-processing steps: `./mwpipe.sh voices` runs it al
    (see [Patch for Purists](#patch-for-purists)). If the text of the last version
    is different from the text in the base master, generate the line again, also if a file exists.
    An option disables this check.
-6. **Prepare the text.** Remove the hyperlink markup. Replace the text macros (see [Text macros](#text-macros)).
+6. **Prepare the text.** Replace the text if `[overrides]` has it (an empty value makes no file). Remove the hyperlink markup. Replace the text macros (see [Text macros](#text-macros)).
    Then apply the pronunciation dictionary for the speaker (ADR-0018).
 7. **Report.** Write the number of lines and the number of characters for each voice. With `--dry-run`, stop here.
    The user can then estimate the time before generation starts.

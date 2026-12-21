@@ -216,7 +216,7 @@ The object of the voices step has these fields in `voices` (a field is missing i
 
 | Field | Contents |
 | --- | --- |
-| `counts.lines` | The counts of the lines: `lines` (VoV can play them), `changed` (by mods), `no_speaker`, `elsewhere` (only for actors that are not in the game world or not in the cell of the line), `macros_skipped`, and `rank_files` (the files for a rank of the player). |
+| `counts.lines` | The counts of the lines: `lines` (VoV can play them), `changed` (by mods), `no_speaker`, `elsewhere` (only for actors that are not in the game world or not in the cell of the line), `macros_skipped`, `overrides_skipped` (an empty text in `[overrides]`), and `rank_files` (the files for a rank of the player). |
 | `counts.voices` | A list: `voice`, `files` and `characters` for each voice. |
 | `counts.sources` | A list: `source`, `files`, `texts` and `characters` for each source, in the order of the files. |
 | `counts.files`, `counts.texts` | The number of files and of texts. |
@@ -253,6 +253,31 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
   the same time do not make the step faster there.
 
 A change of `model` makes all files again, because the model is part of the cache key.
+
+## Text overrides
+
+To change the spoken text of one line, write it in `config/voices.toml`:
+
+```toml
+[overrides]
+"[Whispers: Spoil-sport.]" = "Spoil-sport."   # say only the words of the speaker
+"Zzzzz..." = ""                               # no file for this line
+'He said "go", %PCName.' = "He said go."
+```
+
+- The key is the full text of the line as the plugin gives it, with `@`, `#` and the macros (`%PCName`). Upper and
+  lower case are different. White space is not important: write a line break as one space.
+- Use `'...'` for a text that has the character `"`.
+- The override applies to all lines with this text, for all speakers.
+- An empty value makes no file for the line. The report of the counts gives the number of these lines.
+- An override does not replace a file of VoV or of a voice pack. The step makes a file only for a line that has no
+  file, or whose text a mod changed.
+- The step logs a warning for each override that matches no line of the load order, for example after a mod changed
+  the text.
+
+The step applies the overrides first. Then it applies the other rules to the new text: the macros and the
+pronunciation. The subtitles of the game do not change. A change of an override makes again only the lines with this
+text.
 
 ## Pronunciation
 

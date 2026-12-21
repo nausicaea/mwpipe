@@ -1,5 +1,6 @@
 //! The plan of the voices step: the speakers of each line, and the files to make for them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -23,6 +24,8 @@ pub struct Plan {
     /// The lines whose text is different from the base game, in the order of the load order.
     pub changed: Vec<ChangedLine>,
     pub macros_skipped: usize,
+    /// The lines with an empty text in `[overrides]`.
+    pub overrides_skipped: usize,
     /// The targets for a rank of the player (`player_ranks` in `[lines]`).
     pub rank_files: usize,
 }
@@ -106,7 +109,16 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
     let mut result = Plan::default();
     let no_paths = HashSet::new();
     for info in order.infos.values().filter(|info| wanted(info, cfg)) {
-        if cfg.lines.skip_macros.all() && text::MACRO.is_match(&info.text) {
+        // the override comes before all other rules, also before the rules for the macros
+        let spoken = match cfg.override_for(&info.text) {
+            Some("") => {
+                result.overrides_skipped += 1;
+                continue;
+            }
+            Some(text) => Cow::Owned(Info { text: text.to_string(), ..info.clone() }),
+            None => Cow::Borrowed(info),
+        };
+        if cfg.lines.skip_macros.all() && text::MACRO.is_match(&spoken.text) {
             result.macros_skipped += 1;
             continue;
         }
@@ -124,20 +136,22 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
             let mut existing: Vec<&Dir> = paths.iter().collect();
             existing.sort();
             for path in existing {
-                result.add(path.clone(), info); // replace the old file at the same place in the lookup order
+                result.add(path.clone(), &spoken); // replace the old file at the same place in the lookup order
             }
         }
-        planner.line(info, paths).plan(&mut result);
+        planner.line(&spoken, paths).plan(&mut result);
     }
     result
 }
 
-/// Return true if VoV can play the line (not a voice or journal entry, and not empty), and `[lines]` selects it.
+/// Return true if VoV can play the line: not a voice or journal entry, and not empty.
+fn playable(info: &Info) -> bool {
+    !matches!(info.kind, Kind::Voice | Kind::Journal) && !info.text.trim().is_empty()
+}
+
+/// Return true if VoV can play the line, and `[lines]` selects it.
 fn wanted(info: &Info, cfg: &VoiceConfig) -> bool {
-    !matches!(info.kind, Kind::Voice | Kind::Journal)
-        && (!cfg.lines.greetings_only || info.kind == Kind::Greeting)
-        && selected_source(&info.source, cfg)
-        && !info.text.trim().is_empty()
+    playable(info) && (!cfg.lines.greetings_only || info.kind == Kind::Greeting) && selected_source(&info.source, cfg)
 }
 
 /// Return true if `plugins` in `[lines]` is empty or has the source (the names are in lower case).
@@ -151,6 +165,16 @@ fn selected_source(source: &str, cfg: &VoiceConfig) -> bool {
 pub fn unknown_plugins<'a>(order: &LoadOrder, cfg: &'a VoiceConfig) -> Vec<&'a str> {
     let sources: HashSet<String> = order.infos.values().map(|info| info.source.to_lowercase()).collect();
     cfg.lines.plugins.iter().filter(|p| !sources.contains(*p)).map(String::as_str).collect()
+}
+
+/// The texts in `[overrides]` that no line of the load order has, for example because a mod changed the text. This
+/// includes the lines that `[lines]` does not select: a run for some lines gives no wrong report.
+pub fn unused_overrides<'a>(order: &LoadOrder, cfg: &'a VoiceConfig) -> Vec<&'a str> {
+    if cfg.overrides.is_empty() {
+        return Vec::new();
+    }
+    let texts: HashSet<String> = order.infos.values().filter(|i| playable(i)).map(|i| norm(&i.text)).collect();
+    cfg.overrides.keys().filter(|text| !texts.contains(*text)).map(String::as_str).collect()
 }
 
 /// The speaker groups of the load order, for all lines.
@@ -514,6 +538,47 @@ a = \"hero\"\n"),
         let infos = vec![line("1", &[("text", "Hello, %PCName.")])];
         let plan = plan(&order(infos, &[]), &VoiceIndex::new(), &cfg("[lines]\nskip_macros = true\n"), &HashMap::new());
         assert_eq!((plan.targets.len(), plan.macros_skipped), (0, 1));
+    }
+
+    /// The plan of one line for nord/m with a macro. `[lines]` skips the texts with macros, thus the override must
+    /// come first. `old`: the text in the base game, where a file of VoV exists.
+    #[rstest]
+    #[case::no_override("", None, &[], (1, 0, 0))]
+    #[case::text_without_macros("\"Hail, %Rank.\" = \"Hail.\"", None, &[("nord/m/1", "Hail.")], (0, 0, 0))]
+    #[case::text_with_a_macro("\"Hail, %Rank.\" = \"Hi, %Rank.\"", None, &[], (1, 0, 0))]
+    #[case::empty("\"Hail, %Rank.\" = \" \"", None, &[], (0, 1, 0))]
+    #[case::part_of_the_text("\"Hail\" = \"Hi\"", None, &[], (1, 0, 0))]
+    #[case::other_case("\"hail, %Rank.\" = \"Hi.\"", None, &[], (1, 0, 0))]
+    #[case::changed_line("\"Hail, %Rank.\" = \"Hail.\"", Some("Old."), &[("nord/m/1", "Hail.")], (0, 0, 1))]
+    #[case::file_of_vov("\"Hail, %Rank.\" = \"Hail.\"", Some("Hail, %Rank."), &[], (0, 0, 0))]
+    fn overrides_come_before_the_other_rules(
+        #[case] overrides: &str,
+        #[case] old: Option<&str>,
+        #[case] expected: &[(&str, &str)],
+        #[case] counts: (usize, usize, usize),
+    ) {
+        // the plugin has a line break: it is the same as a space
+        let order = order(vec![line("1", &[("race", "nord"), ("sex", "m"), ("text", "Hail,\r\n%Rank.")])], &[]);
+        let cfg = cfg(&format!("[lines]\nskip_macros = true\n[overrides]\n{overrides}\n"));
+        let index = if old.is_some() { index(&[("1", &[&["nord", "m"]])]) } else { VoiceIndex::new() };
+        let base = old.map(|text| ("1".to_string(), text.to_string())).into_iter().collect();
+        let plan = plan(&order, &index, &cfg, &base);
+        let found: Vec<(String, &str)> = plan.targets.iter().map(|(t, i)| (t.join("/"), i.text.as_str())).collect();
+        assert_eq!(found, expected.iter().map(|(t, x)| (t.to_string(), *x)).collect::<Vec<_>>());
+        assert_eq!((plan.macros_skipped, plan.overrides_skipped, plan.changed.len()), counts);
+        // the report of the changed lines has the text of the plugin
+        assert!(plan.changed.iter().all(|c| c.new == "Hail,\r\n%Rank."));
+    }
+
+    #[rstest]
+    #[case::match_("Hello.", "topic", &[])]
+    #[case::white_space(" Hello. ", "topic", &[])]
+    #[case::changed_text("Hello!", "topic", &["Hello!"])]
+    #[case::journal("Hello.", "journal", &["Hello."])]
+    fn unused_overrides_match_no_line(#[case] text: &str, #[case] kind: &str, #[case] expected: &[&str]) {
+        // greetings_only does not select the topic, but its override is correct
+        let cfg = cfg(&format!("[lines]\ngreetings_only = true\n[overrides]\n\"{text}\" = \"\"\n"));
+        assert_eq!(unused_overrides(&order(vec![line("1", &[("kind", kind)])], &[]), &cfg), expected);
     }
 
     #[rstest]
