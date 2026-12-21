@@ -44,7 +44,7 @@ runs `apply` without the TTS server. The load order is: 53 plugins, with `TR_Mai
 | Phase | Time | Result |
 | --- | --- | --- |
 | `read_load_order` | 1.76 s | No index is necessary. |
-| `references` | 2.43 s | 69 voices (1.98 s for 77 voices with 6 s references). No cache is necessary now. Measure again with more unique characters. |
+| `references` | 2.43 s | 69 voices (1.98 s for 77 voices with 6 s references). No cache. The run has the unique characters already. Approximately 160 voices are possible, thus approximately 4 s. |
 | `base_texts` | 0.35 s | Low value. The removal of the second read saves less than 0.4 s. |
 | `voice_index` | 0.01 s | No change. |
 | `plan` and `make_jobs` | 1.04 s | No change. This phase was not in the list above. |

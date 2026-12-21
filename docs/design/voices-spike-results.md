@@ -87,7 +87,8 @@ the 8 lines with a different macro. All 8 use `%CrimeGoldTurnIn`.
 - The form of address of `%PCName` has the most value: 2,634 lines. Now, the step removes the name. This
   sometimes gives an incorrect sentence: "You, %PCName, are the new chieftain of Thirsk!" → "You, are the new
   chieftain of Thirsk!". A form of address ("You, friend, are …") corrects this.
-- `%Global` changes only 8 lines (`%CrimeGoldTurnIn`). The value of this rule is low.
+- `%Global` changes only 8 lines (`%CrimeGoldTurnIn`), and `[macros]` of the example `voices.toml` gives this
+  macro a value already. Thus ADR-0018 has no rule for `%Global` now.
 - The stage directions change a maximum of 268 lines (a line with two types of bracket is in two rows). The
   examples show that the rule is correct for most lines:
   - `[...]` alone is a description, not speech: "[The slave is too frightened to talk to you.]", "[Karrod says
