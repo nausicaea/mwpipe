@@ -85,7 +85,7 @@ t_yok_duadri = "skip"
 # makes no file for the line. Write a line break as a space. Use '...' for a text that has the character ". The step
 # applies the other rules (macros, pronunciation) to the new text. The log names each override that matches no line.
 [overrides]
-# "Hmmph! *cough* What?" = "Hmph! What?"
+# "[Whispers: Spoil-sport.]" = "Spoil-sport."
 
 # Replacements for text macros. %PCName is always removed. "" removes the macro. mwpipe fills %Name, %Race,
 # %Class, %Faction and %Rank from the speaker when it knows them; a value here is for the other files. The log

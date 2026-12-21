@@ -260,8 +260,8 @@ To change the spoken text of one line, write it in `config/voices.toml`:
 
 ```toml
 [overrides]
-"Hmmph! *cough* What?" = "Hmph! What?"
-"[He does not speak.]" = ""              # no file for this line
+"[Whispers: Spoil-sport.]" = "Spoil-sport."   # say only the words of the speaker
+"Zzzzz..." = ""                               # no file for this line
 'He said "go", %PCName.' = "He said go."
 ```
 
