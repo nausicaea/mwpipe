@@ -209,7 +209,7 @@ fn install_build(
     settings: &Settings,
     client: &Rc<dyn Nexus>,
     runner: &Rc<dyn Runner>,
-    reports: &Rc<Reports>,
+    reports: &mut Reports,
     manifest: &Path,
     mut current: Current,
     steps: &[Step],
@@ -219,15 +219,7 @@ fn install_build(
     fs::create_dir_all(&target).ctx(&target)?;
     fs::copy(manifest, target.join("collection.json")).ctx(manifest)?;
     current.dir = target.strip_prefix(&settings.state_dir).unwrap_or(&target).to_path_buf();
-    run_collection(
-        settings.clone(),
-        options.clone(),
-        client.clone(),
-        runner.clone(),
-        reports.clone(),
-        &current,
-        steps,
-    )?;
+    run_collection(settings.clone(), options.clone(), client.clone(), runner.clone(), reports, &current, steps)?;
     Ok(())
 }
 
@@ -349,7 +341,7 @@ pub fn build_collection(
     settings: &Settings,
     client: Rc<dyn Nexus>,
     runner: Rc<dyn Runner>,
-    reports: Rc<Reports>,
+    reports: &mut Reports,
     modlist: &str,
     opts: &BuildOptions,
 ) -> Result<BuildResult> {
@@ -404,7 +396,7 @@ pub fn build_collection(
         scratch_options,
         client.clone(),
         runner.clone(),
-        reports.clone(),
+        reports,
         &Current { dir: PathBuf::from("draft"), ..current.clone() },
         &[Step::Install, Step::Configure, Step::Sort],
     )?;
@@ -439,7 +431,7 @@ pub fn build_collection(
             settings,
             &client,
             &runner,
-            &reports,
+            reports,
             &out_dir.join("collection.json"),
             current,
             steps,

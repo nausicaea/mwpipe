@@ -1,10 +1,9 @@
 //! The reports of mwpipe (ADR-0020): tables of text on stdout, or one JSON object on stdout at the end of the
 //! command (`--json`). The log, the warnings and the progress bar stay on stderr.
 //!
-//! `main` makes one `Reports` for the command and gives it to the pipeline (`Workspace::reports`). The steps
-//! write their reports to it.
+//! `main` makes one `Reports` for the command. It gives `&mut Reports` to the steps that write reports (for example
+//! `Pipeline::run`, `Workspace::voices`), and at the end it calls `finish`.
 
-use std::cell::RefCell;
 use std::io::Write;
 
 use serde::Serialize;
@@ -73,15 +72,15 @@ impl Table {
 pub struct Reports {
     json: bool,
     /// The reports of the command, for `--json`.
-    values: RefCell<Map<String, Value>>,
+    values: Map<String, Value>,
     /// Where the reports go: stdout, or a buffer in the tests.
-    output: RefCell<Box<dyn Write>>,
+    output: Box<dyn Write>,
 }
 
 impl Reports {
     /// Reports to `output`. `json`: one JSON object at the end (`finish`), and no tables.
     pub fn new(json: bool, output: Box<dyn Write>) -> Reports {
-        Reports { json, values: RefCell::new(Map::new()), output: RefCell::new(output) }
+        Reports { json, values: Map::new(), output }
     }
 
     /// Reports to stdout (`--json`: `json`).
@@ -92,28 +91,27 @@ impl Reports {
     /// Write a report. `key` is the field of the report in the JSON object; a dot makes an object in an object
     /// ("voices.estimate"). `title` goes to the log, and before the text on the output. `text` makes the text of
     /// the report (only without `--json`).
-    pub fn write(&self, key: &str, title: &str, value: &impl Serialize, text: impl FnOnce() -> String) {
+    pub fn write(&mut self, key: &str, title: &str, value: &impl Serialize, text: impl FnOnce() -> String) {
         log::info!("{title}");
         if self.json {
             let value = serde_json::to_value(value).unwrap_or(Value::Null);
-            insert(&mut self.values.borrow_mut(), key, value);
+            insert(&mut self.values, key, value);
         } else {
             self.out(&format!("{title}\n{}\n", text()));
         }
     }
 
     /// With `--json`: write the reports of the command as one JSON object.
-    pub fn finish(&self) {
+    pub fn finish(mut self) {
         if self.json {
-            let values = std::mem::take(&mut *self.values.borrow_mut());
+            let values = std::mem::take(&mut self.values);
             let text = serde_json::to_string_pretty(&Value::Object(values)).unwrap_or_default();
             self.out(&format!("{text}\n"));
         }
     }
 
-    fn out(&self, text: &str) {
-        let mut output = self.output.borrow_mut();
-        let _ = output.write_all(text.as_bytes()).and_then(|()| output.flush());
+    fn out(&mut self, text: &str) {
+        let _ = self.output.write_all(text.as_bytes()).and_then(|()| self.output.flush());
     }
 }
 
@@ -184,7 +182,7 @@ mod tests {
     fn a_report_goes_to_the_output_and_only_its_title_to_the_log() {
         let mut table = Table::new(&[("name", Align::Left)]);
         table.row(["row"]);
-        let (reports, out) = reports(false);
+        let (mut reports, out) = reports(false);
         let logs = capture_logs(|| reports.write("a", "t: title", &1, || table.render())).1;
         reports.finish();
         assert_eq!(out.text(), "t: title\nname\nrow\n\n");
@@ -193,7 +191,7 @@ mod tests {
 
     #[test]
     fn json_writes_one_object_at_the_end() {
-        let (reports, out) = reports(true);
+        let (mut reports, out) = reports(true);
         reports.write("voices.lines", "t", &serde_json::json!({"lines": 2}), || unreachable!());
         reports.write("voices.files", "t", &3, String::new);
         reports.write("textures", "t", &[1], String::new);

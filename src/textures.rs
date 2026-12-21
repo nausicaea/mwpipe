@@ -179,7 +179,7 @@ pub struct ModTextures {
 
 /// Report the missing textures for each mod, with `examples` names for each mod in the table. Write the full list
 /// to `out_file`.
-pub fn report(reports: &Reports, result: &MissingTextures, out_file: Option<&Path>, examples: usize) -> Result<()> {
+pub fn report(reports: &mut Reports, result: &MissingTextures, out_file: Option<&Path>, examples: usize) -> Result<()> {
     let mut mods: Vec<ModTextures> =
         result.by_mod().into_iter().map(|(module, textures)| ModTextures { module, textures }).collect();
     mods.sort_by_key(|m| std::cmp::Reverse(m.textures.len())); // stable: the names stay sorted

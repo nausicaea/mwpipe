@@ -42,16 +42,21 @@ impl Write for Output {
 }
 
 /// Reports (`json`: as `--json`) that write to a buffer, and the buffer.
-pub fn reports(json: bool) -> (std::rc::Rc<Reports>, Output) {
+pub fn reports(json: bool) -> (Reports, Output) {
     let out = Output::default();
-    (std::rc::Rc::new(Reports::new(json, Box::new(out.clone()))), out)
+    (Reports::new(json, Box::new(out.clone())), out)
+}
+
+/// Reports that write to nothing, for the tests that do not check the reports.
+pub fn no_reports() -> Reports {
+    Reports::new(false, Box::new(std::io::sink()))
 }
 
 /// Run `f` with reports to a buffer (`json`: as `--json`). Return its result and the output, with the JSON object
 /// at the end.
-pub fn capture_reports<R>(json: bool, f: impl FnOnce(&std::rc::Rc<Reports>) -> R) -> (R, String) {
-    let (reports, out) = reports(json);
-    let result = f(&reports);
+pub fn capture_reports<R>(json: bool, f: impl FnOnce(&mut Reports) -> R) -> (R, String) {
+    let (mut reports, out) = reports(json);
+    let result = f(&mut reports);
     reports.finish();
     (result, out.text())
 }
