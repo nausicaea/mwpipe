@@ -43,7 +43,7 @@ use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, Workspac
 use crate::publish::{BuildOptions, build_collection};
 use crate::settings::{PathOptions, Settings, read_api_key};
 use crate::tools::SystemRunner;
-use crate::util::{Context, Error, Result, file_stem, init_logging};
+use crate::util::{Context, Error, Reports, Result, file_stem, init_logging};
 
 const EPILOG: &str = "These environment variables are equivalent to the path flags: OPENMW_DATA_DIR, OPENMW_CONFIG_DIR, \
     OPENMW_CONFIG, MORROWIND_DATA_FILES, MODS_DIR, DOWNLOADS_DIR, GENERATED_DIR, MWPIPE_CACHE_DIR, MWPIPE_STATE_DIR, \
@@ -361,9 +361,9 @@ fn main() -> std::result::Result<(), Report> {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     util::enable_progress(cli.progress);
-    util::enable_json(cli.json);
-    run(cli).map_err(Report)?;
-    util::finish_reports();
+    let reports = Rc::new(Reports::stdout(cli.json));
+    run(cli, &reports).map_err(Report)?;
+    reports.finish();
     Ok(())
 }
 
@@ -376,7 +376,7 @@ impl fmt::Debug for Report {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli, reports: &Rc<Reports>) -> Result<()> {
     for (old, new) in deprecations(&cli.command) {
         log::warn!("'{old}' is deprecated. Use '{new}'. A later version of mwpipe removes the old form.");
     }
@@ -407,7 +407,7 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Postprocess { sort, enlightened_flames } => {
             let opts = Options { sort_mode: sort, enlightened_flames, ..Options::default() };
-            Pipeline::new(settings, opts)?.run(&Step::POSTPROCESS, None)
+            Pipeline::new(settings, opts)?.with_reports(reports.clone()).run(&Step::POSTPROCESS, None)
         }
         Command::DedupeDownloads => {
             let dry_run = settings.dry_run;
@@ -416,22 +416,22 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Voices { command: None | Some(VoicesCommand::Generate) } => {
-            Pipeline::new(settings, Options::default())?.run(&[Step::Voices], None)
+            Pipeline::new(settings, Options::default())?.with_reports(reports.clone()).run(&[Step::Voices], None)
         }
         Command::Voices { command: Some(VoicesCommand::Export { file }) } | Command::ExportVoices { file } => {
-            Workspace::new(settings, Options::default())?.export_voices(&file)
+            Workspace::new(settings, Options::default())?.with_reports(reports.clone()).export_voices(&file)
         }
         Command::Voices { command: Some(VoicesCommand::Import { file }) } | Command::ImportVoices { file } => {
-            Workspace::new(settings, Options::default())?.import_voices(&file)
+            Workspace::new(settings, Options::default())?.with_reports(reports.clone()).import_voices(&file)
         }
         Command::Voices { command: Some(VoicesCommand::PurgeProfiles) } => {
-            Workspace::new(settings, Options::default())?.purge_voice_profiles()
+            Workspace::new(settings, Options::default())?.with_reports(reports.clone()).purge_voice_profiles()
         }
         Command::Voices { command: Some(VoicesCommand::Normalize) } => {
-            Workspace::new(settings, Options::default())?.normalize_voices()
+            Workspace::new(settings, Options::default())?.with_reports(reports.clone()).normalize_voices()
         }
-        Command::BuildCollection(build) => cmd_build_collection(&settings, client()?, &build),
-        Command::Run(args) => cmd_run(settings, client, args),
+        Command::BuildCollection(build) => cmd_build_collection(&settings, client()?, reports, &build),
+        Command::Run(args) => cmd_run(settings, client, reports, args),
     }
 }
 
@@ -453,7 +453,12 @@ fn client_factory(cli: &Cli, download_limit: u64) -> Result<ClientFactory> {
 }
 
 /// `build-collection`: read the mod list (`-`: stdin) and make the collection.
-fn cmd_build_collection(settings: &Settings, client: Rc<dyn Nexus>, build: &BuildArgs) -> Result<()> {
+fn cmd_build_collection(
+    settings: &Settings,
+    client: Rc<dyn Nexus>,
+    reports: &Rc<Reports>,
+    build: &BuildArgs,
+) -> Result<()> {
     let text = if build.modlist == "-" {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text)?;
@@ -462,7 +467,8 @@ fn cmd_build_collection(settings: &Settings, client: Rc<dyn Nexus>, build: &Buil
         let path = PathBuf::from(&build.modlist);
         std::fs::read_to_string(&path).ctx(&path)?
     };
-    let result = build_collection(settings, client, Rc::new(SystemRunner), &text, &build.build_options())?;
+    let result =
+        build_collection(settings, client, Rc::new(SystemRunner), reports.clone(), &text, &build.build_options())?;
     // through Value: its objects sort their keys
     let result = serde_json::to_value(&result).unwrap_or_default();
     log::info!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
@@ -471,7 +477,7 @@ fn cmd_build_collection(settings: &Settings, client: Rc<dyn Nexus>, build: &Buil
 
 /// `run`: the steps of the arguments, without the skipped steps. Without a collection, use the collection that
 /// the last run fetched.
-fn cmd_run(settings: Settings, client: ClientFactory, args: RunArgs) -> Result<()> {
+fn cmd_run(settings: Settings, client: ClientFactory, reports: &Rc<Reports>, args: RunArgs) -> Result<()> {
     let RunArgs { collection, steps, skip, include_optional, allow_missing, install } = args;
     let skip = skip.map(|s| s.0).unwrap_or_default();
     let mut steps: Vec<Step> = steps.map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or_else(|| install.steps());
@@ -482,7 +488,7 @@ fn cmd_run(settings: Settings, client: ClientFactory, args: RunArgs) -> Result<(
         steps.retain(|s| *s != Step::Fetch); // use the collection fetched the last time
     }
     let opts = Options { include_optional, allow_missing, ..install.options() };
-    Pipeline::new(settings, opts)?.with_client(client).run(&steps, reference.as_ref())?;
+    Pipeline::new(settings, opts)?.with_client(client).with_reports(reports.clone()).run(&steps, reference.as_ref())?;
     log::info!("done");
     Ok(())
 }
@@ -637,7 +643,7 @@ mod tests {
             "build-collection",
             "-",
         ];
-        let err = run(Cli::try_parse_from(args).unwrap()).unwrap_err();
+        let err = run(Cli::try_parse_from(args).unwrap(), &Rc::default()).unwrap_err();
         assert!(err.to_string().contains("both read stdin"), "{err}");
     }
 }

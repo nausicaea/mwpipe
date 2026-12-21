@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use crate::bail;
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
-use crate::util::{Align, Context, Result, Table, check_writable, ext_lower, file_name, sorted_dir, write_report};
+use crate::util::{Align, Context, Reports, Result, Table, check_writable, ext_lower, file_name, sorted_dir};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
@@ -176,7 +176,7 @@ impl Workspace {
             if services.is_some() {
                 let selection = voices::generate::select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
                 log::info!("[dry-run] voices: would make {}", selection.describe(&inputs.jobs));
-                inputs.estimate(Rate::load(&rate_file)?.as_ref());
+                inputs.estimate(&self.reports, Rate::load(&rate_file)?.as_ref());
             }
             log::info!("[dry-run] voices: no files generated");
             return Ok(());
@@ -195,7 +195,7 @@ impl Workspace {
                     }
                     None => Rate::load(&rate_file)?,
                 };
-                inputs.estimate(rate.as_ref());
+                inputs.estimate(&self.reports, rate.as_ref());
                 failed
             }
             None => Vec::new(),
@@ -236,7 +236,7 @@ impl Workspace {
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
         let (jobs, mut missing, skipped, removed) = voices::make_jobs(&plan, &order, &vcfg, &hashes);
-        report_skipped(&skipped);
+        report_skipped(&self.reports, &skipped);
         if let Some(creature) = missing.remove("creature") {
             log::info!(
                 "voices: {} creature lines skipped (set 'creature' in [voices], or the creature in [actors])",
@@ -244,8 +244,8 @@ impl Workspace {
             );
         }
         check_missing(&missing)?;
-        voices::report(&plan, &jobs);
-        voices::report_macros(&removed);
+        voices::report(&self.reports, &plan, &jobs);
+        voices::report_macros(&self.reports, &removed);
         Ok(Inputs { vcfg, references, jobs, cache: self.settings.cache_dir.join("voices") })
     }
 }
@@ -267,13 +267,13 @@ fn check_plugins(order: &LoadOrder, vcfg: &VoiceConfig) -> Result<()> {
 }
 
 /// Report the files that the voice `skip` removes, for each race and sex.
-fn report_skipped(skipped: &BTreeMap<String, usize>) {
+fn report_skipped(reports: &Reports, skipped: &BTreeMap<String, usize>) {
     if skipped.is_empty() {
         return;
     }
     let total: usize = skipped.values().sum();
     let title = format!("voices: {total} files skipped, because voices.toml gives them the voice \"{SKIP}\"");
-    write_report("voices.skipped", &title, skipped, || {
+    reports.write("voices.skipped", &title, skipped, || {
         let mut table = Table::new(&[("race/sex", Align::Left), ("files", Align::Right)]);
         for (name, files) in skipped {
             table.row([name.clone(), files.to_string()]);
@@ -327,9 +327,9 @@ struct Inputs {
 
 impl Inputs {
     /// Log the estimated time of the texts that are not in the cache.
-    fn estimate(&self, rate: Option<&Rate>) {
+    fn estimate(&self, reports: &Reports, rate: Option<&Rate>) {
         let todo: Vec<&Job> = pending(&self.jobs, &self.cache).into_values().collect();
-        estimate::report(rate, &self.vcfg.tts.model, &todo);
+        estimate::report(reports, rate, &self.vcfg.tts.model, &todo);
     }
 
     /// Make the missing audio with the servers that answer. Return the texts that failed. With more cloned
@@ -517,8 +517,9 @@ mod tests {
     use crate::openmw_cfg::OpenMWConfig;
     use crate::pipeline::{Manifest, Options, Pipeline, Step};
     use crate::settings::Settings;
+    use crate::testutil::capture_reports;
     use crate::testutil::{dir, settings, touch};
-    use crate::util::{capture_logs, capture_output, walk_files};
+    use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
     use crate::voices::cloning::tests::FakeCloner;
     use crate::voices::generate::tests::FakeTts;
@@ -835,9 +836,11 @@ mod tests {
         let mut s = setup(dir.path());
         s.dry_run = true;
         let dry_run = |s: &Settings, json: bool| {
-            let ws = Workspace::new(s.clone(), Options::default()).unwrap();
             let ((result, out), logs) = capture_logs(|| {
-                capture_output(json, || ws.voices_with(&FakeTts::default(), &FakeCloner::default(), true))
+                capture_reports(json, |reports| {
+                    let ws = Workspace::new(s.clone(), Options::default()).unwrap().with_reports(reports.clone());
+                    ws.voices_with(&FakeTts::default(), &FakeCloner::default(), true)
+                })
             });
             result.unwrap();
             (out, logs.into_iter().map(|(_, line)| line).collect::<Vec<_>>())

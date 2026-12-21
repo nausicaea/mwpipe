@@ -11,7 +11,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::util::{Align, Table, write_report};
+use crate::util::{Align, Reports, Table};
 use crate::util::{Result, load_json, save_json};
 
 use super::generate::Job;
@@ -165,7 +165,7 @@ pub struct SourceEstimate<'a> {
 
 /// Report the estimated time of the texts that are not in the cache, in total and for each source. Without a rate
 /// for the model, tell the user how to measure one.
-pub fn report(rate: Option<&Rate>, model: &str, todo: &[&Job]) {
+pub fn report(reports: &Reports, rate: Option<&Rate>, model: &str, todo: &[&Job]) {
     if todo.is_empty() {
         return;
     }
@@ -194,7 +194,7 @@ pub fn report(rate: Option<&Rate>, model: &str, todo: &[&Job]) {
             .collect(),
     };
     let title = "voices: estimate of the time for the texts that are not in the cache";
-    write_report("voices.estimate", title, &estimate, || {
+    reports.write("voices.estimate", title, &estimate, || {
         let mut table = Table::new(&[
             ("source", Align::Left),
             ("hours", Align::Right),
@@ -218,7 +218,8 @@ pub const ALL_SOURCES: &str = "(all sources)";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::{capture_logs, capture_output};
+    use crate::testutil::capture_reports;
+    use crate::util::capture_logs;
     use rstest::rstest;
 
     fn samples(pairs: &[(usize, f64)]) -> Vec<Sample> {
@@ -279,7 +280,7 @@ mod tests {
         let jobs =
             [job("Morrowind.esm", "a"), job("A_very_long_name_of_a_plugin.esp", "bb"), job("Morrowind.esm", "ccc")];
         let todo: Vec<&Job> = jobs.iter().collect();
-        let ((_, out), logs) = capture_logs(|| capture_output(false, || report(Some(&rate), "m", &todo)));
+        let ((_, out), logs) = capture_logs(|| capture_reports(false, |r| report(r, Some(&rate), "m", &todo)));
         assert_eq!(
             out,
             "voices: estimate of the time for the texts that are not in the cache\n\
@@ -291,7 +292,7 @@ mod tests {
         );
         assert!(logs.iter().all(|(_, l)| !l.contains("Morrowind.esm") && !l.contains("rate:")), "{logs:?}");
 
-        let ((_, out), logs) = capture_logs(|| capture_output(false, || report(Some(&rate), "other", &todo)));
+        let ((_, out), logs) = capture_logs(|| capture_reports(false, |r| report(r, Some(&rate), "other", &todo)));
         assert!(out.is_empty());
         assert!(logs.iter().any(|(_, l)| l.contains("no estimate of the time")), "{logs:?}");
     }
@@ -301,7 +302,7 @@ mod tests {
         let rate = rate();
         let jobs = [job("Morrowind.esm", "a"), job("Mod.esp", "bb")];
         let todo: Vec<&Job> = jobs.iter().collect();
-        let (_, out) = capture_output(true, || report(Some(&rate), "m", &todo));
+        let (_, out) = capture_reports(true, |r| report(r, Some(&rate), "m", &todo));
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
             value["voices"]["estimate"],

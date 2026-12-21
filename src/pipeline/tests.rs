@@ -365,8 +365,9 @@ fn textures_step_reports_and_writes_list(dir: TempDir) {
     let mut cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
     cfg.data = vec![s.morrowind_data.clone(), module, s.generated_dir.clone()];
     cfg.save(&s.openmw_cfg, Some(&s.state_dir.join("backups"))).unwrap();
-    let (result, out) =
-        crate::util::capture_output(false, || Pipeline::new(s.clone(), Options::default()).unwrap().ws.textures());
+    let (result, out) = crate::testutil::capture_reports(false, |r| {
+        Pipeline::new(s.clone(), Options::default()).unwrap().with_reports(r.clone()).ws.textures()
+    });
     result.unwrap();
     assert!(out.lines().any(|l| l.starts_with("000 Facelift") && l.contains(" 1  bh/bh_fp_hair")), "{out}");
     let listing = fs::read_to_string(s.state_dir.join("missing-textures.txt")).unwrap();

@@ -10,7 +10,7 @@ use super::estimate::{ALL_SOURCES, by_source};
 use super::generate::{Job, cache_key};
 use super::records::{Info, LoadOrder, Names, Npc};
 use super::{Dir, Plan, cloning, text};
-use crate::util::{Align, Table, write_report};
+use crate::util::{Align, Reports, Table};
 
 /// Return true if the target is in a rank directory of the player: `.../<faction>/<rank>/<info>`.
 fn is_rank_file(target: &[String]) -> bool {
@@ -313,9 +313,9 @@ fn counts_text(counts: &Counts) -> String {
 }
 
 /// Report the counts of the plan, the files and characters for each voice, and the texts for each source.
-pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
+pub fn report(reports: &Reports, plan: &Plan, jobs: &IndexMap<Dir, Job>) {
     let counts = counts(plan, jobs);
-    write_report(
+    reports.write(
         "voices.counts",
         "voices: the lines, the files for each voice and the texts for each source",
         &counts,
@@ -331,7 +331,7 @@ pub fn report(plan: &Plan, jobs: &IndexMap<Dir, Job>) {
 }
 
 /// Report the text macros that the step removed, so that the user can give them a value in `[macros]`.
-pub fn report_macros(removed: &RemovedMacros) {
+pub fn report_macros(reports: &Reports, removed: &RemovedMacros) {
     if removed.is_empty() {
         return;
     }
@@ -341,7 +341,7 @@ pub fn report_macros(removed: &RemovedMacros) {
         removed.values().next().map(|m| m.written.as_str()).unwrap_or_default()
     );
     let list: Vec<&RemovedMacro> = removed.values().collect();
-    write_report("voices.macros", &title, &list, || {
+    reports.write("voices.macros", &title, &list, || {
         let mut table = Table::new(&[
             ("macro", Align::Left),
             ("lines", Align::Right),

@@ -38,7 +38,7 @@ direction: it makes a Nexus collection from a mod list in `modlists/`.
 | `src/modlist.rs`, `src/publish/` | `build-collection`: a mod list to a collection (`resolve.rs`, `manifest.rs`). |
 | `src/util/`, `src/settings.rs` | Errors, logging, paths, files, JSON files, URLs (one file for each; `util/mod.rs` re-exports all items); the settings and their defaults. |
 | `tests/architecture.rs` | The rules for the dependencies between the modules (ADR-0009). Add a rule when you add a boundary. |
-| `src/testutil.rs` | Test helpers: `FakeClient` (no network), the fixture `dir`, `pipeline()`, `make_zip()`. |
+| `src/testutil.rs` | Test helpers: `FakeClient` (no network), the fixture `dir`, `pipeline()`, `make_zip()`, `capture_reports()` (the reports in a buffer). |
 | `tests.rs` in a module folder | The unit tests of that module. |
 | `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `scripts/`, `compose.yaml`, the `Dockerfile` and the workflows. |
 | `docker/localai/` | The LocalAI image for a rented GPU: `localai-guard.sh` makes or checks the admin account before LocalAI accepts connections (ADR-0015); `models.yaml` and the `Dockerfile` pin the TTS model and its backend (ADR-0016). |

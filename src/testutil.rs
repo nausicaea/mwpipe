@@ -18,7 +18,43 @@ use crate::nexus::{
 };
 use crate::pipeline::{Options, Pipeline};
 use crate::settings::Settings;
-use crate::util::{Result, file_stem, save_json};
+use crate::util::{Reports, Result, file_stem, save_json};
+
+/// The output of a `Reports` in a test.
+#[derive(Clone, Default)]
+pub struct Output(std::rc::Rc<RefCell<Vec<u8>>>);
+
+impl Output {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.borrow()).into_owned()
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reports (`json`: as `--json`) that write to a buffer, and the buffer.
+pub fn reports(json: bool) -> (std::rc::Rc<Reports>, Output) {
+    let out = Output::default();
+    (std::rc::Rc::new(Reports::new(json, Box::new(out.clone()))), out)
+}
+
+/// Run `f` with reports to a buffer (`json`: as `--json`). Return its result and the output, with the JSON object
+/// at the end.
+pub fn capture_reports<R>(json: bool, f: impl FnOnce(&std::rc::Rc<Reports>) -> R) -> (R, String) {
+    let (reports, out) = reports(json);
+    let result = f(&reports);
+    reports.finish();
+    (result, out.text())
+}
 
 pub fn tmp() -> TempDir {
     tempfile::tempdir().expect("a temporary directory")
