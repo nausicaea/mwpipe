@@ -56,10 +56,11 @@ both read-only in Docker.
 ./mwpipe.sh --dry-run run             # show the openmw.cfg that mwpipe would write
 ```
 
-`mwpipe.sh` runs `docker compose run --rm --build mwpipe` with your UID and GID.
+`mwpipe.sh` runs `docker compose run --rm mwpipe` with your UID and GID. Docker Compose uses the
+release image that `compose.yaml` gives. If this image is not on your computer, Compose pulls it.
+To build the image of a branch, see [CONTRIBUTING.md](CONTRIBUTING.md).
 With `-d` (`--detach`) as the first argument, it runs mwpipe in the background, for example
 `./mwpipe.sh -d voices`. The container stays after the run, for its log (`docker logs`).
-To pull a prebuilt image, set `MWPIPE_IMAGE=ghcr.io/<owner>/mwpipe:latest` in `.env`.
 For all options, see `./mwpipe.sh --help` and `./mwpipe.sh run --help`.
 
 Nexus Premium is necessary. Some mods are not hosted on Nexus. mwpipe lists these mods at the

@@ -175,6 +175,28 @@ fn compose_mounts_both_secrets() {
     assert!(compose.contains("${TTS_API_KEY_SECRET:-./secrets/tts_api_key}"));
 }
 
+/// The `services.mwpipe` mapping of a compose file.
+fn mwpipe_service(path: &str) -> yaml_rust2::Yaml {
+    let docs = yaml_rust2::YamlLoader::load_from_str(&read(path)).unwrap();
+    docs[0]["services"]["mwpipe"].clone()
+}
+
+#[test]
+fn compose_override_example_builds_its_own_image() {
+    let example = mwpipe_service("compose.override.example.yaml");
+    let release = mwpipe_service("compose.yaml");
+    assert_eq!(example["pull_policy"].as_str(), Some("build"));
+    let image = example["image"].as_str().unwrap();
+    let release_image = release["image"].as_str().unwrap();
+    assert!(release_image.starts_with("ghcr.io/nausicaea/mwpipe:"));
+    assert!(!image.starts_with(release_image.split(':').next().unwrap()), "{image}");
+}
+
+#[test]
+fn compose_override_is_ignored_by_git() {
+    assert!(read(".gitignore").lines().any(|line| line == "compose.override.yaml"));
+}
+
 #[test]
 fn default_passes_arguments_and_ids() {
     let w = Wrapper::new().with_env_file();

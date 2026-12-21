@@ -1,0 +1,7 @@
+# For developers: copy this file to compose.override.yaml. Docker Compose reads that file automatically.
+# The local build of your branch then gets its own image name, and Compose builds it again at each run.
+# The Docker build cache makes a build without changes fast. Without the file, mwpipe uses the release image.
+services:
+  mwpipe:
+    image: mwpipe:dev
+    pull_policy: build
