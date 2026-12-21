@@ -86,6 +86,31 @@ pub(super) fn write_voiced_lines(order: &LoadOrder, sounds: &Sounds, dir: &Path,
     Ok(written)
 }
 
+/// True if the text of a clip has no lower-case letter: a marker of a plugin ("BEGIN OLD EBONHEART HELLOS"),
+/// not a line.
+fn is_marker(text: &str) -> bool {
+    !text.chars().any(char::is_lowercase)
+}
+
+/// Log the number of clips whose text is a marker, and with `-v` each of them. Returns the number.
+pub(super) fn report_markers(order: &LoadOrder) -> usize {
+    let mut sounds = HashSet::new();
+    let mut markers = 0;
+    for (name, clips) in cloning::find_clips(order) {
+        for clip in clips {
+            if !sounds.insert(clip.sound.clone()) {
+                continue;
+            }
+            if is_marker(&clip.text) {
+                markers += 1;
+                log::debug!("voices: spike: marker {name} {}: {:?}", clip.sound, clip.text);
+            }
+        }
+    }
+    log::info!("voices: spike: {markers} of {} clips have a text with no lower-case letter", sounds.len());
+    markers
+}
+
 fn write(path: &Path, data: &[u8]) -> Result<()> {
     fs::write(path, data).ctx(path)
 }
@@ -512,5 +537,14 @@ mod tests {
     fn macros(#[case] text: &str, #[case] spoken: &str, #[case] global: bool, #[case] article: bool) {
         let found = hits(text, spoken);
         assert_eq!((found.global, found.article), (global, article));
+    }
+
+    #[rstest]
+    #[case::marker("BEGIN OLD EBONHEART HELLOS", true)]
+    #[case::shout("HALT!", true)]
+    #[case::line("Not now, Nord.", false)]
+    #[case::sound("*hic*", false)]
+    fn a_text_with_no_lower_case_letter_is_a_marker(#[case] text: &str, #[case] expected: bool) {
+        assert_eq!(is_marker(text), expected);
     }
 }

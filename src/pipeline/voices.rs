@@ -248,6 +248,7 @@ impl Workspace {
             let sounds = cloning::Sounds::new(data_dirs, &archives);
             spike::write_voiced_lines(&order, &sounds, &dir.join("lines"), spike::VOICED_LINES)?;
         }
+        spike::report_markers(&order);
         let hashes = reference_hashes(&references, &copies);
         // the spike times base_texts also without regenerate_changed, but uses the texts only with it
         let base = spike::timed("base_texts", || voices::base_texts(&available, &cfg.content))?;
