@@ -36,9 +36,11 @@ The step applies the rules in this order:
 3. **Macros** (`[macros]`), as now, with these additions:
    - `"%PCName,"` gives the form of address: the value for a name next to a comma ("Greetings, %PCName." →
      "Greetings, friend."). `"%PCName"` gives the value for a name in a sentence ("like %PCName helped me" →
-     "like you helped me"). Without a value, the step removes the name, as now.
-   - `"%Global"` gives the value for a macro that names a global variable (a GLOB record of the load order), for
-     example "this many". Without a value, the step removes the macro, as now.
+     "like you helped me"). Without a value, the step removes the name, as now. If the name is between two
+     commas, the step also removes one comma ("You, %PCName, are" → "You are").
+   - No rule for `%Global`. The spike of ADR-0017 found only one macro that names a global variable
+     (`%CrimeGoldTurnIn`, in 8 lines), and `[macros]` gives it a value already. The value of a global variable
+     changes during the game, thus no fixed text can say it.
 4. **"a" and "an"**: after a replacement, the step corrects the article before the new word ("A %PCRace" →
    "An outlander").
 5. **Pronunciation dictionary** (`[pronunciation.global]`): a word or a group of words → its spelling for the

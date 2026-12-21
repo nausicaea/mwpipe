@@ -45,7 +45,7 @@ Its results go into the research notes.
 2. **Send the language to the TTS server**, if LocalAI gives the value to omnivoice-cpp. First, examine the
    LocalAI code. If LocalAI does not give the value to the backend, do not add the setting.
 3. **The text rules of ADR-0018:** the pronunciation dictionary, the rules of the dictionary for each voice,
-   the removal of stage directions, the replacement of `%Global`, the two settings for `%PCName` with the
+   the removal of stage directions, the two settings for `%PCName` with the
    correction of "a" and "an", and the text overrides. All rules are in `voices.toml`.
 4. **A report of the changed lines in the log.** The step logs the number of lines whose text a mod changed
    (`regenerate_changed`) at the `info` level. With `-v`, it logs each line: the info ID, the source, the old
