@@ -50,10 +50,12 @@ Only 2 of 300 lines (0.7 %) have a text that is not the same as the clip. One of
 The other is a marker of a plugin ("BEGIN OLD EBONHEART HELLOS"), not a line. Most differences come from
 whisper, not from the records. A transcription would mark correct lines with names of the game as bad.
 
-Thus a transcription of the reference clips is not necessary. A simple check can remove the marker: a clip
-whose text has no lower-case letter is not a usable line. The marker is a line of the actor "dialog
+Thus a transcription of the reference clips is not necessary. The marker is a line of the actor "dialog
 placeholder". The sample has 8 lines of this actor: 6 have the same words, 1 has a whisper error, and 1 is the
 marker.
+
+A second run counted all clips whose text has no lower-case letter: 1 of 4,903 clips, the same marker
+(`vo/i/m/thlo_im003.mp3`). Thus a rule that removes such clips is not necessary.
 
 ## The text rules of ADR-0018
 
