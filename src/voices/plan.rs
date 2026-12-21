@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
+use serde::Serialize;
 
 use super::config::VoiceConfig;
 use super::records::{Info, Kind, LoadOrder, Names, Npc, Sex};
@@ -19,11 +20,24 @@ pub struct Plan {
     pub no_speaker: usize,
     /// The lines whose speakers are never in the game world, or never in the cell of the line.
     pub elsewhere: usize,
-    /// The lines whose text is different from the base game.
-    pub changed: usize,
+    /// The lines whose text is different from the base game, in the order of the load order.
+    pub changed: Vec<ChangedLine>,
     pub macros_skipped: usize,
     /// The targets for a rank of the player (`player_ranks` in `[lines]`).
     pub rank_files: usize,
+}
+
+/// A line whose text a mod changed (`regenerate_changed` in `[lines]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangedLine {
+    /// The info ID.
+    pub id: String,
+    /// The source of the line: the plugin that adds it first (`Info::source`), not the mod that changed it.
+    pub source: String,
+    /// The text in the base game.
+    pub old: String,
+    /// The text in the load order.
+    pub new: String,
 }
 
 impl Plan {
@@ -98,8 +112,15 @@ pub fn plan(order: &LoadOrder, index: &VoiceIndex, cfg: &VoiceConfig, base_text:
         }
         result.lines += 1;
         let paths = index.get(&info.id).unwrap_or(&no_paths);
-        if cfg.lines.regenerate_changed && base_text.get(&info.id).is_some_and(|b| norm(b) != norm(&info.text)) {
-            result.changed += 1;
+        if let Some(old) =
+            base_text.get(&info.id).filter(|b| cfg.lines.regenerate_changed && norm(b) != norm(&info.text))
+        {
+            result.changed.push(ChangedLine {
+                id: info.id.clone(),
+                source: info.source.clone(),
+                old: old.clone(),
+                new: info.text.clone(),
+            });
             let mut existing: Vec<&Dir> = paths.iter().collect();
             existing.sort();
             for path in existing {
@@ -485,7 +506,7 @@ a = \"hero\"\n"),
         let base = HashMap::from([("1".to_string(), "Old text.".to_string())]);
         let infos = vec![line("1", &[("text", text), ("race", "nord"), ("sex", "m")])];
         let plan = plan(&order(infos, &[]), &index, &cfg(extra), &base);
-        assert_eq!((targets(&plan), plan.changed), (expected.iter().map(|s| s.to_string()).collect(), changed));
+        assert_eq!((targets(&plan), plan.changed.len()), (expected.iter().map(|s| s.to_string()).collect(), changed));
     }
 
     #[test]

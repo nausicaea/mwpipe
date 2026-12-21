@@ -71,6 +71,8 @@ impl Table {
 /// The reports of one command: tables on the output, or (`--json`) one JSON object at the end.
 pub struct Reports {
     json: bool,
+    /// `--verbose`: the reports also give the details, for example each line and not only the number of lines.
+    details: bool,
     /// The reports of the command, for `--json`.
     values: Map<String, Value>,
     /// Where the reports go: stdout, or a buffer in the tests.
@@ -80,7 +82,18 @@ pub struct Reports {
 impl Reports {
     /// Reports to `output`. `json`: one JSON object at the end (`finish`), and no tables.
     pub fn new(json: bool, output: Box<dyn Write>) -> Reports {
-        Reports { json, values: Map::new(), output }
+        Reports { json, details: false, values: Map::new(), output }
+    }
+
+    /// The same reports, and with `details` (`--verbose`) also the details.
+    pub fn with_details(mut self, details: bool) -> Reports {
+        self.details = details;
+        self
+    }
+
+    /// Return true if the reports give the details (`--verbose`).
+    pub fn details(&self) -> bool {
+        self.details
     }
 
     /// Reports to stdout (`--json`: `json`).

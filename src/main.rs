@@ -80,6 +80,7 @@ fn parse_steps(text: &str) -> std::result::Result<Steps, String> {
     after_help = EPILOG
 )]
 struct Cli {
+    /// show the debug lines in the log, and the details in the reports (for example each line whose text a mod changed)
     #[arg(short, long, global = true)]
     verbose: bool,
     /// show the changes, but do not write them
@@ -361,7 +362,7 @@ fn main() -> std::result::Result<(), Report> {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     util::enable_progress(cli.progress);
-    let mut reports = Reports::stdout(cli.json);
+    let mut reports = Reports::stdout(cli.json).with_details(cli.verbose);
     run(cli, &mut reports).map_err(Report)?;
     reports.finish();
     Ok(())

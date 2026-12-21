@@ -254,7 +254,7 @@ pub fn counts<'a>(plan: &Plan, jobs: &'a IndexMap<Dir, Job>) -> Counts<'a> {
     Counts {
         lines: LineCounts {
             lines: plan.lines,
-            changed: plan.changed,
+            changed: plan.changed.len(),
             no_speaker: plan.no_speaker,
             elsewhere: plan.elsewhere,
             macros_skipped: plan.macros_skipped,
@@ -330,6 +330,27 @@ pub fn report(reports: &mut Reports, plan: &Plan, jobs: &IndexMap<Dir, Job>) {
     }
 }
 
+/// With `--verbose`: report each line whose text a mod changed, with the old text and the new text. The counts
+/// give the number of these lines.
+pub fn report_changed(reports: &mut Reports, plan: &Plan) {
+    if !reports.details() || plan.changed.is_empty() {
+        return;
+    }
+    let title = "voices: the lines whose text a mod changed. The step makes them again";
+    reports.write("voices.changed", title, &plan.changed, || {
+        let mut table = Table::new(&[
+            ("info ID", Align::Left),
+            ("source", Align::Left),
+            ("old text", Align::Left),
+            ("new text", Align::Left),
+        ]);
+        for line in &plan.changed {
+            table.row([&line.id, &line.source, &line.old, &line.new]);
+        }
+        table.render()
+    });
+}
+
 /// Report the text macros that the step removed, so that the user can give them a value in `[macros]`.
 pub fn report_macros(reports: &mut Reports, removed: &RemovedMacros) {
     if removed.is_empty() {
@@ -360,6 +381,7 @@ pub fn report_macros(reports: &mut Reports, removed: &RemovedMacros) {
 mod tests {
     use super::*;
     use crate::voices::VoiceIndex;
+    use crate::voices::plan::ChangedLine;
     use crate::voices::plan::plan;
     use crate::voices::records::Sex;
     use crate::voices::test_fixtures::*;
@@ -563,7 +585,8 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let plan = Plan { lines: 3, changed: 1, ..Plan::default() };
+        let changed = ChangedLine { id: "1".into(), source: "Mod.esp".into(), old: "a".into(), new: "b".into() };
+        let plan = Plan { lines: 3, changed: vec![changed], ..Plan::default() };
         let counts = counts(&plan, &jobs);
         assert_eq!((counts.files, counts.texts, counts.characters, counts.text_characters), (3, 2, 8, 5));
         let text = counts_text(&counts);

@@ -343,7 +343,8 @@ GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces 
 | `unsupported OpenMW path token in "?userdata?..."` | GOCoverify cannot read the token, and the mwpipe version is older than this fix. | Update mwpipe. Alternatively, replace `?userdata?` in `openmw.cfg` with the absolute path of the OpenMW user data directory. |
 | `delta_plugin` runs out of memory | The merge needs much memory. | Set `RAYON_NUM_THREADS=1`. |
 
-To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. The options of
+To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. `-v` shows the debug
+lines of the log and the details of some reports (for the voices step, each line whose text a mod changed). The options of
 `mwpipe` itself (`-v`, `--dry-run`, `--progress`, `--json`, the paths and the key file) can be before or after the command.
 
 ## Overrides
