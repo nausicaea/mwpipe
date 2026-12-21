@@ -9,6 +9,8 @@ use serde::Deserialize;
 use crate::bail;
 use crate::util::{Context, Result};
 
+use super::pronunciation::Pronunciation;
+
 /// The replacements for the text macros of the dialogue. "" removes the macro. `%PCName` is always removed.
 pub const DEFAULT_MACROS: &[(&str, &str)] = &[
     ("pcrace", "outlander"),
@@ -241,6 +243,9 @@ pub struct VoiceConfig {
     /// Macro name without "%" -> replacement.
     #[serde(default)]
     pub macros: BTreeMap<String, String>,
+    /// The spellings for all speakers and for each speaker.
+    #[serde(default)]
+    pub pronunciation: Pronunciation,
     #[serde(default)]
     pub cloning: CloningConfig,
 }
@@ -483,6 +488,7 @@ mod tests {
     #[case::no_scheme("[tts]\nendpoint = \"localai:8080\"\n")]
     #[case::bad_toml("[tts\n")]
     #[case::empty_reference("[tts]\nendpoint = \"http://x\"\n[cloning.references]\n\"nord/m\" = []\n")]
+    #[case::pronunciation("[tts]\nendpoint = \"http://x\"\n[pronunciation.global]\nVivec = \"\"\n")]
     fn invalid(#[case] text: &str) {
         assert!(VoiceConfig::parse(text).is_err());
     }

@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::config::{ORIGINAL, SKIP, VoiceConfig};
 use super::estimate::{ALL_SOURCES, by_source};
 use super::generate::{Job, cache_key};
+use super::pronunciation::Speller;
 use super::records::{Info, LoadOrder, Names, Npc};
 use super::{Dir, Plan, cloning, text};
 use crate::util::{Align, Reports, Table};
@@ -119,6 +120,14 @@ pub type Skipped = BTreeMap<String, usize>;
 /// character have the voice of the first ID (`cloning::merge_copies`).
 pub type ReferenceHashes = HashMap<String, (String, String)>;
 
+/// The speakers in `[pronunciation]` that no file has, for example because of a spelling error, or because the actor
+/// has no files of its own.
+pub fn unused_dictionaries<'a>(cfg: &'a VoiceConfig, jobs: &IndexMap<Dir, Job>) -> Vec<&'a str> {
+    let used: HashSet<&str> =
+        jobs.keys().flat_map(|path| cfg.pronunciation.speakers_of(&path[..path.len() - 1])).collect();
+    cfg.pronunciation.speakers().filter(|speaker| !used.contains(speaker)).collect()
+}
+
 /// The jobs of a plan: a job for each target. Also return the voices that are missing, with the targets that
 /// need them: no entry in voices.toml, or `original` without voice files in the game. Also return the number of
 /// targets that the voice `skip` removes, for each race and sex (or "creature").
@@ -135,6 +144,7 @@ pub fn make_jobs(
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut removed = RemovedMacros::new();
+    let mut speller = Speller::new(&cfg.pronunciation);
     let mut texts: HashMap<(String, BTreeMap<String, String>), String> = HashMap::new();
     let mut counted: HashSet<(String, String)> = HashSet::new(); // (macro, info ID)
     for (target, info) in &plan.targets {
@@ -186,9 +196,11 @@ pub fn make_jobs(
         if text.is_empty() {
             continue;
         }
-        let key = cache_key(cfg, &key_voice, text);
+        // the dictionary depends on the speaker: apply it for each job, last before the key
+        let text = speller.apply(directory, text);
+        let key = cache_key(cfg, &key_voice, &text);
         let source = info.source.clone();
-        jobs.insert(target.clone(), Job { path: target.clone(), voice, text: text.clone(), key, source });
+        jobs.insert(target.clone(), Job { path: target.clone(), voice, text, key, source });
     }
     (jobs, missing, skipped, removed)
 }
@@ -448,6 +460,45 @@ mod tests {
         assert_eq!(jobs[0].key, cache_key(&cfg, "reference:h1", "Hello."));
         let missing: Vec<&str> = missing.keys().map(String::as_str).collect();
         assert_eq!(missing, ["mudcrab (original)"]);
+    }
+
+    /// The jobs of three lines with a cloned voice (dark elf/m) and a voice of the server (NM for nord/m), as path, text, key.
+    fn jobs_with(pronunciation: &str) -> (Vec<(String, String, String)>, Vec<String>) {
+        let infos = vec![
+            line("1", &[("race", "nord"), ("sex", "m"), ("text", "Hail %God.")]),
+            line("2", &[("race", "nord"), ("sex", "m")]),
+            line("3", &[("race", "dark elf"), ("sex", "m"), ("text", "Hail Vivec.")]),
+        ];
+        let order = order(infos, &[]);
+        let cfg = cfg(&format!(
+            "[voices]\n\"nord/m\" = \"NM\"\n\"dark elf/m\" = \"original\"\n[macros]\n\"%God\" = \"Vivec\"\n{pronunciation}"
+        ));
+        let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
+        let references = HashMap::from([("dark elf/m".to_string(), ("dark elf/m".to_string(), "h".to_string()))]);
+        let (jobs, _, _, _) = make_jobs(&plan, &order, &cfg, &references);
+        let mut found: Vec<_> = jobs.values().map(|j| (j.path.join("/"), j.text.clone(), j.key.clone())).collect();
+        found.sort();
+        (found, unused_dictionaries(&cfg, &jobs).into_iter().map(String::from).collect())
+    }
+
+    #[rstest]
+    #[case::global("[pronunciation.global]\nvivec = \"Vivvek\"\n", ["Hail Vivvek.", "Hail Vivvek.", "Hello."], &[])]
+    #[case::speaker_of_a_cloned_voice("[pronunciation.\"Dark Elf/m\"]\nvivec = \"Vivvek\"\n", ["Hail Vivvek.", "Hail Vivec.", "Hello."], &[])]
+    #[case::speaker_of_a_server_voice("[pronunciation.\"nord/m\"]\nvivec = \"Vivvek\"\n", ["Hail Vivec.", "Hail Vivvek.", "Hello."], &[])]
+    #[case::voice_name_is_no_speaker("[pronunciation.nm]\nvivec = \"Vivvek\"\n", ["Hail Vivec.", "Hail Vivec.", "Hello."], &["nm"])]
+    fn a_dictionary_changes_only_the_keys_of_the_changed_texts(
+        #[case] pronunciation: &str,
+        #[case] texts: [&str; 3],
+        #[case] unused: &[&str],
+    ) {
+        let (before, _) = jobs_with("");
+        let (after, found_unused) = jobs_with(pronunciation);
+        assert_eq!(after.iter().map(|(_, text, _)| text.as_str()).collect::<Vec<_>>(), texts);
+        for (old, new) in before.iter().zip(&after) {
+            assert_eq!(old.0, new.0);
+            assert_eq!(old.1 == new.1, old.2 == new.2, "{old:?} {new:?}");
+        }
+        assert_eq!(found_unused, unused);
     }
 
     #[test]

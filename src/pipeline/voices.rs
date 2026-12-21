@@ -240,6 +240,14 @@ impl Workspace {
         voices::report(reports, &scan.plan, &jobs);
         voices::report_changed(reports, &scan.plan);
         voices::report_macros(reports, &removed);
+        let unused = voices::unused_dictionaries(&scan.vcfg, &jobs);
+        if !unused.is_empty() {
+            log::warn!(
+                "voices: [pronunciation] of voices.toml has {}, but no file of this run is for this speaker. Use a race, \
+                 \"race/sex\", \"creature\", or the ID of an actor that has a voice of its own",
+                unused.join(", ")
+            );
+        }
         Ok(self.inputs(scan, jobs))
     }
 

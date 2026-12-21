@@ -254,6 +254,46 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 
 A change of `model` makes all files again, because the model is part of the cache key.
 
+## Pronunciation
+
+A TTS model can say the names of the game incorrectly. Give it a different spelling in `config/voices.toml`:
+
+```toml
+[pronunciation.global]             # all speakers
+"Seyda Neen" = "Sayda Neen"
+
+[pronunciation."dark elf/m"]       # one race and sex
+"Seyda Neen" = "Sayda Nayn"
+```
+
+- An entry is a word or a group of words, and its spelling. The spelling is plain English text, not IPA. Do not
+  use hyphens in a spelling, because a model can read a hyphen as a word break.
+- Upper and lower case are the same. Only whole words match: `Vivec` matches in "Vivec's", but not in "Vivecs". A
+  longer entry has priority ("Dagoth Ur" before "Dagoth"). The order of the entries is not important.
+- The name of a table says who speaks. It has the same format as the keys of `[voices]` and `[actors]`, for cloned
+  voices and for voices of your server:
+
+  | Table | Speakers |
+  | --- | --- |
+  | `[pronunciation.global]` | All speakers |
+  | `[pronunciation."dark elf"]` | A race, both sexes |
+  | `[pronunciation."dark elf/m"]` | A race and sex |
+  | `[pronunciation.creature]` | All creatures |
+  | `[pronunciation.vivec_god]` | One actor (NPC or creature) |
+
+- If more than one table has the same words, the most specific table applies: the actor, then the race and sex,
+  then the race (or `creature`), then `global`. The other entries of all these tables stay.
+- The table of an actor applies only to files that are in the directory of that actor: an actor in `[actors]`, a
+  character with a cloned voice of its own, or a creature. Other actors use the files of their race and sex.
+- The step logs a warning if no file of the run is for the speaker of a table.
+- Do not use the name of a voice of your server (for example `dunmer-m`) as a table. If two races use the same
+  voice, write the entry for each race, or put it in `global`.
+
+The step applies the dictionary last, after the text macros. The subtitles of the game do not change. A change of
+the dictionary makes again only the lines whose spoken text changes. Do a dry run first: the estimate gives the
+number of texts to make. To listen to an entry, use `voices preview` (see
+[Listen to one line or one character](#listen-to-one-line-or-one-character)).
+
 ## More TTS servers
 
 The step can use more than one TTS server at the same time, for example LocalAI on this computer and LocalAI on
