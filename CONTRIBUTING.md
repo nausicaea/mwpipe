@@ -28,6 +28,18 @@ mwpipe is a Rust program. It runs in Docker.
    ./mwpipe.sh --help
    ```
 
+   If the release image of `compose.yaml` is on your computer, Compose uses it again. Compose does not see a
+   change in the source code.
+   To build the image of your branch at each run, copy the example override file. Docker Compose reads
+   `compose.override.yaml` automatically, and Git ignores it:
+
+   ```bash
+   cp compose.override.example.yaml compose.override.yaml
+   ```
+
+   The file gives the image the name `mwpipe:dev` and sets `pull_policy: build`. Thus the local build does
+   not get the tag of the release image. The Docker build cache makes a build without changes fast.
+
 Use `--dry-run` to see the changes to `openmw.cfg` before mwpipe writes them. The Docker build keeps the
 compiled dependencies in a BuildKit cache. `docker builder prune` deletes this cache.
 
