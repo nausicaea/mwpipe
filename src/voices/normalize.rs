@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::util::{Context, Result, file_name, sorted_dir, write_atomic};
 
-use super::audio::{self, decode_line, encode_mp3, needs_gain, normalize};
+use super::audio::{self, decode_line, encode_at_peak, needs_gain};
 use super::cache::is_cache_name;
 
 /// The result of `normalize_cache`.
@@ -31,13 +31,12 @@ enum Outcome {
 
 /// Set the peak of one cache file to `audio::PEAK_DBFS`, if it needs a new gain (`audio::needs_gain`).
 fn normalize_file(path: &Path, dry_run: bool) -> Result<Outcome> {
-    let mut pcm = decode_line(&fs::read(path).ctx(path)?)?;
+    let pcm = decode_line(&fs::read(path).ctx(path)?)?;
     if !needs_gain(audio::peak(&pcm.samples)) {
         return Ok(Outcome::Kept);
     }
     if !dry_run {
-        normalize(&mut pcm);
-        write_atomic(path, &encode_mp3(&pcm)?)?;
+        write_atomic(path, &encode_at_peak(pcm)?)?;
     }
     Ok(Outcome::Changed)
 }
@@ -84,16 +83,15 @@ pub fn normalize_cache(cache: &Path, dry_run: bool) -> Result<Normalized> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{dir, touch};
-    use crate::voices::audio::{Pcm, decode_mp3, peak};
+    use crate::testutil::{dir, tone, touch};
+    use crate::voices::audio::{decode_mp3, encode_mp3, peak};
     use crate::voices::test_fixtures::key;
     use rstest::rstest;
     use tempfile::TempDir;
 
     /// An MP3 file of 0.5 s of a tone with the peak `amplitude`, as a TTS server sends it (no new gain).
     fn line(amplitude: f32) -> Vec<u8> {
-        let samples = (0..12_000).map(|i| (i as f32 / 10.0).sin() * amplitude).collect();
-        encode_mp3(&Pcm { rate: 24_000, samples }).unwrap()
+        encode_mp3(&tone(24_000, 0.5, amplitude)).unwrap()
     }
 
     fn file_peak(path: &Path) -> f32 {

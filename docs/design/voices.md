@@ -130,8 +130,9 @@ Results for the design:
    pronunciation dictionary for the speaker (ADR-0018).
 7. **Report.** Write the number of lines and the number of characters for each voice. With `--dry-run`, stop here.
    The user can then estimate the time before generation starts.
-8. **Generate.** Send each line to the TTS service. Set the peak and encode the MP3 file (ADR-0019). Store it in the
-   cache (see [Cache](#cache)).
+8. **Generate.** Send each line to the TTS service. Set the peak and encode the MP3 file (ADR-0019). Measure the
+   peak of the MP3 file, because the encoding changes it, and encode again if necessary. Store the file in the cache
+   (see [Cache](#cache)).
 9. **Place.** Copy the files from the cache to `<OPENMW_DATA_DIR>/GeneratedVoices/<source>.voices/Sound/Vo/AIV/...`,
    one directory for each source plugin (ADR-0014).
 10. **Register.** Add each source directory as one of the last `data=` entries (the highest priority).
