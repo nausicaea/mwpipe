@@ -87,10 +87,14 @@ t_yok_duadri = "skip"
 [overrides]
 # "[Whispers: Spoil-sport.]" = "Spoil-sport."
 
-# Replacements for text macros. %PCName is always removed. "" removes the macro. mwpipe fills %Name, %Race,
+# Replacements for text macros. "" removes the macro. mwpipe fills %Name, %Race,
 # %Class, %Faction and %Rank from the speaker when it knows them; a value here is for the other files. The log
-# lists the macros that have no value, with an example line.
+# lists the macros that have no value, with an example line. The name of the player has two values: "%PCName," is
+# for a name next to a comma ("Greetings, %PCName."), and "%PCName" is for all other names. Without a value, mwpipe
+# removes the name and the commas next to it. mwpipe corrects "a" and "an" before a value ("a outlander").
 [macros]
+# "%PCName," = "friend"      # "Greetings, friend."
+# "%PCName" = "you"          # "It is like you helped me."
 # "%PCRace" = "outlander"
 # "%PCClass" = "traveler"
 # "%PCRank" = "friend"

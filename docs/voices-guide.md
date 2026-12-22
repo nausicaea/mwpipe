@@ -382,7 +382,7 @@ and set `backend: vulkan-omnivoice-cpp` in the configuration of the model.
 
 Each run calculates the complete set of files again. If a voice pack later supplies a line, the step
 removes its own file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines
-whose speaker it cannot find. It removes `%PCName` from the text. It replaces `%Name`, `%Race`, `%Class`,
+whose speaker it cannot find. It replaces `%Name`, `%Race`, `%Class`,
 `%Faction` and `%Rank` with the names of the game if it knows them from the speaker: one character, the race of
 the file, or the conditions of the line. It replaces the other text macros with the values of `[macros]` in
 `config/voices.toml`. The log lists the macros that have no value (thus mwpipe removes them), with the number of
@@ -397,6 +397,34 @@ only the text of these lines.
 
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 The design is in [docs/design/voices.md](design/voices.md).
+
+### The name of the player
+
+A voice file cannot say the name of the player (`%PCName`). Without a setting, the step removes the name and the
+commas next to it. To give words for the name, set these values in `config/voices.toml`:
+
+```toml
+[macros]
+"%PCName," = "friend"
+"%PCName" = "you"
+```
+
+| Key | Use | Text | With the value | Without a value |
+| --- | --- | --- | --- | --- |
+| `"%PCName,"` | A comma is next to the name | "Greetings, %PCName." | "Greetings, friend." | "Greetings." |
+| | | "You, %PCName, are late." | "You, friend, are late." | "You are late." |
+| | | "Ah, %PCName, it is you." | "Ah, friend, it is you." | "Ah, it is you." |
+| `"%PCName"` | All other names | "It is like %PCName helped me." | "It is like you helped me." | "It is like helped me." |
+
+Without a value, one comma stays after an interjection ("Ah", "Yes") or a clause with "if", "when" or a similar word.
+
+The step also corrects "a" and "an" before the value of each macro: "A %PCRace" becomes "An outlander". The first
+letter of the value decides. A list of exceptions gives the correct article for words with a different sound ("a
+union", "an honest man"). If the article is wrong for a different word, use a text override. This rule has no setting.
+
+mwpipe 1.18 and older kept one comma of a name between two commas, and did not correct "a" and "an". Thus the first
+run after the update makes these lines again. A change of a value in `[macros]` also makes again only the lines that
+it changes. Many lines have `%PCName`, thus do a dry run first.
 
 ## LocalAI on a rented GPU
 
