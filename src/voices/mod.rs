@@ -69,13 +69,21 @@ fn norm(text: &str) -> String {
 
 // -- the files that exist ----------------------------------------------------------------------------------
 
-/// Add a path (relative to a data directory or in a BSA) to the index if it is a VoV file.
-fn add_to_index(index: &mut VoiceIndex, rel: &str) {
+/// Add a path (relative to a data directory or in a BSA) to the index if it is a VoV file. VoV looks only in
+/// `creature` and `<race>/<sex>`, and in the directories below them: a file in another place goes into `ignored`.
+fn add_to_index(index: &mut VoiceIndex, ignored: &mut Vec<String>, rel: &str) {
     let rel = game_path(rel);
     let parts: Vec<&str> = rel.split('/').collect();
     let Some(file) = parts.last().and_then(|f| f.strip_suffix(".mp3")) else { return };
-    if parts.len() > 4 && parts[..3] == AIV {
-        index.entry(file.to_string()).or_default().insert(dir(&parts[3..parts.len() - 1]));
+    if parts.len() < 4 || parts[..3] != AIV {
+        return;
+    }
+    match &parts[3..parts.len() - 1] {
+        [] => ignored.push(rel),
+        [only] if *only != CREATURE => ignored.push(rel),
+        target => {
+            index.entry(file.to_string()).or_default().insert(dir(target));
+        }
     }
 }
 
@@ -92,22 +100,31 @@ fn dirs_ci(root: &Path, parts: &[&str]) -> Vec<PathBuf> {
     found
 }
 
-/// The VoV files in the loose files of the data directories and in the BSAs.
+/// The VoV files in the loose files of the data directories and in the BSAs. Give a warning about the files that VoV
+/// cannot find.
 pub fn voice_index(data_dirs: &[PathBuf], archives: &[PathBuf]) -> VoiceIndex {
     let mut index = VoiceIndex::new();
+    let mut ignored = Vec::new();
     for root in data_dirs {
         for base in dirs_ci(root, &AIV) {
             for file in walk_files(&base) {
                 if let Ok(rel) = file.strip_prefix(root) {
-                    add_to_index(&mut index, &rel.to_string_lossy());
+                    add_to_index(&mut index, &mut ignored, &rel.to_string_lossy());
                 }
             }
         }
     }
     for archive in archives {
         for name in crate::bsa::names(archive) {
-            add_to_index(&mut index, &name);
+            add_to_index(&mut index, &mut ignored, &name);
         }
+    }
+    if let Some(example) = ignored.first() {
+        log::warn!(
+            "voices: VoV cannot find {} files (for example {example}), thus mwpipe ignores them. A voice file must be in \
+             Sound/Vo/AIV/creature or Sound/Vo/AIV/<race>/<sex>, or in a directory below them",
+            ignored.len()
+        );
     }
     index
 }

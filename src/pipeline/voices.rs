@@ -409,6 +409,24 @@ mod tests {
         data.iter().filter_map(|d| d.strip_prefix(s.voices_dir()).ok()).map(|d| d.display().to_string()).collect()
     }
 
+    /// VoV does not look for files in `nord` or directly in `AIV`: this file does not change the plan, also if
+    /// a mod changed its line.
+    #[rstest]
+    fn a_file_in_an_unknown_directory_gives_a_warning(dir: TempDir, #[values("nord/2", "2")] file: &str) {
+        let s = setup(dir.path());
+        touch(&s.mods_dir.join(format!("VoV/Sound/Vo/AIV/{file}.mp3")), b"");
+        let ws = Workspace::new(s.clone(), Options::default()).unwrap();
+        let (result, logs) =
+            capture_logs(|| ws.voices_with(&mut no_reports(), &FakeTts::default(), &FakeCloner::default(), true));
+        result.unwrap();
+        let warning = format!("cannot find 1 files (for example sound/vo/aiv/{file}.mp3)");
+        assert!(logs.iter().any(|(level, m)| *level == log::Level::Warn && m.contains(&warning)), "{logs:?}");
+        assert_eq!(
+            output(&s).iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(),
+            ["nord/m/2.mp3", "nord/m/3.mp3"]
+        );
+    }
+
     #[rstest]
     fn makes_new_and_changed_lines_and_removes_old_files(dir: TempDir) {
         let s = setup(dir.path());

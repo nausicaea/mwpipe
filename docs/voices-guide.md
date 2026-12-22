@@ -53,6 +53,7 @@ The step does these things:
 1. It reads the dialogue lines, NPCs and creatures of the load order.
 2. It finds the speakers of each line. For each speaker, it finds the file that VoV plays (the same lookup order as VoV).
    Files in BSAs count too, thus the step keeps the lines of voice packs such as Tamriel Rebuilt Voices.
+   The step gives a warning about files in directories where VoV does not look, and ignores them.
 3. It makes one file for each race and sex that has no file: `Sound/Vo/AIV/<race>/<sex>/<info id>.mp3`.
    An NPC in `[actors]` gets its own file. It also makes again the lines whose text a mod changed.
 4. It makes one MP3 file from the audio of the server (see [The audio files](#the-audio-files)), and it writes the
