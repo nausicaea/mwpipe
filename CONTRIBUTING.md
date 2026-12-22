@@ -110,7 +110,7 @@ Code and tests:
 - Add a rule to `tests/architecture.rs` when you add a module boundary.
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
 - Write the scripts in `scripts/` in Python 3.9 or later with the standard library only. macOS has Python 3.9
-  with the Xcode Command Line Tools. `tests/scripts.rs` checks the syntax for Python 3.9.
+  with the Xcode Command Line Tools. `tests/scripts/syntax.rs` checks the syntax for Python 3.9.
 - Keep the voice designer in one HTML file without packages. Test its functions in `tests/voice-designer.test.js`
   ([ADR-0022](docs/adr/0022-test-the-voice-designer-with-node.md)). If you have Node.js, you can also start them
   directly: `node --test tests/voice-designer.test.js`.

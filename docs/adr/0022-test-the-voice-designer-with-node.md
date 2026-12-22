@@ -36,7 +36,7 @@ We keep the script in the HTML file, and we test it with Node.js in a container.
 
 - One file is easy to copy and to open. A separate file is not necessary for the tests: the test takes the text of the
   `<script>` element and runs it in a context of its own.
-- `tests/voice-designer.test.js` contains the tests. `tests/scripts.rs` starts them, thus `cargo test` and CI
+- `tests/voice-designer.test.js` contains the tests. `tests/scripts/voice_designer.rs` starts them, thus `cargo test` and CI
   include them.
 - `docker/node/Dockerfile` pins the image of Node.js by digest, and Renovate updates it. Contributors already need Docker
   for the image of mwpipe, thus they install no more programs.
