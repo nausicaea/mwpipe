@@ -439,18 +439,12 @@ pub(crate) mod tests {
     }
 
     #[rstest]
-    #[case::text(&b"{\"error\": 1}"[..])]
-    #[case::damaged_wav(&b"RIFF....WAVEfmt "[..])]
-    fn an_answer_that_is_not_audio_is_an_error(#[case] answer: &[u8]) {
-        let result = http_tts(Some((200, answer)), None).speak(&cfg().tts, &first(), &Speaker::named("v"), "t");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn a_text_answer_names_the_formats() {
+    #[case::text(&b"{\"error\": 1}"[..], "did not send WAV or MP3")]
+    #[case::damaged_wav(&b"RIFF....WAVEfmt "[..], "cannot decode the WAV file")]
+    fn an_answer_that_is_not_audio_is_an_error(#[case] answer: &[u8], #[case] message: &str) {
         let err =
-            http_tts(Some((200, b"{}")), None).speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap_err();
-        assert!(err.to_string().contains("did not send WAV or MP3"), "{err}");
+            http_tts(Some((200, answer)), None).speak(&cfg().tts, &first(), &Speaker::named("v"), "t").unwrap_err();
+        assert!(err.to_string().contains(message), "{err}");
     }
 
     #[test]
