@@ -1,6 +1,6 @@
 # ADR-0023: Give an optional TTS server (audio.cpp) in `compose.yaml`
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
 
 ## Context
