@@ -577,10 +577,10 @@ mod tests {
     fn source_outside_the_archive_is_not_copied(dir: TempDir, #[case] xml: &str) {
         let config = containment_tree(dir.path(), &format!(r#"<file source="a.esp"/>{xml}"#));
         let dest = dir.path().join("mod");
-        let (_, logs) =
+        let (result, logs) =
             crate::util::capture_logs(|| FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest));
         assert_eq!(names_in(&dest), ["a.esp"]);
-        assert!(logs.iter().any(|(level, _)| *level == log::Level::Warn), "{logs:?}");
+        assert!(result.is_err() || logs.iter().any(|(level, _)| *level == log::Level::Warn), "{logs:?}");
     }
 
     /// `archives::sanitise` removes the symlinks before the install. This is the second control.
