@@ -70,7 +70,7 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
 ## Verify a release image
 
 The release images (`ghcr.io/nausicaea/mwpipe:X.Y.Z`) are signed with [cosign](https://github.com/sigstore/cosign)
-(keyless) and have a provenance attestation. The images of `main` have only the attestation.
+(keyless) and have a provenance attestation. The source images (`X.Y.Z-source`) have the same. The images of `main` have only the attestation.
 
 To verify the signature:
 

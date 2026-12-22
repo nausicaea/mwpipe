@@ -37,6 +37,11 @@ jobs:
           # renovate: datasource=crate depName=cargo-audit
           tool: cargo-audit@0.23.0
       - run: cargo audit --deny warnings
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          # renovate: datasource=crate depName=cargo-deny
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check licenses
 
   build:
     needs: test
@@ -103,18 +108,35 @@ jobs:
           cache-to: type=gha,scope=${{ matrix.platform }},mode=max
           # Pull requests only prove that the image builds. Others push by digest, unnamed.
           outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
-      - name: Export digest
+      # The source image of the same build (ADR-0021). One for each platform, because the package versions can differ.
+      - id: sources
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: sources
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          build-args: |
+            OCI_VERSION=${{ steps.oci.outputs.version }}
+            OCI_REVISION=${{ github.sha }}
+            OCI_CREATED=${{ steps.oci.outputs.created }}
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+      - name: Export digests
         if: env.PUBLISH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          SOURCES_DIGEST: ${{ steps.sources.outputs.digest }}
         run: |
-          mkdir -p "${RUNNER_TEMP}/digests"
-          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+          mkdir -p "${RUNNER_TEMP}/digests/program" "${RUNNER_TEMP}/digests/sources"
+          touch "${RUNNER_TEMP}/digests/program/${DIGEST#sha256:}"
+          touch "${RUNNER_TEMP}/digests/sources/${SOURCES_DIGEST#sha256:}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.PUBLISH == 'true'
         with:
           name: digests-${{ env.PLATFORM_PAIR }}
-          path: ${{ runner.temp }}/digests/*
+          path: ${{ runner.temp }}/digests/
           if-no-files-found: error
           retention-days: 1
 
@@ -122,6 +144,15 @@ jobs:
     # The same condition as env.PUBLISH (a job condition cannot read env).
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
     needs: build
+    strategy:
+      # The sources first: no program image gets a tag before its source image has one.
+      max-parallel: 1
+      matrix:
+        include:
+          - image: sources
+            suffix: -source
+          - image: program
+            suffix: ""
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -149,13 +180,15 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
+          flavor: |
+            suffix=${{ matrix.suffix }},onlatest=true
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha
       - name: Create manifest list
-        working-directory: ${{ runner.temp }}/digests
+        working-directory: ${{ runner.temp }}/digests/${{ matrix.image }}
         run: |
           # The OCI labels of the platform images become annotations of the manifest list. The labels of
           # all platform images are the same, so the first image is sufficient.

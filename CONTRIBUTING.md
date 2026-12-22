@@ -74,6 +74,12 @@ compiled dependencies in a BuildKit cache. `docker builder prune` deletes this c
    cargo audit --deny warnings
    ```
 
+5. Examine the licences of the dependencies (`cargo install cargo-deny`):
+
+   ```bash
+   cargo deny --locked check licenses
+   ```
+
 CI does the same checks. It also builds the image. A pull request does not publish the image.
 
 ## Rules
@@ -103,6 +109,14 @@ Code and tests:
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
 - Write the scripts in `scripts/` in Python 3.9 or later with the standard library only. macOS has Python 3.9
   with the Xcode Command Line Tools. `tests/scripts.rs` checks the syntax for Python 3.9.
+
+Licences (the reasons are in [ADR-0021](docs/adr/0021-third-party-licences.md)):
+
+- Do not copy code or data from a project with a licence that has conditions. The source code of mwpipe is in the
+  public domain.
+- If a crate has a licence that `deny.toml` does not permit, ask the maintainer.
+- When you add a program to the `Dockerfile`, add its licence files to the program image and its source code to the stage
+  `sources`. Update [THIRD-PARTY.md](THIRD-PARTY.md).
 
 Documentation:
 
@@ -154,7 +168,8 @@ the mlox rules in `data/mlox-rules.txt` (ADR-0010).
    git push --follow-tags
    ```
 
-4. The workflow `docker.yml` builds the image for the `vX.Y.Z` tag (linux/amd64 and linux/arm64). It pushes the image
-   to `ghcr.io/nausicaea/mwpipe`, adds a provenance attestation and signs the image with cosign.
+4. The workflow `docker.yml` builds the image for the `vX.Y.Z` tag (linux/amd64 and linux/arm64), and an image with the
+   source code (`X.Y.Z-source`). It pushes them to `ghcr.io/nausicaea/mwpipe`, adds a provenance attestation and signs them with cosign.
 
-Each push to `main` also publishes an image with an attestation, but without a signature.
+Each push to `main` also publishes the two images with an attestation, but without a signature. If you delete an image
+from the registry, delete its source image too, but never the source image alone.

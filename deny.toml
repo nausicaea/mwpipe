@@ -1,0 +1,25 @@
+# The licences that a crate of mwpipe can have (ADR-0021). CI runs `cargo deny check licenses`.
+# Before you add a licence: read its conditions, and make sure that the images obey them. A GPL or AGPL crate is not
+# permitted, because the compiled mwpipe would then be under that licence (ADR-0001).
+[graph]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+unused-allowed-license = "deny"
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [
+    # LAME, the MP3 encoder of the voices step. The source image lets a user build mwpipe with a different LAME.
+    { allow = ["LGPL-3.0"], crate = "mp3lame-encoder" },
+    { allow = ["LGPL-3.0"], crate = "mp3lame-sys" },
+]

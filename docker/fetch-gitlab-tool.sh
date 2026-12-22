@@ -56,3 +56,10 @@ mkdir -p "/tmp/$name" /out
 unzip -q -o -d "/tmp/$name" "/tmp/$asset.zip"
 install -m 0755 "$(find "/tmp/$name" -type f -name "$asset" | head -n 1)" "/out/$name"
 "/out/$name" --version
+
+# The licence files of the zip, and version.txt with the commit of the build (the source image uses the same commit).
+mkdir -p "/out/licenses/$name"
+for file in LICENSE NOTICE.md licenses version.txt; do
+    if [ -e "/tmp/$name/$name/$file" ]; then cp -R "/tmp/$name/$name/$file" "/out/licenses/$name/"; fi
+done
+[ -f "/out/licenses/$name/LICENSE" ] || { echo "The zip of $name $version has no LICENSE" >&2; exit 1; }

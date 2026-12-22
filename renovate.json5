@@ -25,7 +25,7 @@
         //   # renovate: datasource=github-tags depName=group/project digest=commit
         //   ARG SOMETHING_VERSION=v1.2.3
         //   ARG SOMETHING_COMMIT=<40 hex chars>
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) digest=commit\\s+ARG \\w+=(?<currentValue>\\S+)\\s+ARG \\w+=(?<currentDigest>[a-f0-9]{40})",
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))? digest=commit\\s+ARG \\w+=(?<currentValue>\\S+)\\s+ARG \\w+=(?<currentDigest>[a-f0-9]{40})",
       ],
     },
     {
