@@ -27,6 +27,11 @@ pub const PEAK_DBFS: f32 = -1.0;
 const SILENCE: f32 = 0.001;
 /// A peak this near to `PEAK_DBFS` (in dB) needs no new gain: see `needs_gain`.
 const TOLERANCE_DB: f32 = 0.5;
+/// LAME multiplies all samples by this factor at 64 kbps (`abr_switch_map` in its `presets.c`), and the crate has no
+/// function to change it. `encode_mp3` divides the samples by it, thus the encoding keeps the level.
+const LAME_SCALE: f32 = 0.95;
+/// The maximum number of encodings of one line: see `encode_at_peak`.
+const MAX_ENCODINGS: usize = 10;
 /// The sample rates of MP3 (MPEG-1, MPEG-2 and MPEG-2.5), from high to low.
 const MP3_RATES: [u32; 9] = [48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000];
 
@@ -125,10 +130,15 @@ pub fn peak(samples: &[f32]) -> f32 {
 }
 
 /// Return true if audio with this peak needs a new gain: it is not silence, and the peak is more than
-/// `TOLERANCE_DB` from `PEAK_DBFS`. The MP3 encoding changes the peak a little, thus a file of `encode_line` has
+/// `TOLERANCE_DB` from `PEAK_DBFS`. The MP3 encoding changes the peak a little, thus a file of `encode_at_peak` has
 /// a peak near `PEAK_DBFS`, not at it.
 pub fn needs_gain(peak: f32) -> bool {
-    peak >= SILENCE && (20.0 * peak.log10() - PEAK_DBFS).abs() > TOLERANCE_DB
+    peak >= SILENCE && peak_error(peak).abs() > TOLERANCE_DB
+}
+
+/// The distance of this peak from `PEAK_DBFS`, in dB.
+fn peak_error(peak: f32) -> f32 {
+    20.0 * peak.log10() - PEAK_DBFS
 }
 
 /// Apply one gain to all samples, so that the peak is `PEAK_DBFS`. A line of silence stays as it is.
@@ -137,7 +147,12 @@ pub fn normalize(pcm: &mut Pcm) {
     if peak < SILENCE {
         return;
     }
-    let gain = 10f32.powf(PEAK_DBFS / 20.0) / peak;
+    amplify(pcm, -peak_error(peak));
+}
+
+/// Apply one gain in dB to all samples.
+fn amplify(pcm: &mut Pcm, gain_db: f32) {
+    let gain = 10f32.powf(gain_db / 20.0);
     pcm.samples.iter_mut().for_each(|s| *s *= gain);
 }
 
@@ -162,7 +177,7 @@ pub fn encode_mp3(pcm: &Pcm) -> Result<Vec<u8>> {
     builder.set_quality(Quality::NearBest).map_err(|e| fail(&e))?;
     builder.set_to_write_vbr_tag(false).map_err(|e| fail(&e))?;
     let mut encoder = builder.build().map_err(|e| fail(&e))?;
-    let samples: Vec<f32> = pcm.samples.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
+    let samples: Vec<f32> = pcm.samples.iter().map(|s| s.clamp(-1.0, 1.0) / LAME_SCALE).collect();
     let mut out = Vec::with_capacity(max_required_buffer_size(samples.len()));
     encoder.encode_to_vec(MonoPcm(samples.as_slice()), &mut out).map_err(|e| fail(&e))?;
     out.reserve(7200); // the size that LAME needs for the last frames
@@ -175,12 +190,34 @@ pub fn decode_line(data: &[u8]) -> Result<Pcm> {
     decode(data, if is_wav(data) { "wav" } else { "mp3" }, MAX_LINE_SECONDS)
 }
 
-/// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, set the peak to
-/// `PEAK_DBFS`, and encode one MP3 file with `encode_mp3`.
-pub fn encode_line(data: &[u8]) -> Result<Vec<u8>> {
-    let mut pcm = decode_line(data)?;
+/// Set the peak to `PEAK_DBFS` and encode one MP3 file with `encode_mp3`. The encoding is lossy: it moves the peak by
+/// some tenths of a dB, and the direction is different for each line. Thus this function measures the peak of the
+/// MP3 file. If the file needs a gain again (`needs_gain`), it corrects the gain and encodes the source again.
+pub fn encode_at_peak(mut pcm: Pcm) -> Result<Vec<u8>> {
     normalize(&mut pcm);
-    encode_mp3(&pcm)
+    let mut best: Option<(f32, Vec<u8>)> = None;
+    for encoding in 0..MAX_ENCODINGS {
+        let data = encode_mp3(&pcm)?;
+        let peak = peak(&decode_line(&data)?.samples);
+        if !needs_gain(peak) {
+            return Ok(data);
+        }
+        let error = peak_error(peak);
+        if best.as_ref().is_none_or(|(least, _)| error.abs() < *least) {
+            best = Some((error.abs(), data));
+        }
+        // the full correction can go too far again and again: use one half after the first time
+        amplify(&mut pcm, if encoding == 0 { -error } else { -error / 2.0 });
+    }
+    let (error, data) = best.expect("one encoding or more");
+    log::warn!("voices: after {MAX_ENCODINGS} encodings, the peak of a line is {error:.1} dB from {PEAK_DBFS} dBFS");
+    Ok(data)
+}
+
+/// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, and encode it with
+/// `encode_at_peak`.
+pub fn encode_line(data: &[u8]) -> Result<Vec<u8>> {
+    encode_at_peak(decode_line(data)?)
 }
 
 /// A 16-bit PCM mono WAV file.
@@ -262,7 +299,6 @@ pub(crate) mod tests {
         assert_eq!(is_wav(data), expected);
     }
 
-    /// A 440 Hz tone with the peak `amplitude`.
     /// One gain for all samples: a quiet and a loud line get the peak −1 dBFS (0.891), silence stays.
     #[rstest]
     #[case::quiet(0.01, 0.891)]
@@ -284,6 +320,31 @@ pub(crate) mod tests {
     #[case::silence(0.0005, false)]
     fn needs_gain_away_from_the_peak(#[case] peak: f32, #[case] expected: bool) {
         assert_eq!(needs_gain(peak), expected);
+    }
+
+    /// The encoding keeps the level: LAME makes it 0.45 dB lower without the correction of `LAME_SCALE`.
+    #[test]
+    fn encode_mp3_keeps_the_level() {
+        let out = decode_mp3(&encode_mp3(&tone(RATE, 1.0, 0.5)).unwrap()).unwrap();
+        // the middle of the file: the tone starts and stops suddenly, and this gives other peaks
+        let middle = &out.samples[out.samples.len() / 4..out.samples.len() * 3 / 4];
+        let change = 20.0 * (peak(middle) / 0.5).log10();
+        assert!(change.abs() < 0.2, "{change} dB");
+    }
+
+    /// The MP3 file has the correct peak, also if the encoding changes the peak much. Thus `voices normalize` does not
+    /// change the file again. `more_than_one`: one encoding is not sufficient.
+    #[rstest]
+    #[case::tone(tone(RATE, 0.5, 1.0), false)]
+    #[case::click(Pcm { rate: RATE, samples: (0..RATE).map(|i| if i == 9000 { 0.9 } else { 0.0 }).collect() }, false)]
+    #[case::square(Pcm { rate: RATE, samples: tone(RATE, 0.5, 1.0).samples.iter().map(|s| 0.5 * s.signum()).collect() }, true)]
+    fn encode_at_peak_sets_the_peak_of_the_mp3_file(#[case] source: Pcm, #[case] more_than_one: bool) {
+        let peak_of = |data: &[u8]| peak(&decode_mp3(data).unwrap().samples);
+        let mut once = source.clone();
+        normalize(&mut once);
+        assert_eq!(needs_gain(peak_of(&encode_mp3(&once).unwrap())), more_than_one);
+        let peak = peak_of(&encode_at_peak(source).unwrap());
+        assert!(!needs_gain(peak), "{peak}");
     }
 
     #[rstest]

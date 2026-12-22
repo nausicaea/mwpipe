@@ -222,7 +222,7 @@ enum VoicesCommand {
         file: String,
     },
     /// set the peak of the files in the cache to -1 dBFS (as the files that 'voices generate' makes now), then
-    /// copy the changed files to GeneratedVoices/ again. Use it one time for the files of mwpipe 1.18 and
+    /// copy the changed files to GeneratedVoices/ again. Use it one time for the files of mwpipe 1.19 and
     /// earlier. This command does not use a TTS service
     Normalize,
     /// make the files of one line or one character, and write them with an index.html to the folder
