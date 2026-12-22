@@ -1,6 +1,7 @@
 // Tests for the script of scripts/voice-designer.html (ADR-0022). Start them with: node --test tests/
 'use strict';
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -414,3 +415,9 @@ for (const [rate, low] of [[12000, true], [16000, false]]) {
     assert.equal(/has only 12000 Hz/.test(page.$('fxStatus').textContent), low);
   });
 }
+
+// With an incorrect hash, the browser does not run the script, and no button of the page works.
+test('the Content Security Policy has the hash of the script', () => {
+  const hash = createHash('sha256').update(SCRIPT.replaceAll('\r\n', '\n')).digest('base64'); // as the HTML parser
+  assert.equal(HTML.match(/script-src ([^;]*);/)[1], `'sha256-${hash}'`, `write 'sha256-${hash}' after script-src`);
+});

@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- The page loads nothing from the network, and sends requests only to the server that the user enters. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; connect-src http: https:; base-uri 'none'; form-action 'none'">
+<!-- The page loads nothing from the network, and sends requests only to the server that the user enters.
+     The browser runs only the script with this SHA-256. After a change of the script, change the hash also:
+     tests/voice-designer.test.js gives the new value. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-M6TiPHsMhYBmVE4zpusVvTHKliv6lJzkRfLyLobH44A='; style-src 'unsafe-inline'; media-src blob:; connect-src http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mwpipe Voice Designer</title>
 <style>

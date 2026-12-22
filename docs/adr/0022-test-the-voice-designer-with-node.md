@@ -40,3 +40,5 @@ We keep the script in the HTML file, and we test it with Node.js.
 - Good: No package manager, no lock file and no build step.
 - Bad: `cargo test` needs Node.js. The test fails if Node.js is not installed. The runner image of CI has it.
 - Bad: The tests do not check the layout or the behaviour of a real browser. Do this by hand after a change of the page.
+- Bad: The Content Security Policy of the page has the SHA-256 of the script. Each change of the script needs a new hash.
+  A test compares the hash and gives the new value.
