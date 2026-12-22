@@ -46,7 +46,7 @@ function openPage({ answer = () => new Response(''), stored = {}, limit, confirm
     Blob, FormData, Headers, clearTimeout, setTimeout, window, navigator: {},
     AbortSignal: { timeout: (ms) => AbortSignal.timeout(limit ?? ms) },
     Option: function Option(text, value) { return { text, value }; },
-    URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+    URL: Object.assign(class extends URL {}, { createObjectURL: () => 'blob:x', revokeObjectURL() {} }),
     document: {
       getElementById: (id) => elements.get(id) ?? null,
       querySelector: (selector) => (selector.endsWith(':checked') ? mode : element(selector)),
@@ -348,3 +348,46 @@ test('keeps the free description while the keywords are active', () => {
 test('tells the user if it cannot copy the reference', async () => {
   await assert.rejects(openPage().copyUri(), /did not copy/);
 });
+
+test('the page has no function that reads text as HTML or code', () => {
+  assert.doesNotMatch(SCRIPT, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|\beval\b|new Function/);
+  assert.match(HTML, /Content-Security-Policy" content="default-src 'none';/);
+});
+
+test('removes the stored token when the user clears "Keep the token"', () => {
+  const stored = { token: 'k' };
+  const page = openPage({ stored });
+  assert.equal(page.$('remember').checked, true);
+  page.$('remember').checked = false;
+  page.$('remember').onchange();
+  assert.equal(stored.token, undefined);
+});
+
+for (const [url, token, removed] of [
+  ['http://localhost:8080/', 'k', false], // the same server
+  ['http://localhost:9090', 'k', true],
+  ['https://localhost:8080', 'k', true],
+  ['https://tts.example', 'k', true],
+  ['https://tts.example', 'new', false] // the user entered the new token first
+]) {
+  test(`${removed ? 'removes' : 'keeps'} the token "${token}" after a change to ${url}`, () => {
+    const stored = { token: 'k', baseUrl: 'http://localhost:8080' };
+    const page = openPage({ stored });
+    page.$('token').value = token;
+    page.$('baseUrl').value = url;
+    page.$('baseUrl').onchange();
+    assert.equal(page.$('token').value, removed ? '' : token);
+    assert.equal(stored.token, removed ? undefined : 'k');
+    assert.equal(/removed the token/.test(page.$('tokenStatus').textContent), removed);
+  });
+}
+
+for (const [baseUrl, exposed] of [
+  ['http://localhost:8080', false], ['http://127.0.0.1:8080', false], ['http://[::1]:8080', false],
+  ['https://tts.example', false], ['http://192.168.1.5:8080', true], ['http://localhost.example', true]
+]) {
+  test(`${exposed ? 'gives' : 'gives no'} warning about a token for ${baseUrl}`, () => {
+    const page = openPage({ stored: { token: 'k', baseUrl } });
+    assert.equal(/no encryption/.test(page.$('tokenStatus').textContent), exposed);
+  });
+}

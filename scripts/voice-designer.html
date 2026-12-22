@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- The page loads nothing from the network, and sends requests only to the server that the user enters. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; connect-src http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mwpipe Voice Designer</title>
 <style>
@@ -62,6 +64,9 @@
     <label>Server URL <input id="baseUrl" value="http://localhost:8080" spellcheck="false"></label>
     <label>API token <input id="token" type="password" autocomplete="off" spellcheck="false"></label>
     <label class="inline"><input id="remember" type="checkbox"> Keep the token in this browser</label>
+    <p class="hint">Caution: in Chrome and Edge, other HTML files that you open from this computer can read a token that the
+      browser keeps.</p>
+    <p class="status" id="tokenStatus"></p>
     <br>
     <button id="connectBtn" class="primary">Connect</button>
     <p class="status" id="connStatus"></p>
@@ -233,7 +238,7 @@ function restoreKw(kw) {
   buildKw();
 }
 const state = { takes: [], selected: null, profileUri: null, nextId: 1, targets: [], target: null, dir: null, fx: null,
-  autoName: '', freeDesc: '' };
+  autoName: '', freeDesc: '', sent: null };
 // The length of a designed voice that mwpipe accepts, in seconds.
 const MWPIPE_SECONDS = [3, 60];
 
@@ -383,6 +388,35 @@ async function run(btn, statusEl, busyMsg, fn) {
   finally { btn.disabled = false; }
 }
 
+// The origin of a server URL (scheme, host and port), or the text if it is not a URL.
+function originOf(url) {
+  try { return new URL(url).origin; } catch { return url; }
+}
+
+// Return true if a token for this URL goes through a network without encryption.
+function isExposed(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  return u.protocol === 'http:' && !/^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(u.hostname);
+}
+
+// Examine the token after a change of the token or the URL. A token belongs to one server (state.sent: the last token
+// and its server). Remove it if the user enters a different server, and tell the user.
+function checkToken() {
+  const token = $('token').value.trim(), url = baseUrl(), sent = state.sent;
+  if (token && sent && token === sent.token && originOf(url) !== sent.origin) {
+    $('token').value = '';
+    store.set('token', null);
+    setStatus($('tokenStatus'), `The page removed the token, because it belongs to ${sent.origin}. Enter the token of the `
+      + 'new server.', 'warn');
+  } else if (token && isExposed(url)) {
+    setStatus($('tokenStatus'), 'This URL has no encryption: other computers in the network can possibly read the token. '
+      + 'Use https:// if the server has it.', 'warn');
+  } else {
+    setStatus($('tokenStatus'), '');
+  }
+}
+
 // The time limits for an answer of the server, in seconds. To make speech, a server can first load the model.
 const SHORT_LIMIT = 30;
 const LONG_LIMIT = 600;
@@ -480,8 +514,10 @@ function guessMode() {
 }
 
 async function connect() {
+  const token = $('token').value.trim();
+  if (token) state.sent = { token, origin: originOf(baseUrl()) };
   store.set('baseUrl', baseUrl());
-  store.set('token', $('remember').checked ? $('token').value.trim() : null);
+  store.set('token', $('remember').checked ? token : null);
 
   const ids = collectNames(await apiJson('/v1/models')).sort();
   if (!ids.length) throw new Error('The server sent no models. Install a TTS model first.');
@@ -1291,7 +1327,12 @@ async function copyUri() {
 // Wire up the page.
 $('baseUrl').value = store.get('baseUrl') || $('baseUrl').value;
 const savedToken = store.get('token');
-if (savedToken) { $('token').value = savedToken; $('remember').checked = true; }
+if (savedToken) {
+  $('token').value = savedToken;
+  $('remember').checked = true;
+  state.sent = { token: savedToken, origin: originOf(baseUrl()) };
+}
+checkToken();
 $('seed').value = randomSeed();
 state.targets = loadTargets();
 fillKwOptions();
@@ -1303,6 +1344,8 @@ $('pickDir').hidden = !window.showDirectoryPicker;
 $('fxPreset').append(...Object.keys(FX_PRESETS).map((k) => new Option(k, k)));
 $('fxHint').textContent = FX_HINT;
 
+$('baseUrl').onchange = $('token').onchange = checkToken;
+$('remember').onchange = () => { if (!$('remember').checked) store.set('token', null); };
 $('connectBtn').onclick = (e) => run(e.currentTarget, $('connStatus'), 'Connecting…', connect);
 $('generateBtn').onclick = (e) => run(e.currentTarget, $('genStatus'), 'Generating… This can take some time.', generate);
 $('addTargets').onclick = (e) => run(e.currentTarget, $('targetStatus'), 'Reading…', async () => addTargets());
