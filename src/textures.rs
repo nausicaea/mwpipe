@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::util::{Align, Context, Reports, Result, Table, ext_lower, file_name, game_path, sorted_dir, walk_files};
+use crate::util::{
+    Align, Context, Reports, Result, Table, create_parent, ext_lower, file_name, game_path, sorted_dir, walk_files,
+};
 
 const TEXTURE_EXTS: &[&str] = &["dds", "tga", "bmp", "jpg", "png"]; // OpenMW falls back between these
 
@@ -212,9 +214,7 @@ pub fn report(reports: &mut Reports, result: &MissingTextures, out_file: Option<
                 let _ = writeln!(text, "{texture}\t{}\t{}", user.module, user.mesh.display());
             }
         }
-        if let Some(parent) = out_file.parent() {
-            fs::create_dir_all(parent).ctx(parent)?;
-        }
+        create_parent(out_file)?;
         fs::write(out_file, text).ctx(out_file)?;
         log::warn!("textures: the full list is in {}", out_file.display());
     }

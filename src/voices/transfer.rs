@@ -12,9 +12,9 @@ use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
 use crate::bail;
-use crate::util::{Context, Error, Result, load_json_or_default};
+use crate::util::{Context, Error, Result, load_json_or_default, write_atomic};
 
-use super::generate::{MAX_AUDIO, is_cache_name, is_mp3, write_cached};
+use super::generate::{MAX_AUDIO, is_cache_name, is_mp3};
 
 /// The file name that means stdin or stdout.
 pub const STDIO: &str = "-";
@@ -119,7 +119,7 @@ pub fn import<R: Read + Seek>(input: R, cache: &Path, limit: u64, dry_run: bool)
             bail!("The voice files in the import are larger than the limit (--extract-limit).");
         }
         if !dry_run {
-            write_cached(&target, &audio)?;
+            write_atomic(&target, &audio)?;
         }
         result.added += 1;
     }

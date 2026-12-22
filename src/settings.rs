@@ -80,20 +80,29 @@ fn default_dirs_for(macos: bool, home: &Path, env: &dyn Fn(&str) -> Option<Strin
     }
 }
 
+const PATHS: &str = "paths (override environment variables)";
+
 /// The path options of the command line. Each one is None if the flag is not given.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, clap::Args)]
 pub struct PathOptions {
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub data_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub openmw_cfg: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub morrowind_data: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub mods_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub generated_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub cache_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub state_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub config_dir: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
     pub downloads_dir: Option<PathBuf>,
-    pub dry_run: bool,
-    pub extract_limit: Option<f64>,
 }
 
 /// The paths and options of one run. Use `from_options` to build it from the flags and the environment.
@@ -116,7 +125,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn from_options(args: &PathOptions) -> Result<Settings> {
+    pub fn from_options(args: &PathOptions, dry_run: bool, extract_limit_gib: Option<f64>) -> Result<Settings> {
         let Some(data_dir) = args.data_dir.clone().or_else(|| env_path("OPENMW_DATA_DIR")) else {
             bail!("Set OPENMW_DATA_DIR (or --data-dir) to your OpenMW data directory.");
         };
@@ -148,14 +157,24 @@ impl Settings {
             cache_dir,
             config_dir,
             data_dir,
-            dry_run: args.dry_run,
-            extract_limit: extract_limit(args.extract_limit)?,
+            dry_run,
+            extract_limit: extract_limit(extract_limit_gib)?,
         })
     }
 
     /// The output of the voices step: the last data= directory, with the highest priority.
     pub fn voices_dir(&self) -> PathBuf {
         self.data_dir.join("GeneratedVoices")
+    }
+
+    /// The audio cache of the voices step.
+    pub fn voices_cache(&self) -> PathBuf {
+        self.cache_dir.join("voices")
+    }
+
+    /// The configuration of the voices step.
+    pub fn voices_config(&self) -> PathBuf {
+        self.config_dir.join("voices.toml")
     }
 
     pub fn ensure_dirs(&self) -> Result<()> {

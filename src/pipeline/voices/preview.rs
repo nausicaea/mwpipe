@@ -33,7 +33,7 @@ impl Workspace {
             log::info!("[dry-run] voices: no files generated");
             return Ok(());
         }
-        let cache = self.settings.cache_dir.join("voices");
+        let cache = self.settings.voices_cache();
         // find a problem with the folders before the work of the TTS service
         check_folder(folder)?;
         check_writable(folder, &[])?;

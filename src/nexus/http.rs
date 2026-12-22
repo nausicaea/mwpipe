@@ -12,7 +12,7 @@ use md5::{Digest, Md5};
 
 use crate::archives::gib;
 use crate::bail;
-use crate::util::{Context, Error, Result, UrlParts, file_name, hex, quote, redact, unquote};
+use crate::util::{Context, Error, Result, UrlParts, create_parent, file_name, hex, quote, redact, unquote};
 
 use super::{API_HOST, user_agent};
 
@@ -230,9 +230,7 @@ pub(crate) fn download_with(
     if UrlParts::split(url).scheme != "https" {
         bail!("The code does not use a download that is not HTTPS: {}", redact(url));
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).ctx(parent)?;
-    }
+    create_parent(dest)?;
     let tmp = dest.with_file_name(format!("{}.part", file_name(dest)));
     let mut digest = Md5::new();
     let mut fetch = || -> std::result::Result<(), String> {

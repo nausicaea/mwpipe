@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Context, Result, load_json, save_json};
+use crate::util::{Context, Result, load_json, save_json, write_atomic};
 
 use super::{Cloner, Reference, Speaker};
 use crate::voices::config::{Method, Server, VoiceConfig};
@@ -71,9 +71,7 @@ fn write_if_changed(path: &Path, data: &[u8]) -> Result<()> {
     if fs::read(path).is_ok_and(|old| old == data) {
         return Ok(());
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, data).ctx(&tmp)?;
-    fs::rename(&tmp, path).ctx(path)
+    write_atomic(path, data)
 }
 
 impl<H: Http> HttpCloner<H> {
@@ -103,12 +101,12 @@ impl<H: Http> HttpCloner<H> {
     }
 
     /// The profiles on the server: voice -> profile ID.
-    fn server_profiles(&self, server: &Server, base: &str) -> Result<HashMap<String, String>> {
+    fn server_profiles(&self, server: &Server) -> Result<HashMap<String, String>> {
         let mut known = lock(&self.known)?;
         if let Some(found) = known.get(&server.endpoint) {
             return Ok(found.clone());
         }
-        let (status, body) = self.request(server, "GET", format!("{base}/api/voice-profiles"), None)?;
+        let (status, body) = self.request(server, "GET", profiles_url(server), None)?;
         if status >= 400 {
             bail!("LocalAI on {} did not list its voice profiles (HTTP {status}). {}", server.name, answer(&body));
         }
@@ -131,14 +129,27 @@ impl<H: Http> HttpCloner<H> {
         Ok(found)
     }
 
+    /// Remove a profile from the server. `name` names it in the error. A profile that the server lost is not an error.
+    /// `id` must be safe in a URL (`safe_id`).
+    fn delete_profile(&self, server: &Server, id: &str, name: &str) -> Result<()> {
+        let (status, body) = self.request(server, "DELETE", format!("{}/{id}", profiles_url(server)), None)?;
+        if status >= 400 && status != 404 {
+            bail!(
+                "LocalAI on {} did not remove the voice profile {name} (HTTP {status}). {}",
+                server.name,
+                answer(&body)
+            );
+        }
+        Ok(())
+    }
+
     fn localai(&self, cfg: &VoiceConfig, server: &Server, reference: &Reference) -> Result<Speaker> {
-        let base = server.endpoint.strip_suffix("/v1").unwrap_or(&server.endpoint);
         let name = reference.file_name();
         let mut state = self.load_state(cfg)?;
         lock(&self.in_use)?.insert((server.endpoint.clone(), name.clone()));
         if let Some(profile) =
             state.get(&server.endpoint).and_then(|p| p.get(&name)).filter(|p| p.hash == reference.hash)
-            && self.server_profiles(server, base)?.contains_key(&profile.voice)
+            && self.server_profiles(server)?.contains_key(&profile.voice)
         {
             return Ok(Speaker::named(&profile.voice));
         }
@@ -149,10 +160,10 @@ impl<H: Http> HttpCloner<H> {
             "audio_base64": base64::engine::general_purpose::STANDARD.encode(&reference.wav),
             "consent_confirmed": true,
         });
-        let url = format!("{base}/api/voice-profiles");
+        let url = profiles_url(server);
         let (mut status, mut answer_body) = self.request(server, "POST", url.clone(), Some(body.clone()))?;
         // HTTP 409: the user of the key has no room for more profiles
-        if status == 409 && self.make_room(server, base, &mut state)? {
+        if status == 409 && self.make_room(server, &mut state)? {
             (status, answer_body) = self.request(server, "POST", url, Some(body))?;
         }
         if status == 409 {
@@ -186,9 +197,9 @@ impl<H: Http> HttpCloner<H> {
 
     /// Remove the profiles that mwpipe made on the server and that the current group does not use. Return
     /// false if there are none.
-    fn make_room(&self, server: &Server, base: &str, state: &mut BTreeMap<String, Profiles>) -> Result<bool> {
+    fn make_room(&self, server: &Server, state: &mut BTreeMap<String, Profiles>) -> Result<bool> {
         let in_use = lock(&self.in_use)?.clone();
-        let on_server = self.server_profiles(server, base)?;
+        let on_server = self.server_profiles(server)?;
         let Some(profiles) = state.get_mut(&server.endpoint) else { return Ok(false) };
         let unused: Vec<String> = profiles
             .keys()
@@ -200,14 +211,7 @@ impl<H: Http> HttpCloner<H> {
             let Some(profile) = profiles.remove(name) else { continue };
             // the server lost it, or the ID is not safe in a URL (LocalAI gives UUIDs)
             let Some(id) = on_server.get(&profile.voice).filter(|id| safe_id(id)) else { continue };
-            let (status, body) = self.request(server, "DELETE", format!("{base}/api/voice-profiles/{id}"), None)?;
-            if status >= 400 && status != 404 {
-                bail!(
-                    "LocalAI on {} did not remove the voice profile {name} (HTTP {status}). {}",
-                    server.name,
-                    answer(&body)
-                );
-            }
+            self.delete_profile(server, id, name)?;
             if let Some(known) = lock(&self.known)?.get_mut(&server.endpoint) {
                 known.remove(&profile.voice);
             }
@@ -254,8 +258,7 @@ impl<H: Http> HttpCloner<H> {
 
     /// Remove all voice profiles on one server. Return their number.
     fn purge_server(&self, server: &Server, dry_run: bool) -> Result<usize> {
-        let base = server.endpoint.strip_suffix("/v1").unwrap_or(&server.endpoint);
-        let mut ids: Vec<String> = self.server_profiles(server, base)?.into_values().collect();
+        let mut ids: Vec<String> = self.server_profiles(server)?.into_values().collect();
         ids.sort();
         if dry_run {
             log::info!("[dry-run] voices: would remove {} LocalAI voice profiles on {}", ids.len(), server.name);
@@ -267,20 +270,19 @@ impl<H: Http> HttpCloner<H> {
                 log::warn!("voices: LocalAI on {} gives a profile ID that is not safe in a URL: {id:?}", server.name);
                 continue;
             }
-            let (status, body) = self.request(server, "DELETE", format!("{base}/api/voice-profiles/{id}"), None)?;
-            if status >= 400 && status != 404 {
-                bail!(
-                    "LocalAI on {} did not remove the voice profile {id} (HTTP {status}). {}",
-                    server.name,
-                    answer(&body)
-                );
-            }
+            self.delete_profile(server, id, id)?;
             removed += 1;
         }
         lock(&self.known)?.remove(&server.endpoint);
         log::info!("voices: removed {removed} LocalAI voice profiles on {}", server.name);
         Ok(removed)
     }
+}
+
+/// The voice profiles of a LocalAI server. This API is not below `/v1`, as the OpenAI API is.
+fn profiles_url(server: &Server) -> String {
+    let base = server.endpoint.strip_suffix("/v1").unwrap_or(&server.endpoint);
+    format!("{base}/api/voice-profiles")
 }
 
 /// Return true if a profile ID is not empty and has only letters, digits, `-` and `_`.

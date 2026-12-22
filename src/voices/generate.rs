@@ -13,7 +13,10 @@ use sha2::{Digest, Sha256};
 
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Context, Error, Result, file_name, hex, load_json_or_default, safe_join, save_json, sorted_dir};
+use crate::util::{
+    Context, Error, Result, create_parent, file_name, hex, load_json_or_default, safe_join, save_json, sorted_dir,
+    write_atomic,
+};
 
 use super::Dir;
 use super::audio;
@@ -232,13 +235,6 @@ pub fn needs_generation(jobs: &IndexMap<Dir, Job>, cache: &Path) -> bool {
     uncached(jobs, cache).next().is_some()
 }
 
-/// Write a file in the cache: first a temporary file, then rename it. Thus a stopped run leaves no damaged file.
-pub fn write_cached(target: &Path, audio: &[u8]) -> Result<()> {
-    let tmp = target.with_extension("tmp");
-    fs::write(&tmp, audio).ctx(&tmp)?;
-    fs::rename(&tmp, target).ctx(target)
-}
-
 /// The voices of the speech requests: job voice -> speaker. A voice that is not in the map is a voice name of
 /// the server.
 pub type Speakers = HashMap<String, Speaker>;
@@ -327,7 +323,7 @@ fn speak_all<'a>(
         drop(sender);
         for (job, audio, time) in answers {
             done += 1;
-            match audio.map(|audio| write_cached(&cached(cache, job), &audio)) {
+            match audio.map(|audio| write_atomic(&cached(cache, job), &audio)) {
                 Ok(Ok(())) => samples.push(Sample { chars: job.text.chars().count(), seconds: time.as_secs_f64() }),
                 Ok(Err(err)) => {
                     write_error = Some(err);
@@ -641,9 +637,7 @@ pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, root: &Path, manifest_file
             }
         };
         if old.get(&rel) != Some(&job.key) || !target.is_file() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).ctx(parent)?;
-            }
+            create_parent(&target)?;
             fs::copy(&source, &target).ctx(&target)?;
         }
         new.insert(rel, job.key.clone());
@@ -1065,8 +1059,8 @@ pub(crate) mod tests {
         if voice_in_cache {
             touch(&dir.path().join("k0.mp3"), b"a"); // no first line alone: the voice has a file
         }
-        fs::create_dir_all(dir.path().join("k1.tmp")).unwrap(); // not even root can write this file
-        fs::create_dir_all(dir.path().join("k0.tmp")).unwrap();
+        fs::create_dir_all(dir.path().join("k1.mp3.tmp")).unwrap(); // not even root can write this file
+        fs::create_dir_all(dir.path().join("k0.mp3.tmp")).unwrap();
         let tts = FakeTts::default();
         let err = run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &two(1)).unwrap_err().to_string();
         assert!(err.contains("cannot write it to the cache"), "{err}");

@@ -14,7 +14,9 @@ use roxmltree::{Document, Node, ParsingOptions};
 use crate::archives::{gib, tree_size};
 use crate::bail;
 use crate::collection::{Choice, ChoiceStep};
-use crate::util::{Context, Error, Result, copy_tree, file_name, is_inside, norm_rel, resolve_ci, safe_join};
+use crate::util::{
+    Context, Error, Result, copy_tree, create_parent, file_name, is_inside, norm_rel, resolve_ci, safe_join,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
@@ -316,9 +318,7 @@ impl FomodInstaller {
             if src.is_dir() {
                 copy_tree(&src, &target)?;
             } else {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).ctx(parent)?;
-                }
+                create_parent(&target)?;
                 fs::copy(&src, &target).ctx(&src)?;
             }
         }

@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::util::{Context, Result, file_name, sorted_dir};
+use crate::util::{Context, Result, file_name, sorted_dir, write_atomic};
 
 use super::audio::{self, decode_line, encode_mp3, needs_gain, normalize};
-use super::generate::{is_cache_name, write_cached};
+use super::generate::is_cache_name;
 
 /// The result of `normalize_cache`.
 #[derive(Debug, Default)]
@@ -37,7 +37,7 @@ fn normalize_file(path: &Path, dry_run: bool) -> Result<Outcome> {
     }
     if !dry_run {
         normalize(&mut pcm);
-        write_cached(path, &encode_mp3(&pcm)?)?;
+        write_atomic(path, &encode_mp3(&pcm)?)?;
     }
     Ok(Outcome::Changed)
 }
@@ -122,7 +122,7 @@ mod tests {
             let peak = file_peak(&cache.join(format!("{k}.mp3")));
             assert_eq!(needs_gain(peak), dry_run, "{k}: {peak}");
         }
-        assert!(!cache.join(format!("{quiet}.tmp")).exists());
+        assert!(!cache.join(format!("{quiet}.mp3.tmp")).exists());
         if !dry_run {
             // a second run changes nothing
             let again = normalize_cache(cache, false).unwrap();

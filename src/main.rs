@@ -49,7 +49,6 @@ use crate::voices::preview::Filter;
 const EPILOG: &str = "These environment variables are equivalent to the path flags: OPENMW_DATA_DIR, OPENMW_CONFIG_DIR, \
     OPENMW_CONFIG, MORROWIND_DATA_FILES, MODS_DIR, DOWNLOADS_DIR, GENERATED_DIR, MWPIPE_CACHE_DIR, MWPIPE_STATE_DIR, \
     MWPIPE_CONFIG_DIR. API key: use the Docker secret nexus_api_key, NEXUS_API_KEY_FILE or NEXUS_API_KEY.";
-const PATHS: &str = "paths (override environment variables)";
 const AUTH: &str = "Nexus authentication (do not give the key itself as an argument)";
 
 /// A comma-separated list of steps.
@@ -100,24 +99,8 @@ struct Cli {
     #[arg(long, value_name = "GIB", global = true)]
     extract_limit: Option<f64>,
 
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    data_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    openmw_cfg: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    morrowind_data: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    mods_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    generated_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    cache_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    state_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    config_dir: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", global = true, help_heading = PATHS)]
-    downloads_dir: Option<PathBuf>,
+    #[command(flatten)]
+    paths: PathOptions,
 
     #[arg(long, value_name = "PATH", global = true, help_heading = AUTH)]
     api_key_file: Option<PathBuf>,
@@ -411,19 +394,7 @@ fn run(cli: Cli, reports: &mut Reports) -> Result<()> {
     for (old, new) in deprecations(&cli.command) {
         log::warn!("'{old}' is deprecated. Use '{new}'. A later version of mwpipe removes the old form.");
     }
-    let settings = Settings::from_options(&PathOptions {
-        data_dir: cli.data_dir.clone(),
-        openmw_cfg: cli.openmw_cfg.clone(),
-        morrowind_data: cli.morrowind_data.clone(),
-        mods_dir: cli.mods_dir.clone(),
-        generated_dir: cli.generated_dir.clone(),
-        cache_dir: cli.cache_dir.clone(),
-        state_dir: cli.state_dir.clone(),
-        config_dir: cli.config_dir.clone(),
-        downloads_dir: cli.downloads_dir.clone(),
-        dry_run: cli.dry_run,
-        extract_limit: cli.extract_limit,
-    })?;
+    let settings = Settings::from_options(&cli.paths, cli.dry_run, cli.extract_limit)?;
     if let Command::BuildCollection(build) = &cli.command
         && build.modlist == "-"
         && cli.api_key_stdin

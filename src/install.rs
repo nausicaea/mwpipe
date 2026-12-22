@@ -16,8 +16,8 @@ use crate::bail;
 use crate::collection::{HashEntry, Mod};
 use crate::fomod::{FomodInstaller, find_module_config};
 use crate::util::{
-    Context, Error, Result, ext_lower, file_name, move_path, norm_rel, remove_tree, resolve_ci, safe_join, sorted_dir,
-    walk_files,
+    Context, Error, Result, create_parent, ext_lower, file_name, move_path, norm_rel, remove_tree, resolve_ci,
+    safe_join, sorted_dir, walk_files,
 };
 
 pub const PLUGIN_EXTS: &[&str] = &["esm", "esp", "omwaddon", "omwgame", "omwscripts"];
@@ -108,9 +108,7 @@ pub fn install_from_hashes(tree: &Path, hashes: &[HashEntry], dest: &Path) -> Re
             log::warn!("replicate: {want} is not in the archive");
             continue;
         };
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).ctx(parent)?;
-        }
+        create_parent(&target)?;
         fs::copy(src, &target).ctx(src)?;
         copied += 1;
     }
@@ -238,9 +236,7 @@ fn install_tree(
 
 pub fn move_roots(roots: &[PathBuf], mod_dir: &Path) -> Result<Vec<PathBuf>> {
     if let [root] = roots {
-        if let Some(parent) = mod_dir.parent() {
-            fs::create_dir_all(parent).ctx(parent)?;
-        }
+        create_parent(mod_dir)?;
         move_path(root, mod_dir)?;
         return Ok(vec![mod_dir.to_path_buf()]);
     }

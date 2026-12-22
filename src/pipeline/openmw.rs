@@ -14,7 +14,7 @@ use crate::tools::{self};
 use crate::util::{Context, Reports, Result, ext_lower, file_name, load_json_or_default, sorted_dir};
 use crate::voices::generate::{output_dirs, rename_old_dirs};
 
-use super::plugins::{detect_groundcover, drop_missing_masters, needs_lua_records, plugins_by_name};
+use super::plugins::{archive_files, detect_groundcover, drop_missing_masters, needs_lua_records, plugins_by_name};
 use super::{BASE_ARCHIVES, BASE_MASTERS, LUMENAIRE_DEFAULTS, Manifest, Plugins, SortMode, Step, Workspace};
 
 impl Workspace {
@@ -321,14 +321,7 @@ impl Workspace {
     /// Report the textures that the winning meshes use and that nothing provides. Show which mod needs each texture.
     pub fn textures(&self, reports: &mut Reports) -> Result<()> {
         let cfg = self.load_cfg()?;
-        let wanted: HashSet<String> = cfg.archives.iter().map(|a| a.to_lowercase()).collect();
-        let archives: Vec<PathBuf> = cfg
-            .data
-            .iter()
-            .filter(|d| d.is_dir())
-            .flat_map(|d| sorted_dir(d))
-            .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
-            .collect();
+        let archives = archive_files(&cfg.archives, &cfg.data);
         let result = scan_missing_textures(&cfg.data, &archives, &self.settings.mods_dir);
         report_textures(reports, &result, Some(&self.settings.state_dir.join("missing-textures.txt")), 3)
     }

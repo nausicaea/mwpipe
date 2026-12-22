@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::bail;
-use crate::util::{Context, Error, Result, is_inside, remove_tree, walk_files, which};
+use crate::util::{Context, Error, Result, create_parent, is_inside, remove_tree, walk_files, which};
 
 pub const GIB: u64 = 1 << 30;
 pub const DEFAULT_LIMIT: u64 = 10 * GIB; // the largest Morrowind texture packs unpack to a few GiB
@@ -240,9 +240,7 @@ fn extract_zip(mut zip: zip::ZipArchive<fs::File>, archive: &Path, dest: &Path, 
             fs::create_dir_all(&target).ctx(&target)?;
             continue;
         }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).ctx(parent)?;
-        }
+        create_parent(&target)?;
         let mut entry = zip.by_index(i).map_err(bad)?;
         let size = entry.size();
         let mut out = fs::File::create(&target).ctx(&target)?;

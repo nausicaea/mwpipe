@@ -2,12 +2,12 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::{Context, Error, Result};
+use super::{Context, Error, Result, write_atomic};
 
 /// Read a JSON file. Return None if the file does not exist.
 pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -27,13 +27,7 @@ pub fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Resul
 
 /// Write a JSON file atomically, with sorted keys and an indent of 2.
 pub fn save_json<T: Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).ctx(parent)?;
-    }
-    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     // through Value: its objects sort their keys
     let value = serde_json::to_value(data)?;
-    let text = serde_json::to_string_pretty(&value)?;
-    fs::write(&tmp, text).ctx(&tmp)?;
-    fs::rename(&tmp, path).ctx(path)
+    write_atomic(path, serde_json::to_string_pretty(&value)?)
 }
