@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use super::english;
+
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid pattern")
 }
@@ -15,8 +17,6 @@ pub fn has_macro(text: &str, key: &str) -> bool {
     MACRO.captures_iter(text).any(|c| c[1].eq_ignore_ascii_case(key))
 }
 
-/// The macro with the "a" or "an" before it.
-static ARTICLE_MACRO: LazyLock<Regex> = LazyLock::new(|| re(r"(?:\b([Aa][Nn]?)(\s+))?%(\w+)"));
 /// The name of the player, with the commas next to it.
 static PCNAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i),?[ \t]*%pcname\b[ \t]*,?"));
 static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| re(r"\s+([,.!?;:])"));
@@ -60,27 +60,43 @@ fn pcname_key(before: &str, after: &str) -> &'static str {
     if address { PCNAME_ADDRESS } else { "pcname" }
 }
 
-/// The value of a macro with the correct article before it: "A" and "outlander" -> "An outlander". The first letter
-/// decides, not the sound. If the value has an article of its own ("a higher rank"), the article of the text goes.
-fn with_article(article: &str, space: &str, value: &str) -> String {
-    let first = value.split_whitespace().next().unwrap_or_default();
-    if ["a", "an", "the"].iter().any(|own| first.eq_ignore_ascii_case(own)) {
-        return value.to_string();
-    }
-    let vowel = match value.chars().find(|c| c.is_alphabetic()) {
-        Some(letter) => "aeiou".contains(letter.to_ascii_lowercase()),
-        None => return format!("{article}{space}{value}"),
-    };
-    let n = if vowel { "n" } else { "" };
-    format!("{}{n}{space}{value}", &article[..1])
-}
-
 /// The text of a line for the TTS service, and the macros that it removed (as the text writes them, without
 /// `%PCName`: a text is usually correct without the name).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prepared {
     pub text: String,
     pub removed: Vec<String>,
+}
+
+/// Replace the macros with their values, and correct the article before each value. Add the macros without a value to
+/// `removed`.
+fn fill_macros(
+    text: &str,
+    speaker: &BTreeMap<String, String>,
+    macros: &BTreeMap<String, String>,
+    removed: &mut Vec<String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut end = 0;
+    for caps in MACRO.captures_iter(text) {
+        let found = caps.get_match();
+        out.push_str(&text[end..found.start()]);
+        end = found.end();
+        let mut key = caps[1].to_lowercase();
+        if key == "pcname" {
+            key = pcname_key(&text[..found.start()], &text[end..]).to_string();
+        }
+        let value = speaker.get(&key).filter(|v| !v.is_empty()).or_else(|| macros.get(&key));
+        match value.filter(|v| !v.is_empty()) {
+            Some(value) => {
+                english::correct_article(&mut out, value);
+                out.push_str(value);
+            }
+            None => removed.push(caps[0].to_string()),
+        }
+    }
+    out.push_str(&text[end..]);
+    out
 }
 
 /// Prepare the text of a line for the TTS service. The text is empty if it has no letter: the line then gets no file.
@@ -92,26 +108,15 @@ pub fn prepare_text(text: &str, speaker: &BTreeMap<String, String>, macros: &BTr
     let text = remove_directions(&text.replace(['@', '#'], ""));
     // without a value, the name goes with the commas next to it: "You, %PCName, are" -> "You are"
     let text = PCNAME.replace_all(&text, |caps: &Captures| {
-        let key = if caps[0].contains(',') { PCNAME_ADDRESS } else { "pcname" };
-        if macros.get(key).is_some_and(|v| !v.is_empty()) { caps[0].to_string() } else { " ".to_string() }
-    });
-    let text = ARTICLE_MACRO.replace_all(&text, |caps: &Captures| {
-        let (article, space) = (caps.get(1).map_or("", |m| m.as_str()), caps.get(2).map_or("", |m| m.as_str()));
-        let mut key = caps[3].to_lowercase();
-        if key == "pcname" {
-            let found = caps.get_match();
-            key = pcname_key(&text[..found.start()], &text[found.end()..]).to_string();
+        let (found, name) = (caps.get_match(), &caps[0]);
+        let key = if name.contains(',') { PCNAME_ADDRESS } else { "pcname" };
+        if macros.get(key).is_some_and(|v| !v.is_empty()) {
+            return name.to_string();
         }
-        let value = speaker.get(&key).filter(|v| !v.is_empty()).or_else(|| macros.get(&key));
-        match value.filter(|v| !v.is_empty()) {
-            Some(value) if article.is_empty() => value.clone(),
-            Some(value) => with_article(article, space, value),
-            None => {
-                removed.push(format!("%{}", &caps[3]));
-                format!("{article}{space}")
-            }
-        }
+        let between = name.starts_with(',') && name.ends_with(',');
+        if between && english::keeps_comma(&text[..found.start()]) { ",".to_string() } else { " ".to_string() }
     });
+    let text = fill_macros(&text, speaker, macros, &mut removed);
     let text = SPACE_BEFORE_PUNCT.replace_all(&text, "$1");
     let text = COMMA_BEFORE_END.replace_all(&text, "$1");
     let text = SPACES.replace_all(&text, " ");
@@ -124,7 +129,7 @@ pub fn prepare_text(text: &str, speaker: &BTreeMap<String, String>, macros: &BTr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voices::config::DEFAULT_MACROS;
+    use crate::voices::english::DEFAULT_MACROS;
     use rstest::rstest;
 
     #[rstest]
@@ -182,6 +187,12 @@ mod tests {
     #[case::address_end("Greetings, %PCName.", "Greetings, friend.", "Greetings.")]
     #[case::address_start("%PCName, come here.", "Friend, come here.", "Come here.")]
     #[case::address_between("You, %PCName, are here.", "You, friend, are here.", "You are here.")]
+    #[case::address_after_an_interjection("Ah, %PCName, it is you.", "Ah, friend, it is you.", "Ah, it is you.")]
+    #[case::address_after_a_clause(
+        "If you go, %PCName, you die.",
+        "If you go, friend, you die.",
+        "If you go, you die."
+    )]
     #[case::address_case_and_spaces("Greetings , %pcname .", "Greetings, friend.", "Greetings.")]
     #[case::in_a_sentence("It is like %PCName helped me.", "It is like you helped me.", "It is like helped me.")]
     #[case::end_without_a_comma("I know %PCName.", "I know you.", "I know.")]
@@ -207,19 +218,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::vowel("Only a %X.", "outlander", "Only an outlander.")]
-    #[case::vowel_capital_article("A %X!", "outlander", "An outlander!")]
-    #[case::capital_vowel("Only a %X.", "Argonian", "Only an Argonian.")]
-    #[case::consonant("Only an %X.", "traveler", "Only a traveler.")]
-    #[case::capital_consonant("An %X!", "Nord", "A Nord!")]
-    #[case::correct_an("Only an %X.", "Orc", "Only an Orc.")]
-    #[case::correct_a("Only a %X.", "Nord", "Only a Nord.")]
-    #[case::end_of_another_word("The sea %X.", "outlander", "The sea outlander.")]
-    #[case::other_word_between("A big %X.", "outlander", "A big outlander.")]
+    #[case::article("A %X!", "outlander", "An outlander!")]
+    #[case::two_macros("A %X and a %X.", "outlander", "An outlander and an outlander.")]
     #[case::text_without_a_macro("A outlander and %X.", "I", "A outlander and I.")]
     #[case::value_with_an_article("Only a %X.", "a higher rank", "Only a higher rank.")]
-    #[case::value_with_the("Pay a %X court.", "the", "Pay the court.")]
-    #[case::no_letter("Only a %X.", "1", "Only a 1.")]
     #[case::no_value("Only a %X.", "", "Only a.")]
     fn the_article_before_a_value(#[case] text: &str, #[case] value: &str, #[case] expected: &str) {
         let values = BTreeMap::from([("x".to_string(), value.to_string())]);

@@ -413,10 +413,14 @@ commas next to it. To give words for the name, set these values in `config/voice
 | --- | --- | --- | --- | --- |
 | `"%PCName,"` | A comma is next to the name | "Greetings, %PCName." | "Greetings, friend." | "Greetings." |
 | | | "You, %PCName, are late." | "You, friend, are late." | "You are late." |
+| | | "Ah, %PCName, it is you." | "Ah, friend, it is you." | "Ah, it is you." |
 | `"%PCName"` | All other names | "It is like %PCName helped me." | "It is like you helped me." | "It is like helped me." |
 
+Without a value, one comma stays after an interjection ("Ah", "Yes") or a clause with "if", "when" or a similar word.
+
 The step also corrects "a" and "an" before the value of each macro: "A %PCRace" becomes "An outlander". The first
-letter of the value decides, not its sound. This rule has no setting.
+letter of the value decides. A list of exceptions gives the correct article for words with a different sound ("a
+union", "an honest man"). If the article is wrong for a different word, use a text override. This rule has no setting.
 
 mwpipe 1.18 and older kept one comma of a name between two commas, and did not correct "a" and "an". Thus the first
 run after the update makes these lines again. A change of a value in `[macros]` also makes again only the lines that

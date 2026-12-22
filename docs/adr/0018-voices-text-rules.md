@@ -37,12 +37,15 @@ The step applies the rules in this order:
    - `"%PCName,"` gives the form of address: the value for a name next to a comma ("Greetings, %PCName." →
      "Greetings, friend."). `"%PCName"` gives the value for a name in a sentence ("like %PCName helped me" →
      "like you helped me"). Without a value, the step removes the name, as now. If the name is between two
-     commas, the step also removes one comma ("You, %PCName, are" → "You are").
+     commas, the step removes both commas ("You, %PCName, are" → "You are"), except after an
+     interjection ("Ah, %PCName, it is you." → "Ah, it is you.") or a subordinate clause ("If you go, %PCName, you
+     will die." → "If you go, you will die."). There, one comma stays.
    - No rule for `%Global`. The spike of ADR-0017 found only one macro that names a global variable
      (`%CrimeGoldTurnIn`, in 8 lines), and `[macros]` gives it a value already. The value of a global variable
      changes during the game, thus no fixed text can say it.
 4. **"a" and "an"**: after a replacement, the step corrects the article before the new word ("A %PCRace" →
-   "An outlander").
+   "An outlander"). The first letter of the word decides, with a list of exceptions for the sound ("a union", "an
+   honest"). If the new word has an article of its own, the article of the text goes.
 5. **Pronunciation dictionary** (`[pronunciation.global]`): a word or a group of words → its spelling for the
    TTS service. The spelling is normal English text that the model reads aloud, for example `"Seyda Neen" =
    "Sayda Neen"`. It is not IPA: the request has only text, and the models of the guide are not known to
@@ -54,6 +57,9 @@ The step applies the rules in this order:
    never the name of a voice, thus the rules stay valid when the voice of a race changes. For the same words, the
    most specific entry applies: the actor, then `race/sex`, then the race (or `creature`), then `global`. The table
    of an actor applies only if the actor has files of its own.
+
+The rules that are true only for English (the comma after a removed name, "a" and "an", the default words of
+`[macros]`) are in `src/voices/english.rs`. The other rules do not depend on the language.
 
 The example `voices.toml` has an empty `[pronunciation.global]` table with an example in a comment. mwpipe copies
 no dictionary from another project.

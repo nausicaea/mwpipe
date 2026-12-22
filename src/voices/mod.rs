@@ -13,6 +13,7 @@
 pub mod audio;
 pub mod cloning;
 pub mod config;
+mod english;
 pub mod estimate;
 pub mod generate;
 mod jobs;

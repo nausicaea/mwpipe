@@ -9,25 +9,9 @@ use serde::Deserialize;
 use crate::bail;
 use crate::util::{Context, Result};
 
+use super::english::DEFAULT_MACROS;
 use super::norm;
 use super::pronunciation::Pronunciation;
-
-/// The replacements for the text macros of the dialogue. "" removes the macro. `%PCName` has no
-/// default: the step removes it if voices.toml gives no value for "%PCName," or "%PCName".
-pub const DEFAULT_MACROS: &[(&str, &str)] = &[
-    ("pcrace", "outlander"),
-    ("pcclass", "traveler"),
-    ("pcrank", "friend"),
-    ("pcnextrank", "a higher rank"), // "you will never be %PCNextRank"
-    ("nextpcrank", ""),              // "You are now a %NextPCRank in the Imperial Cult": no word fits
-    ("pccrimelevel", ""),
-    ("name", ""),
-    ("race", ""),
-    ("class", ""),
-    ("faction", ""),
-    ("rank", ""),
-    ("cell", "here"),
-];
 
 /// `[tts]`: the TTS service. `endpoint`, `name` and `concurrency` are the first server; `[[tts.servers]]` adds
 /// more servers with the same model.
