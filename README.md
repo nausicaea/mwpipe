@@ -86,5 +86,9 @@ If a command fails, see [Troubleshooting](docs/user-guide.md#troubleshooting).
 
 ## License
 
-This project is in the public domain. You can copy, change, publish, use, sell and distribute
+The source code of this project is in the public domain. You can copy, change, publish, use, sell and distribute
 it for all purposes, with no conditions. For the full text, see [UNLICENSE](UNLICENSE).
+
+The compiled program and the Docker image also contain software of other authors, for example LAME (LGPL) and
+delta_plugin (GPL). Their licences have conditions. [THIRD-PARTY.md](THIRD-PARTY.md) lists the software and its
+licences, and tells how to get the source code.

@@ -32,9 +32,10 @@ ADR to "Superseded by ADR-NNNN".
 | [0012](0012-record-architecture-decisions.md) | Record the architecture decisions in the MADR format | Accepted |
 | [0013](0013-voices-command.md) | Make the voices step a command of its own | Accepted |
 | [0014](0014-voices-by-source.md) | Put the voice files of each source plugin into a data directory of its own | Accepted |
-| [0015](0015-localai-admin-guard.md) | Make the admin account of a rented LocalAI before LocalAI accepts connections | Accepted |
+| [0015](0015-localai-admin-guard.md) | Make the admin account of a rented LocalAI before LocalAI accepts connections | Accepted (the publication of the image superseded by ADR-0021) |
 | [0016](0016-pinned-localai-model.md) | Pin the TTS model and its backend in the LocalAI image | Accepted |
 | [0017](0017-voices-improvements-from-mvg.md) | Improve the voices step with the results of the comparison with MVG | Accepted |
 | [0018](0018-voices-text-rules.md) | Prepare the spoken text with rules in voices.toml, and put the result in the cache key | Accepted |
-| [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files, and encode them one time with LAME | Accepted |
+| [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files, and encode them one time with LAME | Accepted (open question answered by ADR-0021) |
 | [0020](0020-report-on-stdout.md) | Write the reports on stdout (as tables or JSON) and the log on stderr | Accepted |
+| [0021](0021-third-party-licences.md) | Obey the licences of the software in the images, and publish its source code | Accepted |

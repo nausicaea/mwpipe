@@ -24,6 +24,10 @@ seven_zip_sha256() {
             { echo "No 7-Zip release file $asset" >&2; exit 1; }
         echo "ARG SEVENZIP_SHA256_$(echo "$arch" | tr '[:lower:]' '[:upper:]')=$(sha256sum "$tmp.dl" | cut -d' ' -f1)"
     done
+    asset="7z$(echo "$1" | tr -d .)-src.tar.xz"
+    curl -fsSL -o "$tmp.dl" "https://github.com/ip7z/7zip/releases/download/$1/$asset" ||
+        { echo "No 7-Zip release file $asset" >&2; exit 1; }
+    echo "ARG SEVENZIP_SHA256_SRC=$(sha256sum "$tmp.dl" | cut -d' ' -f1)"
 }
 
 for tool in gocoverify lumenaire sevenzip; do

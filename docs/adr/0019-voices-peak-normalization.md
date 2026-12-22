@@ -1,6 +1,6 @@
 # ADR-0019: Normalize the peak of the voice files, and encode them one time with LAME
 
-- Status: Accepted
+- Status: Accepted (the open question is answered by ADR-0021)
 - Date: 2026-12-19
 
 ## Context

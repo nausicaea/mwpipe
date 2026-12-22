@@ -2,16 +2,18 @@
 
 This page is a part of the [voices guide](voices-guide.md). To use a pod, do these steps:
 
-1. [Prepare the RunPod template](#procedure-prepare-the-runpod-template) one time.
-2. [Make the pod and the key with the script](#procedure-make-the-pod-and-the-key-with-the-script), or
+1. [Build the image](#procedure-build-the-image) one time.
+2. [Prepare the RunPod template](#procedure-prepare-the-runpod-template) one time.
+3. [Make the pod and the key with the script](#procedure-make-the-pod-and-the-key-with-the-script), or
    [make the key by hand](#procedure-make-the-key-by-hand).
-3. Run the voices step, and stop the pod when it is complete.
+4. Run the voices step, and stop the pod when it is complete.
 
 ## How the image protects LocalAI
 
 You can rent a GPU for LocalAI, for example a pod on RunPod. The pod has a public URL. Thus you must make sure
-that only your accounts can use LocalAI. Use the image `ghcr.io/nausicaea/mwpipe-localai` (from
-[`docker/localai/`](../docker/localai)) for this. It is the LocalAI image with a guard script before the entrypoint.
+that only your accounts can use LocalAI. Use the image of
+[`docker/localai/`](../docker/localai) for this. mwpipe does not publish it
+([ADR-0021](adr/0021-third-party-licences.md)). It is the LocalAI image with a guard script before the entrypoint.
 
 LocalAI makes the first account that registers the admin, also when registration needs an invite. On a new
 database, a stranger could register first. The guard script prevents this. Before LocalAI accepts connections
@@ -52,6 +54,26 @@ model together) and for a new commit of the model files. The workflow `renovate-
 values of the model files to that pull request. A new version can change the voices: test it on a pod before
 you start a long run.
 
+## Procedure: build the image
+
+Keep the image in a private registry. It contains LocalAI and its CUDA backend, and mwpipe did not examine if you can
+distribute all of its contents. You need approximately 30 GB of free disk space.
+
+1. Build the image. For the tag, use the version in the `FROM` line of `docker/localai/Dockerfile`:
+
+   ```sh
+   docker build --platform linux/amd64 -t <registry>/<you>/mwpipe-localai:v5.2.0-gpu-nvidia-cuda-12 docker/localai
+   ```
+
+2. Push the image. Then make sure that the repository in the registry is private:
+
+   ```sh
+   docker push <registry>/<you>/mwpipe-localai:v5.2.0-gpu-nvidia-cuda-12
+   ```
+
+3. In the RunPod console, add the user name and an access token of the registry (**Container Registry Auth**). Use a
+   token that can only read.
+
 ## Procedure: prepare the RunPod template
 
 1. In the RunPod console, open **Secrets**.
@@ -60,7 +82,8 @@ you start a long run.
    only letters, digits and `+/=._~-`, and 20 to 72 characters. LocalAI also refuses a password that is easy
    to guess. If LocalAI refuses the password, the log of the pod shows the reason.
 4. Make a pod template with these settings:
-   - Container image: `ghcr.io/nausicaea/mwpipe-localai:<tag>` (for example `v5.2.0-gpu-nvidia-cuda-12`).
+   - Container image: `<registry>/<you>/mwpipe-localai:<tag>` (for example with the tag `v5.2.0-gpu-nvidia-cuda-12`),
+     and the credentials of the registry.
    - HTTP port: `8080`. Do not expose other ports. Do not start SSH or Jupyter.
    - Volume mount path: `/data`.
    - Environment variables:
