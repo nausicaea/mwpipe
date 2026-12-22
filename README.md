@@ -8,8 +8,8 @@ Everything runs in Docker. The host needs Docker only.
 > almost all of the code, the tests, the Docker files and the documentation in Claude Code
 > sessions. A human gave the requirements, examined the results and merged the changes.
 >
-> - Model: Claude Opus 5.5 (`claude-opus-5-5`), through Claude Code
-> - Development time: 2026-11-20 to 2026-11-27
+> - Models: Claude Sonnet 5.5, Claude Opus 5.5 and later models, through Claude Code
+> - Development time: since 2026-11-20
 
 ```
 collection URL / nxm link
@@ -25,397 +25,64 @@ collection URL / nxm link
   -> textures     report textures that meshes use and nothing provides (optional: --check-textures)
 ```
 
-After `run`, the separate command `voices` makes Voices of Vvardenfell files -> `GeneratedVoices/<source>.voices/` (optional,
-see [Voices](docs/voices-guide.md)).
+You can safely run every step again. mwpipe keeps the archives in a cache, and extracts a mod again only when its
+archive or its install choices change.
 
-You can safely run every step again:
+Two more commands use the same parts:
 
-- mwpipe verifies the archives by MD5 and keeps them in a cache.
-- mwpipe extracts a mod again only when its archive or its install choices change.
-- mwpipe removes the generated plugins from openmw.cfg before the tools run again.
+- `voices` makes voice files for the dialogue lines that have none, with your own text-to-speech (TTS) server.
+- `build-collection` makes a Nexus collection from a list of mod URLs.
 
-## Setup
+## Quick start
 
-```sh
-cp .env.example .env              # set OPENMW_DATA_DIR and OPENMW_CONFIG_DIR
-mkdir -p secrets && (umask 077; printf %s 'YOUR_NEXUS_API_KEY' > secrets/nexus_api_key)
-```
+You need Docker with Compose, the game files of Morrowind, and a Nexus Mods account with **Premium**.
 
-Put the base game in `$OPENMW_DATA_DIR/Morrowind/Data Files`. Alternatively, set
-`MORROWIND_DATA_FILES` to the folder that contains `Morrowind.esm` (for example, the `data` folder
-of a GOG install). Put `Morrowind.ini` next to that folder, or set `MORROWIND_INI`. mwpipe mounts
-both read-only in Docker.
+1. Make the settings file, and set `OPENMW_DATA_DIR` and `OPENMW_CONFIG_DIR` in it:
 
-## Usage
+   ```sh
+   cp .env.example .env
+   ```
 
-```sh
-./mwpipe.sh run https://www.nexusmods.com/games/morrowind/collections/8euesh
-./mwpipe.sh run                       # run again with the last fetched collection
-./mwpipe.sh run --steps configure,sort,delta
-./mwpipe.sh postprocess               # sort, delta, groundcover, lightfix only
-./mwpipe.sh --dry-run run             # show the openmw.cfg that mwpipe would write
-```
+2. Put your Nexus API key in a file:
 
-`mwpipe.sh` runs `docker compose run --rm mwpipe` with your UID and GID. Docker Compose uses the
-release image that `compose.yaml` gives. If this image is not on your computer, Compose pulls it.
-To build the image of a branch, see [CONTRIBUTING.md](CONTRIBUTING.md).
-With `-d` (`--detach`) as the first argument, it runs mwpipe in the background, for example
-`./mwpipe.sh -d voices`. The container stays after the run, for its log (`docker logs`).
-For all options, see `./mwpipe.sh --help` and `./mwpipe.sh run --help`.
+   ```sh
+   mkdir -p secrets && (umask 077; printf %s 'YOUR_NEXUS_API_KEY' > secrets/nexus_api_key)
+   ```
 
-mwpipe writes its reports on stdout as tables: the texture report and the reports of the voices step. The log, the
-warnings, the errors and the progress bar go to stderr. Thus `./mwpipe.sh run --check-textures > report.txt` keeps
-only the reports. With `--json`, mwpipe writes the reports as one JSON object on stdout at the end of the command.
-For the fields of the texture report, see [Texture report](#texture-report). For the fields of the voices step, see
-[docs/voices-guide.md](docs/voices-guide.md#the-reports-as-json).
+3. Put the base game in `$OPENMW_DATA_DIR/Morrowind/Data Files`, with `Morrowind.ini` in `Morrowind/`. For a game in
+   a different folder (for example a GOG install), set `MORROWIND_DATA_FILES` in `.env`.
+4. Install a collection:
 
-Nexus Premium is necessary. Some mods are not hosted on Nexus. mwpipe lists these mods at the
-end of the download step. To install them, do these steps:
+   ```sh
+   ./mwpipe.sh run https://www.nexusmods.com/games/morrowind/collections/8euesh
+   ```
 
-1. Put the files in the downloads cache. The file names can be different. mwpipe matches the files by MD5.
-2. Run mwpipe again.
-
-In Docker, you can set `DOWNLOADS_DIR` in `.env` to a host directory below `$OPENMW_DATA_DIR`.
-Alternatively, copy the files into the volume with `docker cp`.
-
-### Texture report
-
-With `--check-textures`, the textures step scans the meshes that have priority in the data order. It reports the
-textures that these meshes use and that no data folder or BSA provides, for each mod:
-
-```text
-textures: the missing textures for each mod
-mod            missing  examples
-000 Facelift         4  bh/bh_fp_hair, tx_a, tx_b, ...
-```
-
-The full list (texture, mod, mesh) is in `missing-textures.txt` in the state directory. With `--json`, the field
-`textures` has `meshes` (the number of scanned meshes), `missing` (the number of missing textures), `mods` (a list:
-`mod` and all its `textures`) and `list` (the path of the full list, or null).
-
-### Build a collection from a mod list
-
-The `build-collection` command changes a list of mod URLs into a draft collection on your Nexus account.
+Other commands that you use frequently:
 
 ```sh
-./mwpipe.sh build-collection - --name "My Morrowind list" < modlist.txt
-./mwpipe.sh build-collection "$OPENMW_DATA_DIR/modlist.txt" --no-upload \
-    --output-dir "$OPENMW_DATA_DIR/collection-out"                 # build and examine only (or --dry-run)
-./mwpipe.sh build-collection modlist.txt --collection qheyjt      # new revision (slug, slug@rev, URL or ID)
+./mwpipe.sh run                              # run again with the last fetched collection
+./mwpipe.sh run --steps configure,sort,delta # run only some steps
+./mwpipe.sh postprocess                      # run only sort, delta, groundcover and lightfix
+./mwpipe.sh --dry-run run                    # show the openmw.cfg that mwpipe would write
+./mwpipe.sh run --help                       # show all options of a command
 ```
 
-`modlist.txt` has one URL on each line. A `#` starts a comment. Put the file below
-`$OPENMW_DATA_DIR`, or send it on stdin.
+If a command fails, see [Troubleshooting](docs/user-guide.md#troubleshooting).
 
-| Line | Meaning |
+## Documentation
+
+| I want to | Read |
 | --- | --- |
-| Nexus mod page or `nxm://` link | Use the primary file of the mod. To select a file, add `?file_id=N`. If you want more than one file of a mod, add one such line for each file. Put the lines in load order. |
-| other `https://` URL | Direct download (version `unknown`). |
-| `+ <mod url> \| 00 Core` | Install only this archive folder. Add one line for each folder. The folder name is not case-sensitive. If you add no such line, mwpipe installs all candidate folders. |
-| `+ <mod url> \| Step > Group > Option` | Select an option of the FOMOD installer of the mod. The names must be the same as in `fomod/ModuleConfig.xml`. mwpipe stores the option as the `choices` of the mod. |
-| `- plugin.esp` | Remove the plugin from the load order. Use this for either/or plugins. plox reports these plugins as `[CONFLICT]`. |
-| `! first.esm < second.esm` | plox order rule: first.esm loads before second.esm. |
-
-You can put `+` and `-` lines anywhere in the list.
-
-`build-collection` writes to the log what each FOMOD and each multi-folder archive offers.
-It also writes the `+` line that you can use. A FOMOD step can be hidden by an earlier choice.
-Such a step appears only after you make that choice. Then you must run the command again.
-
-The command does these steps:
-
-1. It downloads every archive.
-2. It installs the archives into a scratch setup. It does not change your `openmw.cfg`.
-3. It sorts the plugins with plox.
-
-The collection keeps the order of your list for the data directories. The load order of the
-collection is the plox result. mwpipe uploads the bundle as a **draft** revision. The bundle is
-`collection.json` and `loadOrder` in a `.7z` file. Publish the draft revision on the website.
-
-#### Test a mod list without Nexus Collections
-
-With `--install`, mwpipe does not upload. It installs the built `collection.json` into your setup
-with the steps of `run`: download, install, configure, sort, delta, groundcover and lightfix.
-
-```sh
-./mwpipe.sh build-collection modlist.txt --name "My Morrowind list" --install
-./mwpipe.sh build-collection modlist.txt --name "My Morrowind list" --install --clean --check-textures
-```
-
-- The mods go into `ModData/<name-slug>/`. mwpipe writes `openmw.cfg` (with a backup).
-- The load order is the plox result of the build. `--sort` and the other `run` options apply.
-- `config/overrides.json` applies, as with `run`.
-- The built collection becomes the current collection. Thus `./mwpipe.sh run` without a collection
-  installs it again. To go back to a Nexus collection, give its URL to `run`.
-
-mwpipe writes the inspection files to `--output-dir`. These files are `collection.json`,
-`collection-data.json`, the bundle and `load-order.txt`. The default directory is in the state
-volume. The host cannot browse this volume. Use a directory below `$OPENMW_DATA_DIR` instead.
-
-Limits:
-
-- Premium is necessary.
-- The bundle must be smaller than 100 MiB.
-- FOMOD installers use their defaults, unless you select options with `+` lines.
-- mwpipe stores the folder selections as an `mwpipe` key in `collection.json`.
-  `mwpipe run` uses these selections again. `mods.<key>.data` in `overrides.json` has priority.
-  Vortex ignores the selections.
-- `--collection` (alias: `--collection-id`) takes the numeric ID, the slug (`qheyjt`), the slug and a
-  revision (`qheyjt@1`) or the collection URL. mwpipe finds the numeric ID and the name of the
-  collection from the slug. The upload always adds a new revision; the revision that you give only
-  selects which revision mwpipe looks up. You must own the collection.
-- With a numeric ID, mwpipe uses the name of the collection again. If the API does not report the name,
-  use `--name` one time. mwpipe then remembers the name.
-
-mwpipe indexes the archives in the cache by mod ID and file ID. The index is `archives.json`.
-If the index is lost, mwpipe adopts the files in `downloads/` by name and size.
-`mwpipe dedupe-downloads [--dry-run]` removes byte-identical duplicates. It keeps the shortest name.
-
-### Nexus APIs
-
-| Call | API |
-| --- | --- |
-| collection revision and archive link | GraphQL v2 (v3 cannot read collections) |
-| download links | REST v3 `mod-file-versions/{id}/download-link` (Experimental) |
-| mod name, version, primary file | REST v3 `mods/{id}`, `mod-file-versions/{id}` |
-| upload and create a collection | REST v3 `uploads`, `collections` |
-| Premium check, download fallback | REST v1 (fallback on v3 404, 410 or 5xx) |
-
-mwpipe verifies downloads by MD5 only. Manifests can use camelCase keys (`modId`) or snake_case
-keys (`mod_id`).
-
-### Load order
-
-By default (`--sort auto`), mwpipe uses the load order of the collection without changes.
-mwpipe runs plox only in these cases:
-
-- The collection has no load order.
-- `extra_content` adds plugins that have no position.
-
-`--sort plox` always sorts with the mlox rules. `--sort collection` never sorts.
-The generated plugins are always last.
-
-plox uses the mlox rules of a pinned commit of
-[DanaePlays/mlox-rules](https://github.com/DanaePlays/mlox-rules) (`data/mlox-rules.txt`), not the newest
-rules. mwpipe downloads `mlox_base.txt` and `mlox_user.txt` of this commit into the cache, verifies their
-SHA-256 and runs plox with `--no-download`. The log shows the rules that plox uses, for example
-`plox uses the mlox rules of 2026-07-19: https://github.com/DanaePlays/mlox-rules/tree/<commit>`. A new
-version of mwpipe can have newer rules, and then the result of `--sort plox` can change.
-
-To put a plugin in a specified position, add mlox rules as strings under `plox_rules` in
-`config/overrides.json`. The rules are `[Order]`, `[NearStart]` and `[NearEnd]`. The rules apply
-with `--sort plox`. They always apply in `build-collection`. `--sort auto` ignores the rules and
-shows a warning. The base masters stay first, unless the load order of the collection says
-differently.
-
-## Input and secrets
-
-| What | How (the first match is used) |
-| --- | --- |
-| Nexus API key | `--api-key-file`, `NEXUS_API_KEY_FILE`, Docker secret `/run/secrets/nexus_api_key`, `NEXUS_API_KEY`, `--api-key-stdin`, prompt |
-| TTS API key (voices step, optional) | `TTS_API_KEY_FILE`, Docker secret `/run/secrets/tts_api_key`, `TTS_API_KEY`. No key is not an error. |
-| Folder of `voices preview` | `VOICE_PREVIEW_DIR` in `.env` (default `./voice-preview`). Each command replaces its contents. |
-| Consent to clone the game voices (voices step) | `VOICE_CLONING_CONSENT=yes` in `.env`. Without it, the voice `original` stops the step. |
-| Collection | positional argument, `MWPIPE_COLLECTION`, last fetched collection |
-| Paths | flags (`--data-dir`, `--openmw-cfg`, ...) have priority over environment variables (`OPENMW_DATA_DIR`, `OPENMW_CONFIG_DIR`, `OPENMW_CONFIG`, `MORROWIND_DATA_FILES`, `MODS_DIR`, `GENERATED_DIR`, `DOWNLOADS_DIR`, `MWPIPE_CACHE_DIR`, `MWPIPE_STATE_DIR`, `MWPIPE_CONFIG_DIR`) |
-
-No flag accepts a key itself. This keeps the keys out of the shell history. mwpipe sends the Nexus key
-only to `api.nexusmods.com`, and the TTS key only to the endpoint in `voices.toml`. `mwpipe.sh` makes
-empty secret files (`secrets/nexus_api_key`, `secrets/tts_api_key`) if they do not exist. To use other files,
-set `NEXUS_API_KEY_SECRET` or `TTS_API_KEY_SECRET` in `.env`.
-
-The container has these security limits:
-
-- It runs as your user. With rootful Docker, `mwpipe.sh` uses your UID and GID. With rootless
-  Docker or rootless Podman, it uses container UID 0, because that UID is your host user (all
-  other container UIDs are subordinate IDs from `/etc/subuid`). To use different IDs, set `PUID`
-  and `PGID` in the environment.
-- Its root filesystem is read-only.
-- It has no capabilities.
-- Only the mounted folders are writable.
-
-Archive contents and `collection.json` are not trusted. mwpipe removes symlinks. The install stops
-if one of these paths tries to leave its folder:
-
-- an archive entry
-- a FOMOD source or destination
-- a replicate-mode path
-- a bundled file name
-- a data folder of a mod (`+` lines and the `mwpipe` key of `collection.json`)
-
-The extracted size of one archive has a limit of 10 GiB. A FOMOD install has the same limit. To
-change the limit, use `--extract-limit GIB` or set `MWPIPE_EXTRACT_LIMIT` in `.env`. For a moment,
-an install needs this space twice: in the cache volume and in `ModData`. The same limit applies to
-the size of one download. A download also stops when it gets no data for 120 seconds.
-
-The `Dockerfile` pins each tool by git commit or by SHA-256 (see [CONTRIBUTING.md](CONTRIBUTING.md)).
-
-mwpipe follows a redirect only to HTTPS. It does not send the key again after a redirect to a
-different host. Error messages and log messages do not show the query of a URL, because the query of a
-download link can contain a token.
-
-tes3cmd (`--clean`) gets each plugin name after `--`, so a name that starts with `-` is not an option.
-mwpipe does not clean a plugin with `*` or `?` in its name, because tes3cmd reads such a name as a
-pattern. mwpipe does not write a file name with a line break into `openmw.cfg`.
-
-mwpipe extracts archives with 7-Zip. It uses `7zz` (the official build) before `7z`. The Docker image has the
-official 7-Zip, pinned by SHA-256. This 7-Zip can also extract RAR archives. The Alpine package cannot.
-Outside Docker, mwpipe does not use p7zip, because p7zip can write through a symlink in an archive.
-It uses bsdtar instead. bsdtar cannot extract solid RAR archives. For these, install 7-Zip 21 or later.
-
-mwpipe mounts the paths at the same location inside the container as on the host. Because of this,
-the paths in `openmw.cfg` are correct for OpenMW and for the tools.
-
-## Voices (optional)
-
-The command `voices` makes voice files for the dialogue lines that have none. Kezyma's
-[Voices of Vvardenfell](https://www.nexusmods.com/morrowind/mods/52279) (VoV) plays them.
-mwpipe distributes no audio and no voices: your own TTS service makes the files on your computer.
-
-```sh
-./mwpipe.sh voices
-```
-
-The step needs VoV in the collection, a TTS server and `config/voices.toml`. The
-[voices guide](docs/voices-guide.md) gives the requirements, the settings, more TTS servers, the cloned
-voices of the game, and the export and import of the voice files.
-
-To listen to one line or one character before a long run, use `voices preview`. It writes the files and an
-`index.html` with audio players to `./voice-preview` (set `VOICE_PREVIEW_DIR` in `.env` for a different folder):
-
-```sh
-./mwpipe.sh voices preview --actor fargoth
-```
-
-## Layout
-
-```
-$OPENMW_DATA_DIR/
-  Morrowind/Data Files/        base game (you supply this)
-  ModData/<collection-name-slug>/NNN Name/     one folder for each mod
-  Generated/                   delta merge, groundcover, light fixes
-  GeneratedVoices/<source>.voices/    voice files of the voices step, one directory for each source plugin (last data= entries)
-```
-
-| | Where | Contents |
-| --- | --- | --- |
-| cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`, `voices/`. You can safely delete it. |
-| state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`, `voice-profiles.json`, `voices-rate.json`. If you delete it, you must install the mods again. |
-| config | `./config/overrides.json`, `./config/lumenaire.toml`, `./config/voices.toml`, mounted read-only on `/config` | You edit these files. mwpipe never writes them. Without `lumenaire.toml`, the packaged defaults apply. |
-
-The volumes stay after `run --rm`. `docker compose down -v` deletes them.
-
-Outside Docker (`cargo install --path .`), the directories are specific to the user:
-
-- Linux: `~/.cache/mwpipe`, `~/.local/state/mwpipe`, `~/.config/mwpipe`
-- macOS: `~/Library/Caches/mwpipe` and `~/Library/Application Support/mwpipe`
-
-To change them, use `--cache-dir`, `--state-dir`, `--config-dir` or the `MWPIPE_*_DIR` variables.
-
-### Upgrade from the first layout
-
-The first layout used `Downloads/`, `.mwpipe/` and `mwpipe-overrides.json` in the data directory.
-To upgrade, do these steps:
-
-1. Set `DOWNLOADS_DIR` to the old `Downloads` folder.
-2. Copy the overrides file to `config/`. If you edited `lumenaire.toml`, copy it also.
-3. Delete `.mwpipe/`.
-
-mwpipe extracts the mods again one time.
-
-### openmw.cfg
-
-mwpipe keeps all lines that it does not manage. It manages `data=`, `fallback-archive=`,
-`content=` and `groundcover=`. It writes these keys as one block at the end of the file. Before it
-writes the file, it makes a backup with a timestamp. If there are no `fallback=` lines, mwpipe
-imports them from `Morrowind.ini`. This is the same as `openmw-iniimporter`.
-
-GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces this token in
-`data=`, `data-local=` and `config=` with an absolute path. This path is the `user-data=` value of
-`openmw.cfg`, or `OPENMW_DATA_DIR` if there is no `user-data=` line.
-
-## Troubleshooting
-
-| Message or symptom | Cause | Action |
-| --- | --- | --- |
-| `Create .env first` | `mwpipe.sh` cannot find `.env`. | Run `cp .env.example .env` and set the two directories. |
-| `No Nexus API key` | No key source has a key. | Put the key in `secrets/nexus_api_key`. Alternatively, use `--api-key-stdin`, or run with a terminal so that mwpipe can ask for the key. |
-| `Nexus rejected the API key (401)` | The key is wrong or expired. | Make a new key on the Nexus website. Replace the old key. |
-| `Nexus refused the request (403)` | The account is not Premium, or the file is quarantined. | Check the Premium status of the account. Check the mod page for the file. |
-| `The Nexus rate limit is exceeded` | There are too many requests. | Wait. Then run the command again. The cache keeps the finished downloads. |
-| `MD5 mismatch` | The download is corrupted, or the file changed upstream. | Run the command again. If the error stays, delete the file from the downloads cache. |
-| `These mods are not hosted on Nexus` | The collection has mods from other sites. | Download the files by hand. Put them in the downloads cache. Run the command again. |
-| `Archive entry leaves the extraction directory` | An archive tries to write outside its folder. | Do not use this archive. mwpipe stopped the install on purpose. |
-| `The FOMOD installer produced no files` | The recorded choices select no files. | Examine the choices. For `build-collection`, add `+` lines. |
-| `plox_rules ignored` | `--sort auto` keeps the load order of the collection. | Use `--sort plox` to apply the rules. |
-| `unsupported OpenMW path token in "?userdata?..."` | GOCoverify cannot read the token, and the mwpipe version is older than this fix. | Update mwpipe. Alternatively, replace `?userdata?` in `openmw.cfg` with the absolute path of the OpenMW user data directory. |
-| `delta_plugin` runs out of memory | The merge needs much memory. | Set `RAYON_NUM_THREADS=1`. |
-
-To see more detail, add `-v`, for example `./mwpipe.sh -v run` or `./mwpipe.sh run -v`. The options of
-`mwpipe` itself (`-v`, `--dry-run`, `--progress`, `--json`, `--show-modifications`, the paths and the key file) can be before or after the command.
-
-## Overrides
-
-Use `config/overrides.json` for settings that a collection cannot express. The key of a mod is
-`<modId>-<fileId>` (`<modId>` if the collection gives no file ID) or the name of the mod in the collection.
-
-```json
-{
-  "mods": {
-    "12345-67890": { "data": ["00 Core", "02 Patch for X"] },
-    "Some Mod":    { "skip": true },
-    "Optional Mod": { "include": true }
-  },
-  "fallback":      { "Fonts_Font_0": "pelagiad" },
-  "groundcover":   ["Vurts Groundcover - Reeds.esp"],
-  "disable":       ["Unwanted.esp"],
-  "plox_rules":    ["[Order]\nDistant_Seafloor_2.00.esm\nBloodmoon.esm"],
-  "extra_content": ["MyPatch.esp"],
-  "extra_data":    ["/path/to/a/manually/installed/mod"]
-}
-```
-
-`skip` and `include` are true for `true`, a number that is not 0, or the text `"true"`, `"yes"` or `"1"`.
-All other values are false.
-
-mwpipe finds groundcover plugins (for example Remiros' Groundcover) in the installed mods and puts
-them on `groundcover=` lines, not on `content=` lines. A groundcover plugin has only STAT and CELL
-records, and each static uses a model in `meshes/grass/`. This is the rule that OpenMW uses. Use
-`groundcover` for other plugins, for example plugins that you installed manually. To remove a found plugin, use `disable`.
-
-## Tool configuration
-
-| Setting | Effect |
-| --- | --- |
-| `GOCOVERIFY_ARGS`, `LUMENAIRE_ARGS` | Add flags to the tool, for example `LUMENAIRE_ARGS="--negative-lights preserve"`. |
-| `--enlightened-flames` | Do the Lumenaire candle conversion. This needs the Enlightened Flames textures. |
-| `RAYON_NUM_THREADS=1` | Decrease the memory use of delta_plugin. |
-| `--delta-skip` | Set the record types that delta_plugin does not merge (default `Cell,Dialogue,DialogueInfo`). |
-| build args `*_VERSION`, `TES3CMD_COMMIT` | Set the tool versions. Renovate maintains them. |
-| build args `GOCOVERIFY_SHA256`, `LUMENAIRE_SHA256` | Pin the Go tools to an exact build. |
-
-The light settings are in `config/lumenaire.toml`.
-
-## Development
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents also read [AGENTS.md](AGENTS.md). The design decisions
-are in [docs/adr/](docs/adr/README.md). To report a vulnerability, read [SECURITY.md](SECURITY.md).
-
-## Releases
-
-Each push to `main` and each `vX.Y.Z` tag publishes a multi-arch image (linux/amd64, linux/arm64) to
-`ghcr.io/<owner>/mwpipe`, with a provenance attestation. Only the images of tags are signed, with
-[cosign](https://github.com/sigstore/cosign) (keyless).
-
-To verify the signature of a release image, use this command:
-
-```sh
-cosign verify ghcr.io/<owner>/mwpipe:X.Y.Z \
-  --certificate-identity https://github.com/<owner>/mwpipe/.github/workflows/docker.yml@refs/tags/vX.Y.Z \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
-
-To verify the provenance attestation, use `gh attestation verify oci://ghcr.io/<owner>/mwpipe:X.Y.Z --repo <owner>/mwpipe`.
+| Set paths and keys, change the load order or a mod, find the files, solve a problem | [User guide](docs/user-guide.md) |
+| Make a collection from a mod list | [Build a collection](docs/build-collection.md) |
+| Make voice files for the dialogue | [Voices guide](docs/voices-guide.md) |
+| **Change the code** | [CONTRIBUTING.md](CONTRIBUTING.md): the development environment, the checks and the rules |
+| Understand the code | [Architecture](docs/architecture.md): the modules, the data and where to start |
+| Know why the project is as it is | [Decision records](docs/adr/README.md) |
+| Examine the security, or report a vulnerability | [SECURITY.md](SECURITY.md) |
+| Write documentation | [Writing rules](docs/writing-style.md) |
+
+[AGENTS.md](AGENTS.md) has the instructions for AI coding agents.
 
 ## License
 
