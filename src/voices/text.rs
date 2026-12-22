@@ -1,4 +1,4 @@
-//! The text that the TTS service gets: no hyperlink markup and no text macros.
+//! The text that the TTS service gets: no hyperlink markup, no stage directions and no text macros.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -23,6 +23,32 @@ static COMMA_BEFORE_END: LazyLock<Regex> = LazyLock::new(|| re(r"[,;:]([.!?])"))
 static SPACES: LazyLock<Regex> = LazyLock::new(|| re(r"\s{2,}"));
 static SENTENCE_START: LazyLock<Regex> = LazyLock::new(|| re(r"(^|[.!?]\s+)([a-z])"));
 
+/// Remove each balanced span of `(...)`, `[...]`, `*...*`, `<...>` and `{...}` with its text ("[Chuckles.] Come in." ->
+/// " Come in."). A character without its partner stays.
+fn remove_directions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut open: Vec<(char, usize)> = Vec::new(); // the character that closes the span, the start of the span in `out`
+    for c in text.chars() {
+        // also close the spans inside that have no partner: "(a [b)" is one span
+        if let Some(i) = open.iter().rposition(|(close, _)| *close == c) {
+            out.truncate(open[i].1);
+            open.truncate(i);
+            continue;
+        }
+        let close = match c {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '<' => Some('>'),
+            '{' => Some('}'),
+            '*' => Some('*'),
+            _ => None,
+        };
+        open.extend(close.map(|close| (close, out.len())));
+        out.push(c);
+    }
+    out
+}
+
 /// The text of a line for the TTS service, and the macros that it removed (as the text writes them, without
 /// `%PCName`, which is always removed).
 #[derive(Debug, Clone, PartialEq)]
@@ -31,11 +57,12 @@ pub struct Prepared {
     pub removed: Vec<String>,
 }
 
-/// Prepare the text of a line for the TTS service. `speaker` has the macros that the step knows from the speaker
+/// Prepare the text of a line for the TTS service. The text is empty if it has no letter: the line then gets no file.
+/// `speaker` has the macros that the step knows from the speaker
 /// (lower case, without `%`: "name", "race", "class", "faction", "rank"); they have priority over `macros`.
 pub fn prepare_text(text: &str, speaker: &BTreeMap<String, String>, macros: &BTreeMap<String, String>) -> Prepared {
     let mut removed = Vec::new();
-    let text = text.replace(['@', '#'], "");
+    let text = remove_directions(&text.replace(['@', '#'], ""));
     let text = PCNAME_BETWEEN.replace_all(&text, ",");
     let text = PCNAME.replace_all(&text, " ");
     let text = MACRO.replace_all(&text, |caps: &Captures| {
@@ -54,7 +81,8 @@ pub fn prepare_text(text: &str, speaker: &BTreeMap<String, String>, macros: &BTr
     let text = SPACES.replace_all(&text, " ");
     let text = text.trim().trim_start_matches([',', ';', ':', '.', '!', '?', ' ']);
     let text = SENTENCE_START.replace_all(text, |caps: &Captures| format!("{}{}", &caps[1], caps[2].to_uppercase()));
-    Prepared { text: text.into_owned(), removed }
+    let text = if text.contains(char::is_alphabetic) { text.into_owned() } else { String::new() };
+    Prepared { text, removed }
 }
 
 #[cfg(test)]
@@ -85,6 +113,33 @@ mod tests {
         let macros = DEFAULT_MACROS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let speaker = speaker.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         assert_eq!(prepare_text(text, &speaker, &macros).text, expected);
+    }
+
+    #[rstest]
+    #[case::round("Go (he waves) now.", "Go now.")]
+    #[case::square("[Chuckles.] Come in.", "Come in.")]
+    #[case::stars("I am *hic* fine.", "I am fine.")]
+    #[case::angle("Well <sighs>, no.", "Well, no.")]
+    #[case::curly("Well {sighs}. no.", "Well. No.")]
+    #[case::two_spans("*hic* One *hic* two.", "One two.")]
+    #[case::nested("Yes [he (the [old] man) nods] sir.", "Yes sir.")]
+    #[case::stars_in_brackets("Yes [he *nods*] sir.", "Yes sir.")]
+    #[case::unbalanced_inside("Yes [he (nods] sir.", "Yes sir.")]
+    #[case::crossed("Yes [he (nods] sir) now.", "Yes sir) now.")]
+    #[case::not_closed("Yes [he nods.", "Yes [he nods.")]
+    #[case::not_open("Yes he nods].", "Yes he nods].")]
+    #[case::one_star("Yes* sir.", "Yes* sir.")]
+    #[case::balanced_after_unbalanced("Yes (sir [nods] now.", "Yes (sir now.")]
+    #[case::empty_span("Yes ** sir.", "Yes sir.")]
+    #[case::link_in_a_span("[The @slave# nods.] Yes.", "Yes.")]
+    #[case::macro_in_a_span("Yes [%Foo nods].", "Yes.")]
+    #[case::only_a_direction("[The slave does not talk.]", "")]
+    #[case::no_letter("[Nods.] ... 12!", "")]
+    #[case::no_letter_without_a_direction("- 12 -", "")]
+    #[case::letter_with_accent("É!", "É!")]
+    fn stage_directions(#[case] text: &str, #[case] expected: &str) {
+        let found = prepare_text(text, &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!((found.text.as_str(), found.removed), (expected, Vec::<String>::new()));
     }
 
     #[test]

@@ -319,6 +319,19 @@ the dictionary makes again only the lines whose spoken text changes. Do a dry ru
 number of texts to make. To listen to an entry, use `voices preview` (see
 [Listen to one line or one character](#listen-to-one-line-or-one-character)).
 
+## Stage directions
+
+Some lines have a text that is not speech, for example "[Chuckles.] Come in." or "I am *hic* fine.". The step removes
+each span `(...)`, `[...]`, `*...*`, `<...>` and `{...}` with its text. The subtitles of the game do not change.
+
+- A character without its partner stays ("Yes [he nods.").
+- A line that then has no letter gets no file, for example "[The slave is too frightened to talk to you.]".
+- This rule has no setting.
+
+mwpipe 1.18 and older sent these texts to the TTS service. Thus the first run after the update makes the lines with
+stage directions again, and removes the files of the lines without words. The other lines stay in the cache. In a
+large collection, this was less than 1 % of the files.
+
 ## More TTS servers
 
 The step can use more than one TTS server at the same time, for example LocalAI on this computer and LocalAI on
