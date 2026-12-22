@@ -116,9 +116,30 @@ pub type Missing = BTreeMap<String, Vec<String>>;
 /// A race and sex (or "creature") -> the number of targets that the voice `skip` removes.
 pub type Skipped = BTreeMap<String, usize>;
 
-/// A reference name (an actor ID, or "race/sex") -> the name of its voice and the hash of its clip. The copies of a
-/// character have the voice of the first ID (`cloning::merge_copies`).
-pub type ReferenceHashes = HashMap<String, (String, String)>;
+/// The cloned voice of a reference name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClonedVoice {
+    /// The name of the voice in the references. The copies of a character have the voice of the first ID
+    /// (`cloning::merge_copies`).
+    pub name: String,
+    /// The hash of the reference clip.
+    pub hash: String,
+}
+
+/// A reference name (an actor ID, or "race/sex") -> its voice.
+pub type ClonedVoices = HashMap<String, ClonedVoice>;
+
+/// The result of `make_jobs`.
+#[derive(Debug, Default)]
+pub struct PlanJobs {
+    pub jobs: IndexMap<Dir, Job>,
+    /// The voices that are missing: no entry in voices.toml, or `original` without voice files in the game.
+    pub missing: Missing,
+    /// The targets that the voice `skip` removes.
+    pub skipped: Skipped,
+    /// The text macros that have no value.
+    pub removed: RemovedMacros,
+}
 
 /// The speakers in `[pronunciation]` that no file has, for example because of a spelling error, or because the actor
 /// has no files of its own.
@@ -128,22 +149,12 @@ pub fn unused_dictionaries<'a>(cfg: &'a VoiceConfig, jobs: &IndexMap<Dir, Job>) 
     cfg.pronunciation.speakers().filter(|speaker| !used.contains(speaker)).collect()
 }
 
-/// The jobs of a plan: a job for each target. Also return the voices that are missing, with the targets that
-/// need them: no entry in voices.toml, or `original` without voice files in the game. Also return the number of
-/// targets that the voice `skip` removes, for each race and sex (or "creature").
+/// The jobs of a plan: a job for each target, if it has a voice and a text.
 ///
 /// A job with a cloned voice has the voice `original:<name>` (the name of the voice in `references`), and its
 /// cache key uses the hash of the clip. Thus the copies of a character share their texts.
-pub fn make_jobs(
-    plan: &Plan,
-    order: &LoadOrder,
-    cfg: &VoiceConfig,
-    references: &ReferenceHashes,
-) -> (IndexMap<Dir, Job>, Missing, Skipped, RemovedMacros) {
-    let mut jobs = IndexMap::new();
-    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut removed = RemovedMacros::new();
+pub fn make_jobs(plan: &Plan, order: &LoadOrder, cfg: &VoiceConfig, references: &ClonedVoices) -> PlanJobs {
+    let PlanJobs { mut jobs, mut missing, mut skipped, mut removed } = PlanJobs::default();
     let mut speller = Speller::new(&cfg.pronunciation);
     let mut texts: HashMap<(String, BTreeMap<String, String>), String> = HashMap::new();
     let mut counted: HashSet<(String, String)> = HashSet::new(); // (macro, info ID)
@@ -162,7 +173,7 @@ pub fn make_jobs(
         let (voice, key_voice) = if voice == ORIGINAL {
             let name = reference_name(directory, cfg);
             match name.as_ref().and_then(|n| references.get(n)) {
-                Some((name, hash)) => (format!("{ORIGINAL}:{name}"), format!("reference:{hash}")),
+                Some(ClonedVoice { name, hash }) => (format!("{ORIGINAL}:{name}"), format!("reference:{hash}")),
                 None => {
                     let name = name.unwrap_or_else(missing_name);
                     missing.entry(format!("{name} ({ORIGINAL})")).or_default().push(target.join("/"));
@@ -202,7 +213,7 @@ pub fn make_jobs(
         let source = info.source.clone();
         jobs.insert(target.clone(), Job { path: target.clone(), voice, text, key, source });
     }
-    (jobs, missing, skipped, removed)
+    PlanJobs { jobs, missing, skipped, removed }
 }
 
 /// The counts of the voices step (`voices.counts` in the JSON of `--json`).
@@ -408,6 +419,10 @@ mod tests {
     use crate::voices::test_fixtures::*;
     use rstest::rstest;
 
+    fn cloned(name: &str, hash: &str) -> ClonedVoice {
+        ClonedVoice { name: name.into(), hash: hash.into() }
+    }
+
     #[test]
     fn jobs_use_the_voices_and_report_missing_ones() {
         let infos = vec![
@@ -418,7 +433,7 @@ mod tests {
         let order = order(infos, &["mudcrab"]);
         let cfg = cfg("[voices]\n\"nord/m\" = \"nm\"\n[actors]\na = \"hero\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let (jobs, missing, _, _) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let PlanJobs { jobs, missing, .. } = make_jobs(&plan, &order, &cfg, &ClonedVoices::new());
         let found: Vec<(String, &str, &str)> =
             jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.text.as_str())).collect();
         assert_eq!(found, [("nord/m/a/1".to_string(), "hero", "I am a.")]);
@@ -435,7 +450,7 @@ mod tests {
         let order = order(infos, &["mudcrab"]);
         let cfg = cfg(voices);
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let (jobs, missing, skipped, _) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let PlanJobs { jobs, missing, skipped, .. } = make_jobs(&plan, &order, &cfg, &ClonedVoices::new());
         let expected: BTreeMap<String, usize> = expected.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         assert_eq!(skipped, expected);
         assert!(jobs.keys().all(|path| !path[0].starts_with("nord") || !expected.contains_key(&path[..2].join("/"))));
@@ -453,9 +468,9 @@ mod tests {
         let order = order(infos, &["mudcrab"]);
         let cfg = cfg("[voices]\ndefault = \"original\"\ncreature = \"original\"\n[actors]\na = \"original\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let entry = |name: &str, voice: &str, hash: &str| (name.to_string(), (voice.to_string(), hash.to_string()));
+        let entry = |name: &str, voice: &str, hash: &str| (name.to_string(), cloned(voice, hash));
         let references = HashMap::from([entry("a", "a", "h1"), entry("dark elf/m", "dark elf/m", "h2")]);
-        let (jobs, missing, _, _) = make_jobs(&plan, &order, &cfg, &references);
+        let PlanJobs { jobs, missing, .. } = make_jobs(&plan, &order, &cfg, &references);
         let found: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.voice.as_str())).collect();
         assert_eq!(
             found,
@@ -478,8 +493,8 @@ mod tests {
             "[voices]\n\"nord/m\" = \"NM\"\n\"dark elf/m\" = \"original\"\n[macros]\n\"%God\" = \"Vivec\"\n{settings}"
         ));
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let references = HashMap::from([("dark elf/m".to_string(), ("dark elf/m".to_string(), "h".to_string()))]);
-        let (jobs, _, _, _) = make_jobs(&plan, &order, &cfg, &references);
+        let references = HashMap::from([("dark elf/m".to_string(), cloned("dark elf/m", "h"))]);
+        let jobs = make_jobs(&plan, &order, &cfg, &references).jobs;
         let mut found: Vec<_> = jobs.values().map(|j| (j.path.join("/"), j.text.clone(), j.key.clone())).collect();
         found.sort();
         (found, unused_dictionaries(&cfg, &jobs).into_iter().map(String::from).collect())
@@ -532,9 +547,9 @@ mod tests {
         order.cells.insert("e".into(), HashSet::from(["balmora".to_string()]));
         let cfg = cfg("[actors]\na = \"original\"\ne = \"original\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let hash = || ("a".to_string(), "h1".to_string());
+        let hash = || cloned("a", "h1");
         let references = HashMap::from([("a".to_string(), hash()), ("e".to_string(), hash())]);
-        let (jobs, _, _, _) = make_jobs(&plan, &order, &cfg, &references);
+        let jobs = make_jobs(&plan, &order, &cfg, &references).jobs;
         let mut found: Vec<(String, &str, &str)> =
             jobs.values().map(|j| (j.path.join("/"), j.voice.as_str(), j.key.as_str())).collect();
         found.sort();
@@ -599,7 +614,7 @@ mod tests {
         order.names = names();
         let cfg = cfg("[voices]\ndefault = \"n\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let (jobs, _, _, removed) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let PlanJobs { jobs, removed, .. } = make_jobs(&plan, &order, &cfg, &ClonedVoices::new());
         let mut texts: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.text.as_str())).collect();
         texts.sort();
         assert_eq!(
@@ -624,7 +639,7 @@ mod tests {
         let order = order(vec![nord("1", "[He nods.]"), nord("2", "[Nods.] Yes.")], &[]);
         let cfg = cfg("[voices]\ndefault = \"n\"\n");
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
-        let (jobs, _, _, _) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let jobs = make_jobs(&plan, &order, &cfg, &ClonedVoices::new()).jobs;
         let found: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.text.as_str())).collect();
         assert_eq!(found, [("nord/m/2".to_string(), "Yes.")]);
     }
@@ -639,7 +654,7 @@ mod tests {
         let cfg = cfg(&format!("[voices]\ndefault = \"n\"\n{extra}"));
         let plan = plan(&order, &VoiceIndex::new(), &cfg, &HashMap::new());
         assert_eq!(targets(&plan), ["nord/f/guild/1", "nord/m/1"]);
-        let (jobs, _, _, removed) = make_jobs(&plan, &order, &cfg, &ReferenceHashes::new());
+        let PlanJobs { jobs, removed, .. } = make_jobs(&plan, &order, &cfg, &ClonedVoices::new());
         let mut texts: Vec<(String, &str)> = jobs.values().map(|j| (j.path.join("/"), j.text.as_str())).collect();
         texts.sort();
         let expected: Vec<(String, &str)> = expected.iter().map(|(p, t)| (p.to_string(), *t)).collect();

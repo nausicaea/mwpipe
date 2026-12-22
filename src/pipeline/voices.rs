@@ -10,13 +10,13 @@ use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
 use crate::util::{Align, Reports, Result, Table, check_writable, ext_lower};
 use crate::voices::cache::Job;
-use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
+use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner};
 use crate::voices::config::{ORIGINAL, SKIP, VoiceConfig};
 use crate::voices::estimate::Rate;
 use crate::voices::output::{apply, output_dirs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::tts::{HttpTts, Keys, Tts};
-use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
+use crate::voices::{self, PlanJobs, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
 use super::plugins::{archive_files, plugins_by_name};
@@ -27,7 +27,7 @@ mod preview;
 mod references;
 
 use generation::{Inputs, Services};
-use references::{reference_hashes, references};
+use references::{References, references};
 
 /// The files of the voices step in the state directory: the LocalAI voice profiles, the manifest of the voice
 /// files, and the measured rate of the TTS service.
@@ -90,8 +90,8 @@ impl Workspace {
                 check_writable(&inputs.cache, &[])?;
                 check_writable(&self.settings.state_dir, &[PROFILES, MANIFEST, RATE])?;
                 check_writable(&out_dir, &[])?;
-                let (failed, measured) = inputs.generate(services)?;
-                let rate = match measured {
+                let result = inputs.generate(services)?;
+                let rate = match result.rate {
                     Some(rate) => {
                         rate.save(&rate_file)?;
                         Some(rate)
@@ -99,7 +99,7 @@ impl Workspace {
                     None => Rate::load(&rate_file)?,
                 };
                 inputs.estimate(reports, rate.as_ref());
-                failed
+                result.failed
             }
             None => Vec::new(),
         };
@@ -165,26 +165,26 @@ impl Workspace {
         let order = read_load_order(&plugins)?;
         check_plugins(&order, &vcfg)?;
         report_actors(&order);
-        let (references, copies) = references(&order, &mut vcfg, data_dirs, &archives)?;
-        let hashes = reference_hashes(&references, &copies);
+        let references = references(&order, &mut vcfg, data_dirs, &archives)?;
+        let cloned = references.cloned_voices();
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
         let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
-        Ok(Scan { vcfg, references, hashes, order, plan })
+        Ok(Scan { vcfg, references, cloned, order, plan })
     }
 
     /// The jobs of a scan, with the settings and the references that make them.
     fn inputs(&self, scan: Scan, jobs: IndexMap<voices::Dir, Job>) -> Inputs {
-        Inputs { vcfg: scan.vcfg, references: scan.references, jobs, cache: self.settings.voices_cache() }
+        Inputs { vcfg: scan.vcfg, references: scan.references.clips, jobs, cache: self.settings.voices_cache() }
     }
 }
 
 /// The load order, the settings with the voices of the references, and the plan of the files.
 struct Scan {
     vcfg: VoiceConfig,
-    /// The reference clips of the voice `original`, by reference name.
-    references: BTreeMap<String, Reference>,
-    hashes: voices::ReferenceHashes,
+    references: References,
+    /// The voices of the references.
+    cloned: voices::ClonedVoices,
     order: LoadOrder,
     plan: voices::Plan,
 }
@@ -193,8 +193,8 @@ impl Scan {
     /// The jobs of the plan, and the text macros that have no value. Stop if voices.toml gives no voice for some
     /// files.
     fn jobs(&self, reports: &mut Reports) -> Result<(IndexMap<voices::Dir, Job>, voices::RemovedMacros)> {
-        let (jobs, mut missing, skipped, removed) =
-            voices::make_jobs(&self.plan, &self.order, &self.vcfg, &self.hashes);
+        let PlanJobs { jobs, mut missing, skipped, removed } =
+            voices::make_jobs(&self.plan, &self.order, &self.vcfg, &self.cloned);
         report_skipped(reports, &skipped);
         if let Some(creature) = missing.remove("creature") {
             log::info!(

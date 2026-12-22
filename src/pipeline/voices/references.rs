@@ -7,16 +7,37 @@ use std::path::{Path, PathBuf};
 
 use crate::bail;
 use crate::util::{Context, Error, Result, ext_lower, file_name, file_stem, sorted_dir};
-use crate::voices;
 use crate::voices::cloning::{self, Clip, Reference, Sounds};
 use crate::voices::config::{ORIGINAL, REFERENCE_SECONDS, VoiceConfig};
 use crate::voices::records::{LoadOrder, Sex};
+use crate::voices::{self, ClonedVoice};
 
 /// The largest file of a designed voice that mwpipe reads. A WAV clip of 60 s (48 kHz, 32 bits, stereo) has 23 MB.
 const MAX_DESIGNED_BYTES: u64 = 32 << 20;
 
-/// The reference clips for the voice `original`, by reference name, and the copies of characters (each other ID
-/// with the first ID, see `cloning::merge_copies`). With `unique_actors`, each character with a reference of its
+/// The reference clips for the voice `original`, and the copies of characters.
+#[derive(Default)]
+pub(super) struct References {
+    /// Reference name -> its clip.
+    pub clips: BTreeMap<String, Reference>,
+    /// Each copy of a character -> the first ID of that character (`cloning::merge_copies`).
+    copies: BTreeMap<String, String>,
+}
+
+impl References {
+    /// The voice of each reference name. A copy of a character has the voice of the first ID.
+    pub fn cloned_voices(&self) -> voices::ClonedVoices {
+        let voice = |name: &String, clip: &Reference| ClonedVoice { name: name.clone(), hash: clip.hash.clone() };
+        let own = self.clips.iter().map(|(name, clip)| (name.clone(), voice(name, clip)));
+        let copies = self
+            .copies
+            .iter()
+            .filter_map(|(copy, first)| self.clips.get(first).map(|clip| (copy.clone(), voice(first, clip))));
+        own.chain(copies).collect()
+    }
+}
+
+/// Make the references. With `unique_actors`, each character with a reference of its
 /// own gets the voice `original` in `[actors]` (if voices.toml does not set it). A reference in
 /// `[cloning.references]` uses the hand-picked files.
 pub(super) fn references(
@@ -24,11 +45,11 @@ pub(super) fn references(
     vcfg: &mut VoiceConfig,
     data_dirs: &[PathBuf],
     archives: &[PathBuf],
-) -> Result<(BTreeMap<String, Reference>, BTreeMap<String, String>)> {
-    let mut found = BTreeMap::new();
+) -> Result<References> {
     if !vcfg.uses_cloning() {
-        return Ok((found, BTreeMap::new()));
+        return Ok(References::default());
     }
+    let mut found = BTreeMap::new();
     let sounds = Sounds::new(data_dirs, archives);
     let all = cloning::find_clips(order);
     let mut clips = all.clone();
@@ -83,7 +104,7 @@ pub(super) fn references(
              thus they get the voice of their race and sex"
         );
     }
-    Ok((found, copies))
+    Ok(References { clips: found, copies })
 }
 
 /// The rules that select the references: the settings of voices.toml, the hand-picked clips and the copies of
@@ -224,20 +245,6 @@ fn add_unique_actors(
     unique
 }
 
-/// The hash of the clip of each reference name. A copy of a character uses the reference of the first ID.
-pub(super) fn reference_hashes(
-    references: &BTreeMap<String, Reference>,
-    copies: &BTreeMap<String, String>,
-) -> voices::ReferenceHashes {
-    let mut hashes: voices::ReferenceHashes =
-        references.iter().map(|(n, r)| (n.clone(), (n.clone(), r.hash.clone()))).collect();
-    for (copy, first) in copies {
-        if let Some(reference) = references.get(first) {
-            hashes.insert(copy.clone(), (first.clone(), reference.hash.clone()));
-        }
-    }
-    hashes
-}
 /// The designed voices of `dir` (`designed_dir` in `[cloning]`) by reference name: `<name>.wav` and `<name>.txt`
 /// for each name, with the name as `cloning::file_name`. A copy of a character gets the name of its first ID.
 /// Stop if a file name is not a reference name of the load order, or a clip is not usable.

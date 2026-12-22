@@ -37,7 +37,10 @@ use crate::util::{Result, file_name, game_path, resolve_ci, sorted_dir, walk_fil
 
 use records::read_load_order;
 
-pub use jobs::{ReferenceHashes, RemovedMacros, make_jobs, report, report_changed, report_macros, unused_dictionaries};
+pub use jobs::{
+    ClonedVoice, ClonedVoices, PlanJobs, RemovedMacros, make_jobs, report, report_changed, report_macros,
+    unused_dictionaries,
+};
 pub use plan::{Plan, plan, unknown_plugins, unused_overrides};
 
 /// A directory below Sound/Vo/AIV, as lower-case parts. A target adds the info ID as the last part.
