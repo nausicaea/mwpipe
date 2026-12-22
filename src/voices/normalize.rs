@@ -86,6 +86,7 @@ mod tests {
     use super::*;
     use crate::testutil::{dir, touch};
     use crate::voices::audio::{Pcm, decode_mp3, peak};
+    use crate::voices::test_fixtures::key;
     use rstest::rstest;
     use tempfile::TempDir;
 
@@ -93,10 +94,6 @@ mod tests {
     fn line(amplitude: f32) -> Vec<u8> {
         let samples = (0..12_000).map(|i| (i as f32 / 10.0).sin() * amplitude).collect();
         encode_mp3(&Pcm { rate: 24_000, samples }).unwrap()
-    }
-
-    fn key(c: char) -> String {
-        c.to_string().repeat(64)
     }
 
     fn file_peak(path: &Path) -> f32 {

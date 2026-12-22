@@ -364,12 +364,8 @@ mod tests {
 
     #[rstest]
     fn p7zip_is_not_used_and_7zip_is_used(dir: TempDir) {
-        use std::os::unix::fs::PermissionsExt;
         let program = |name: &str, banner: &str| {
-            let path =
-                crate::testutil::touch(&dir.path().join(name), format!("#!/bin/sh\necho '{banner}'\n").as_bytes());
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            path
+            crate::testutil::executable(&dir.path().join(name), &format!("#!/bin/sh\necho '{banner}'\n"))
         };
         let old = program("p7zip", "p7zip Version 16.02 (locale=C.UTF-8,Utf16=on)");
         let new = program("7zip", "7-Zip (z) 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29");

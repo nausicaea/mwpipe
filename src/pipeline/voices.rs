@@ -324,7 +324,7 @@ mod tests {
     use crate::pipeline::{Manifest, Options, Pipeline, Step};
     use crate::settings::Settings;
     use crate::testutil::{capture_detailed_reports, capture_reports, no_reports};
-    use crate::testutil::{dir, settings, touch};
+    use crate::testutil::{dir, make_zip, settings, touch};
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
     use crate::voices::cloning::tests::FakeCloner;
@@ -472,17 +472,6 @@ mod tests {
         assert!(unused.len() == 1 && unused[0].contains("\"Bye.\""), "{unused:?}");
     }
 
-    /// A zip archive with binary files.
-    fn zip(path: &Path, files: &[(&str, &[u8])]) -> std::path::PathBuf {
-        use std::io::Write as _;
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (name, bytes) in files {
-            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
-            zip.write_all(bytes).unwrap();
-        }
-        touch(path, &zip.finish().unwrap().into_inner())
-    }
-
     /// Run the install step and point the data= line of Mod.esp to the folder that the install step made.
     fn install(s: &Settings) -> Vec<(log::Level, String)> {
         let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
@@ -507,7 +496,7 @@ mod tests {
         // Mod.esp comes from the archive of a collection, not from a folder that the test made
         let esp = fs::read(s.mods_dir.join("Mod/Mod.esp")).unwrap();
         fs::remove_dir_all(s.mods_dir.join("Mod")).unwrap();
-        let archive = zip(&s.downloads_dir.join("Mod.zip"), &[("Mod.esp", &esp)]);
+        let archive = make_zip(&s.downloads_dir.join("Mod.zip"), &[("Mod.esp", &esp)]);
         let coll_dir = s.state_dir.join("collections/test-1");
         crate::testutil::write_json(
             &coll_dir.join("collection.json"),

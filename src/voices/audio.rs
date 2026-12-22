@@ -208,6 +208,7 @@ pub fn wav(pcm: &Pcm) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::testutil::tone;
     use rstest::rstest;
 
     /// One second of a 440 Hz tone, 22050 Hz mono MP3 (made with ffmpeg).
@@ -235,7 +236,7 @@ pub(crate) mod tests {
     #[case::rate_24k(RATE)]
     #[case::rate_44k(44_100)]
     fn decodes_a_wav_file(#[case] rate: u32) {
-        let pcm = Pcm { rate, samples: (0..rate / 2).map(|i| (i as f32 / 50.0).sin() * 0.5).collect() };
+        let pcm = tone(rate, 0.5, 0.5);
         let out = decode_wav(&wav(&pcm)).unwrap();
         assert_eq!((out.rate, out.samples.len()), (rate, pcm.samples.len()));
         assert!(out.samples.iter().zip(&pcm.samples).all(|(a, b)| (a - b).abs() < 1e-3));
@@ -262,12 +263,6 @@ pub(crate) mod tests {
     }
 
     /// A 440 Hz tone with the peak `amplitude`.
-    fn tone(rate: u32, seconds: f32, amplitude: f32) -> Pcm {
-        let count = (rate as f32 * seconds) as usize;
-        let step = 2.0 * std::f32::consts::PI * 440.0 / rate as f32;
-        Pcm { rate, samples: (0..count).map(|i| (i as f32 * step).sin() * amplitude).collect() }
-    }
-
     /// One gain for all samples: a quiet and a loud line get the peak −1 dBFS (0.891), silence stays.
     #[rstest]
     #[case::quiet(0.01, 0.891)]

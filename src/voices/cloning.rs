@@ -526,8 +526,7 @@ pub(crate) mod tests {
 
     /// A WAV clip of `seconds` seconds at 44.1 kHz.
     pub fn designed_wav(seconds: f32) -> Vec<u8> {
-        let samples = (0..(seconds * 44_100.0) as usize).map(|i| (i as f32 / 40.0).sin() * 0.3).collect();
-        audio::wav(&Pcm { rate: 44_100, samples })
+        audio::wav(&crate::testutil::tone(44_100, seconds, 0.3))
     }
 
     #[rstest]

@@ -130,7 +130,7 @@ mod tests {
     use super::*;
     use crate::pipeline::Options;
     use crate::settings::Settings;
-    use crate::testutil::{dir, no_reports, touch};
+    use crate::testutil::{dir, no_reports, tone, touch};
     use crate::util::{capture_logs, walk_files};
     use crate::voices::records::tests::{dial, info, plugin};
     use crate::voices::tts::tests::FakeTts;
@@ -178,8 +178,7 @@ mod tests {
         let s = setup(dir.path());
         run(&s, &FakeTts::default()).unwrap();
         // the files of an older mwpipe: quiet MP3 files of the server
-        let samples = (0..12_000).map(|i| (i as f32 / 10.0).sin() * 0.05).collect();
-        let quiet = crate::voices::audio::encode_mp3(&crate::voices::audio::Pcm { rate: 24_000, samples }).unwrap();
+        let quiet = crate::voices::audio::encode_mp3(&tone(24_000, 0.5, 0.05)).unwrap();
         let cache = walk_files(&s.cache_dir.join("voices"));
         cache.iter().for_each(|file| fs::write(file, &quiet).unwrap());
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();

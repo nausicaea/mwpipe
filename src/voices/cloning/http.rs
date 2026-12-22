@@ -349,10 +349,7 @@ mod tests {
 
     impl Http for FakeServer {
         fn send(&self, request: Request) -> Result<Response> {
-            let body = match &request.body {
-                Body::Bytes(b) => serde_json::from_slice(b).ok(),
-                _ => None,
-            };
+            let body = crate::testutil::json_body(&request.body);
             self.sent.lock().unwrap().push((request.method.clone(), request.url.clone(), body));
             let key = (request.method, request.url);
             let queued = self.first.lock().unwrap().get_mut(&key).filter(|q| !q.is_empty()).map(|q| q.remove(0));

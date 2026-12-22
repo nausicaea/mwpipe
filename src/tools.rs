@@ -218,34 +218,9 @@ pub fn tes3cmd_clean(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testutil::dir;
-    use crate::testutil::touch;
+    use crate::testutil::{FnRunner, dir, touch};
     use rstest::rstest;
-    use std::cell::RefCell;
     use tempfile::TempDir;
-
-    /// A `Runner` that calls a closure and records each command.
-    pub struct FnRunner<F: Fn(&[String], &Path, &Path) -> Result<()>> {
-        pub f: F,
-        pub calls: RefCell<Vec<Vec<String>>>,
-    }
-
-    impl<F: Fn(&[String], &Path, &Path) -> Result<()>> FnRunner<F> {
-        pub fn new(f: F) -> Self {
-            FnRunner { f, calls: RefCell::new(Vec::new()) }
-        }
-
-        pub fn names(&self) -> Vec<String> {
-            self.calls.borrow().iter().map(|c| file_name(Path::new(&c[0]))).collect()
-        }
-    }
-
-    impl<F: Fn(&[String], &Path, &Path) -> Result<()>> Runner for FnRunner<F> {
-        fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, _dry_run: bool) -> Result<()> {
-            self.calls.borrow_mut().push(cmd.to_vec());
-            (self.f)(cmd, cfg, cwd)
-        }
-    }
 
     #[rstest]
     fn changed_plugin_is_backed_up_and_replaced(dir: TempDir) {
@@ -281,7 +256,7 @@ pub(crate) mod tests {
     fn plugin_names_are_not_options_or_patterns(#[case] name: &str, #[case] cleaned: bool, dir: TempDir) {
         let t = dir.path();
         let plugin = touch(&t.join("mods").join(name), b"old");
-        let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
+        let runner = FnRunner::quiet();
         let plugins = std::slice::from_ref(&plugin);
         let (result, logs) =
             crate::util::capture_logs(|| tes3cmd_clean(&runner, plugins, plugins, &t.join("ws"), &t.join("b"), false));
@@ -332,7 +307,7 @@ pub(crate) mod tests {
     fn dry_run_changes_nothing(dir: TempDir) {
         let t = dir.path();
         let plugin = touch(&t.join("mods/A.esp"), b"old");
-        let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
+        let runner = FnRunner::quiet();
         let result = tes3cmd_clean(
             &runner,
             std::slice::from_ref(&plugin),
@@ -349,7 +324,7 @@ pub(crate) mod tests {
 
     #[rstest]
     fn rules_file_written_and_removed(dir: TempDir) {
-        let runner = FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(()));
+        let runner = FnRunner::quiet();
         let work = dir.path().join("work");
         let cfg = dir.path().join("openmw.cfg");
         let source = crate::mlox::tests::NoRules;

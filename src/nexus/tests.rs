@@ -37,10 +37,7 @@ impl FakeHttp {
 
 impl Http for FakeHttp {
     fn send(&self, request: Request) -> Result<Response> {
-        let body = match &request.body {
-            Body::Bytes(b) => serde_json::from_slice(b).ok(),
-            _ => None,
-        };
+        let body = crate::testutil::json_body(&request.body);
         self.sent.borrow_mut().push((request.method, request.url, request.headers, body));
         let (status, bytes) = self.answers.borrow_mut().pop_front().unwrap_or(Ok((200, b"{}".to_vec())))?;
         Ok(Response { status, body: Box::new(std::io::Cursor::new(bytes)) })
