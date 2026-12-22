@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use super::config::VoiceConfig;
 use super::records::{Info, Kind, LoadOrder, Names, Npc, Sex};
+use super::target::{CREATURE, creature_dir};
 use super::{Dir, VoiceIndex, covered, dir, norm, text};
 
 /// The files to make, and the counts for the report.
@@ -235,7 +236,7 @@ impl<'a, 'p> Line<'a, 'p> {
             result.elsewhere += 1;
             return;
         }
-        let fallback = dir(&["creature"]);
+        let fallback = dir(&[CREATURE]);
         for ((race, sex), found) in speakers {
             if self.paths.contains(&dir(&[race, sex.dir()])) || self.paths.contains(&fallback) {
                 continue;
@@ -262,7 +263,7 @@ impl<'a, 'p> Line<'a, 'p> {
             if !order.in_world(&info.actor) || !order.can_be_in(&info.actor, &info.cell) {
                 result.elsewhere += 1;
             } else if !covered(self.paths, "", "", &info.actor, "") {
-                result.add(dir(&["creature", &info.actor]), info);
+                result.add(creature_dir(&info.actor), info);
             }
             return None;
         }

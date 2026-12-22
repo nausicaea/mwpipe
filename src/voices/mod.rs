@@ -24,6 +24,7 @@ mod plan;
 pub mod preview;
 pub mod pronunciation;
 pub mod records;
+mod target;
 pub mod text;
 pub mod transfer;
 pub mod tts;
@@ -36,6 +37,7 @@ use indexmap::IndexMap;
 use crate::util::{Result, file_name, game_path, resolve_ci, sorted_dir, walk_files};
 
 use records::read_load_order;
+pub use target::CREATURE;
 
 pub use jobs::{
     ClonedVoice, ClonedVoices, PlanJobs, RemovedMacros, make_jobs, report, report_changed, report_macros,
@@ -115,7 +117,7 @@ pub fn covered(paths: &HashSet<Dir>, race: &str, sex: &str, actor: &str, faction
     if paths.is_empty() {
         return false;
     }
-    for prefix in [vec![race, sex], vec!["creature"]] {
+    for prefix in [vec![race, sex], vec![CREATURE]] {
         let with = |rest: &[&str]| dir(&[prefix.as_slice(), rest].concat());
         let mut candidates = vec![with(&[actor]), with(&[])];
         if !faction.is_empty() {

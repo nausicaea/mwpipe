@@ -10,7 +10,8 @@ use super::config::{ORIGINAL, SKIP, VoiceConfig};
 use super::estimate::{ALL_SOURCES, by_source};
 use super::pronunciation::Speller;
 use super::records::{Info, LoadOrder, Names, Npc};
-use super::{Dir, Plan, cloning, text};
+use super::target::Target;
+use super::{Dir, Plan, text};
 use crate::util::{Align, Reports, Table};
 
 /// Return true if the target is in a rank directory of the player: `.../<faction>/<rank>/<info>`.
@@ -22,11 +23,10 @@ fn is_rank_file(target: &[String]) -> bool {
 /// gives it `original`), the creature, or the race and sex.
 fn reference_name(directory: &[String], cfg: &VoiceConfig) -> Option<String> {
     let original = |actor: &String| cfg.actors.get(actor).is_some_and(|v| v == ORIGINAL);
-    match directory {
-        [first, actor, ..] if first == "creature" => Some(actor.clone()),
-        [_, _, actor, ..] if original(actor) => Some(actor.clone()),
-        [race, sex, ..] if race != "creature" => Some(cloning::group_name(race, sex)),
-        _ => None,
+    match Target::of(directory)? {
+        Target::Creature(actor) => actor.cloned(),
+        Target::Npc { owner: Some(actor), .. } if original(actor) => Some(actor.clone()),
+        target @ Target::Npc { .. } => Some(target.group()),
     }
 }
 
@@ -46,9 +46,9 @@ pub type RemovedMacros = BTreeMap<String, RemovedMacro>;
 
 /// The NPC that says the line of a target, if it is only one: the actor of the line, or of an actor directory.
 pub(super) fn speaker<'a>(info: &Info, directory: &[String], order: &'a LoadOrder) -> Option<&'a Npc> {
-    order.npcs.get(&info.actor).or_else(|| match directory {
-        [first, _, actor, ..] if first != "creature" => order.npcs.get(actor),
-        _ => None,
+    order.npcs.get(&info.actor).or_else(|| match Target::of(directory)? {
+        Target::Npc { owner, .. } => order.npcs.get(owner?),
+        Target::Creature(_) => None,
     })
 }
 
@@ -69,15 +69,13 @@ fn speaker_macros(
     let (race, class, faction) = match speaker {
         Some(npc) => (condition(&npc.race), condition(&npc.class), condition(&npc.faction)),
         None => {
-            let race = match directory {
-                [race, _, ..] if race != "creature" => condition(race),
-                _ => condition(&info.race),
+            let (race, owner) = match Target::of(directory) {
+                Some(Target::Npc { race, owner, .. }) => (race, owner),
+                _ => (&info.race, None),
             };
-            let faction = match directory {
-                [race, _, faction, ..] if race != "creature" && names.factions.contains_key(faction) => {
-                    condition(faction) // a faction directory (VoV row 5)
-                }
-                _ => condition(&info.faction),
+            let (race, faction) = match owner.filter(|owner| names.factions.contains_key(*owner)) {
+                Some(faction) => (condition(race), condition(faction)), // a faction directory (VoV row 5)
+                None => (condition(race), condition(&info.faction)),
             };
             (race, condition(&info.class), faction)
         }
@@ -160,8 +158,7 @@ pub fn make_jobs(plan: &Plan, order: &LoadOrder, cfg: &VoiceConfig, references: 
     let mut counted: HashSet<(String, String)> = HashSet::new(); // (macro, info ID)
     for (target, info) in &plan.targets {
         let directory = &target[..target.len() - 1];
-        let missing_name =
-            || if directory[0] == "creature" { "creature".to_string() } else { directory[..2].join("/") };
+        let missing_name = || Target::of(directory).map_or_else(|| directory.join("/"), |target| target.group());
         let Some(voice) = cfg.voice_for(directory) else {
             missing.entry(missing_name()).or_default().push(target.join("/"));
             continue;
