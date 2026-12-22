@@ -131,13 +131,10 @@ pub fn import<R: Read + Seek>(input: R, cache: &Path, limit: u64, dry_run: bool)
 mod tests {
     use super::*;
     use crate::testutil::{dir, names_in, touch, zip_bytes};
+    use crate::voices::test_fixtures::key;
     use rstest::rstest;
     use std::io::Cursor;
     use tempfile::TempDir;
-
-    fn key(c: char) -> String {
-        c.to_string().repeat(64)
-    }
 
     #[rstest]
     #[case::key(&key('a'), true)]

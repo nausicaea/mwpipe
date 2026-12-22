@@ -3,11 +3,11 @@ use super::plugins::tests::{cat, stat};
 use super::steps::spec_hash;
 use super::*;
 use crate::openmw_cfg::quote;
+use crate::testutil::FnRunner;
 use crate::testutil::dir;
 use crate::testutil::tes3;
 use crate::testutil::{FakeClient, make_zip, no_reports, pipeline, settings, strings, touch, write_json};
 use crate::tools;
-use crate::tools::tests::FnRunner;
 use crate::util::{file_name, md5sum};
 use rstest::rstest;
 use serde_json::Value;
@@ -63,10 +63,6 @@ fn groundcover_setting(dir: TempDir, #[case] text: Option<&str>, #[case] expecte
     assert_eq!(groundcover_enabled(&cfg), expected);
 }
 
-fn noop() -> Rc<dyn Runner> {
-    Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())))
-}
-
 #[rstest]
 fn strip_generated_removes_only_generated_plugins(dir: TempDir) {
     let pipe = pipeline(dir.path(), Options::default());
@@ -85,7 +81,7 @@ fn strip_generated_removes_only_generated_plugins(dir: TempDir) {
 
 #[rstest]
 fn clean_skips_lua_plugins_and_files_outside_moddata(dir: TempDir) {
-    let runner = Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())));
+    let runner = Rc::new(FnRunner::quiet());
     let pipe = pipeline(dir.path(), Options::default()).with_runner(runner.clone());
     let module = pipe.ws.settings.mods_dir.join("coll/mod");
     touch(&module.join("Plain.esp"), &tes3(&[]));
@@ -225,11 +221,7 @@ fn full_offline(dir: TempDir) {
             "gocoverify" => &[tools::GROUNDCOVER_DELETED, tools::GROUNDCOVER_PLUGIN],
             "lumenaire" => &[tools::LIGHTS_OUTPUT],
             "plox" => {
-                // simulate plox: rewrite content lines in a new order
-                let text = fs::read_to_string(cfg_path).unwrap();
-                let (content, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with("content="));
-                let lines: Vec<&str> = rest.into_iter().chain(content.into_iter().rev()).collect();
-                fs::write(cfg_path, lines.join("\n") + "\n").unwrap();
+                crate::testutil::reverse_plugins(cfg_path, &[]);
                 &[]
             }
             _ => &[],
@@ -282,7 +274,7 @@ fn sort_rules_apply_only_with_sort_plox(dir: TempDir) {
     s.ensure_dirs().unwrap();
     write_json(&s.overrides_file, &json!({"plox_rules": ["[Order]\na.esm\nb.esm"]}));
     collection_with_order(&s, &["a.esm"]);
-    let runner = Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())));
+    let runner = Rc::new(FnRunner::quiet());
     let pipe = Pipeline::new(s.clone(), Options::default()).unwrap().with_runner(runner.clone());
     pipe.ws.save_cfg(&pipe.ws.load_cfg().unwrap()).unwrap();
     let (result, logs) = crate::util::capture_logs(|| pipe.ws.sort()); // auto: the collection's order is trusted
@@ -432,7 +424,7 @@ fn lumenaire_settings_prefer_the_user_file(dir: TempDir) {
     assert!(!defaults.starts_with(&pipe.ws.settings.config_dir), "config is never written");
     let mine = touch(&pipe.ws.settings.config_dir.join("lumenaire.toml"), b"# mine");
     assert_eq!(pipe.ws.lumenaire_settings().unwrap(), mine);
-    let runner = noop();
+    let runner: Rc<dyn Runner> = Rc::new(FnRunner::quiet());
     let pipe = pipe.with_runner(runner);
     touch(&pipe.ws.settings.generated_dir.join(tools::LIGHTS_OUTPUT), b"x");
     crate::util::capture_logs(|| pipe.ws.lightfix()).0.unwrap();

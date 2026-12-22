@@ -264,10 +264,7 @@ pub(crate) mod tests {
 
     impl Http for FakeHttp {
         fn send(&self, request: Request) -> Result<Response> {
-            let body = match &request.body {
-                Body::Bytes(b) => serde_json::from_slice(b).ok(),
-                _ => None,
-            };
+            let body = crate::testutil::json_body(&request.body);
             let scripted = if request.method == "POST" { self.script.lock().unwrap().pop_front() } else { None };
             self.sent.lock().unwrap().push((request.method, request.url, request.headers, body));
             match scripted.unwrap_or_else(|| self.answer.clone()) {
@@ -284,8 +281,7 @@ pub(crate) mod tests {
 
     /// The WAV answer of a server: 0.2 s of a quiet tone at 24 kHz.
     fn wav_answer() -> Vec<u8> {
-        let samples = (0..4800).map(|i| (i as f32 / 10.0).sin() * 0.1).collect();
-        audio::wav(&audio::Pcm { rate: 24_000, samples })
+        audio::wav(&crate::testutil::tone(24_000, 0.2, 0.1))
     }
 
     /// The `response_format` of each POST request.

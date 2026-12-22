@@ -171,6 +171,11 @@ mod test_fixtures {
     use config::VoiceConfig;
     use records::{Info, Kind, LoadOrder, Names, Npc, Sex};
 
+    /// A key of the cache: 64 times the same character.
+    pub(super) fn key(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
     /// The settings with `extra`. The tests make all lines: `greetings_only` and `player_ranks` are not the
     /// defaults if `extra` does not set them.
     pub(super) fn cfg(extra: &str) -> VoiceConfig {

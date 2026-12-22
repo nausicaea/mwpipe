@@ -3,9 +3,9 @@ use super::resolve::direct_name;
 use super::*;
 use crate::collection::Collection;
 use crate::nexus::ModId;
-use crate::testutil::dir;
-use crate::testutil::{FakeClient, no_reports, settings, tmp, touch, zip_bytes};
-use crate::tools::tests::FnRunner;
+use crate::testutil::{
+    FakeClient, FnRunner, dir, executable, no_reports, reverse_plugins, settings, tmp, touch, zip_bytes,
+};
 use rstest::{fixture, rstest};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -30,15 +30,7 @@ fn env() -> Env {
 /// A fake plox: reverse the plugin order, like a real re-sort.
 fn fake_plox() -> Rc<dyn Runner> {
     Rc::new(FnRunner::new(|_: &[String], cfg: &Path, _: &Path| {
-        let text = fs::read_to_string(cfg).unwrap();
-        let (content, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with("content="));
-        let is_base = |l: &&str| {
-            let l = l.to_lowercase();
-            ["morrowind.esm", "tribunal.esm", "bloodmoon.esm"].iter().any(|b| l.ends_with(b))
-        };
-        let (base, others): (Vec<&str>, Vec<&str>) = content.into_iter().partition(is_base);
-        let lines: Vec<&str> = rest.into_iter().chain(base).chain(others.into_iter().rev()).collect();
-        fs::write(cfg, lines.join("\n") + "\n").unwrap();
+        reverse_plugins(cfg, &["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]);
         Ok(())
     }))
 }
@@ -75,7 +67,7 @@ fn client_with(download: crate::testutil::DownloadFn) -> Rc<FakeClient> {
 }
 
 fn quiet() -> Rc<dyn Runner> {
-    Rc::new(FnRunner::new(|_: &[String], _: &Path, _: &Path| Ok(())))
+    Rc::new(FnRunner::quiet())
 }
 
 fn out(result: &impl Serialize) -> PathBuf {
@@ -500,11 +492,9 @@ fn zip_bundle_roundtrip(dir: TempDir) {
 
 #[rstest]
 fn seven_zip_command(dir: TempDir) {
-    use std::os::unix::fs::PermissionsExt;
     let out = dir.path().join("out");
     touch(&out.join("collection.json"), b"{}");
-    let script = touch(&dir.path().join("bin/7z"), b"#!/bin/sh\necho \"$PWD $*\" > ../args.txt\n");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = executable(&dir.path().join("bin/7z"), "#!/bin/sh\necho \"$PWD $*\" > ../args.txt\n");
     let bundle = make_bundle_with(&out, Some(script)).unwrap();
     assert_eq!(file_name(&bundle), "collection.7z");
     let args = fs::read_to_string(dir.path().join("args.txt")).unwrap();

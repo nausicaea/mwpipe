@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::{Cursor, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use rstest::fixture;
@@ -13,12 +14,14 @@ use tempfile::TempDir;
 use crate::archives::DEFAULT_LIMIT;
 use crate::bail;
 use crate::nexus::{
-    CollectionArchive, CollectionData, CollectionInfo, CollectionRef, CreatedCollection, FileId, FileVersion, MainFile,
-    ModFile, ModId, ModPage, Nexus, User,
+    Body, CollectionArchive, CollectionData, CollectionInfo, CollectionRef, CreatedCollection, FileId, FileVersion,
+    MainFile, ModFile, ModId, ModPage, Nexus, User,
 };
 use crate::pipeline::{Options, Pipeline};
 use crate::settings::Settings;
-use crate::util::{Reports, Result, file_stem, save_json};
+use crate::tools::Runner;
+use crate::util::{Reports, Result, file_name, file_stem, save_json};
+use crate::voices::audio::Pcm;
 
 /// The output of a `Reports` in a test.
 #[derive(Clone, Default)]
@@ -85,22 +88,29 @@ pub fn touch(path: &Path, data: &[u8]) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Write a program that everyone can start. Make the parent directories first.
+pub fn executable(path: &Path, text: &str) -> PathBuf {
+    touch(path, text.as_bytes());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_path_buf()
+}
+
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
     fs::create_dir_all(path.parent().expect("a parent")).unwrap();
     save_json(path, value).unwrap();
 }
 
 /// A zip archive in memory (the same bytes for the same files).
-pub fn zip_bytes(files: &[(&str, &str)]) -> Vec<u8> {
+pub fn zip_bytes<D: AsRef<[u8]>>(files: &[(&str, D)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, text) in files {
+    for (name, data) in files {
         zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(text.as_bytes()).unwrap();
+        zip.write_all(data.as_ref()).unwrap();
     }
     zip.finish().unwrap().into_inner()
 }
 
-pub fn make_zip(path: &Path, files: &[(&str, &str)]) -> PathBuf {
+pub fn make_zip<D: AsRef<[u8]>>(path: &Path, files: &[(&str, D)]) -> PathBuf {
     touch(path, &zip_bytes(files))
 }
 
@@ -143,6 +153,61 @@ pub fn pipeline(dir: &Path, opts: Options) -> Pipeline {
     let s = settings(dir);
     s.ensure_dirs().unwrap();
     Pipeline::new(s, opts).unwrap()
+}
+
+/// A `Runner` that calls a closure and records each command.
+pub struct FnRunner<F: Fn(&[String], &Path, &Path) -> Result<()>> {
+    f: F,
+    pub calls: RefCell<Vec<Vec<String>>>,
+}
+
+impl<F: Fn(&[String], &Path, &Path) -> Result<()>> FnRunner<F> {
+    pub fn new(f: F) -> Self {
+        FnRunner { f, calls: RefCell::new(Vec::new()) }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.calls.borrow().iter().map(|c| file_name(Path::new(&c[0]))).collect()
+    }
+}
+
+impl FnRunner<fn(&[String], &Path, &Path) -> Result<()>> {
+    /// A runner that only records the commands.
+    pub fn quiet() -> Self {
+        Self::new(|_, _, _| Ok(()))
+    }
+}
+
+impl<F: Fn(&[String], &Path, &Path) -> Result<()>> Runner for FnRunner<F> {
+    fn run(&self, cmd: &[String], cfg: &Path, cwd: &Path, _dry_run: bool) -> Result<()> {
+        self.calls.borrow_mut().push(cmd.to_vec());
+        (self.f)(cmd, cfg, cwd)
+    }
+}
+
+/// The work of a fake plox: reverse the plugins of an openmw.cfg. The plugins `first` stay at the start.
+pub fn reverse_plugins(cfg: &Path, first: &[&str]) {
+    let text = fs::read_to_string(cfg).unwrap();
+    let (content, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with("content="));
+    let (first, others): (Vec<&str>, Vec<&str>) =
+        content.into_iter().partition(|l| first.iter().any(|f| l["content=".len()..].eq_ignore_ascii_case(f)));
+    let lines: Vec<&str> = rest.into_iter().chain(first).chain(others.into_iter().rev()).collect();
+    fs::write(cfg, lines.join("\n") + "\n").unwrap();
+}
+
+/// The JSON of a request body, for a fake `Http`. None for a body that is not JSON.
+pub fn json_body(body: &Body) -> Option<Value> {
+    match body {
+        Body::Bytes(bytes) => serde_json::from_slice(bytes).ok(),
+        _ => None,
+    }
+}
+
+/// Audio for the tests: a sine tone of 440 Hz.
+pub fn tone(rate: u32, seconds: f32, amplitude: f32) -> Pcm {
+    let count = (rate as f32 * seconds) as usize;
+    let step = 2.0 * std::f32::consts::PI * 440.0 / rate as f32;
+    Pcm { rate, samples: (0..count).map(|i| (i as f32 * step).sin() * amplitude).collect() }
 }
 
 pub type DownloadFn = Box<dyn Fn(&str, &Path)>;
