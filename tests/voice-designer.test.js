@@ -391,3 +391,26 @@ for (const [baseUrl, exposed] of [
     assert.equal(/no encryption/.test(page.$('tokenStatus').textContent), exposed);
   });
 }
+
+for (const rate of [8000, 12000, 16000, 24000, 48000]) {
+  test(`each effect is stable at ${rate} Hz`, () => {
+    const page = openPage();
+    const x = Float32Array.from({ length: rate }, (_, i) => 0.3 * Math.sin(1000 * i / rate) * Math.sin(3 * i / rate));
+    for (const [key, { run }] of Object.entries(page.FX_PRESETS)) {
+      const peak = run(x, rate).reduce((m, v) => Math.max(m, Math.abs(v)), 0); // NaN if a value is not a number
+      assert.ok(peak < 5, `${key}: peak ${peak}`);
+    }
+  });
+}
+
+for (const [rate, low] of [[12000, true], [16000, false]]) {
+  test(`${low ? 'gives' : 'gives no'} warning about an effect at ${rate} Hz`, async () => {
+    const page = openPage();
+    const data = wav(tone(1));
+    data.writeUInt32LE(rate, 24);
+    page.state.selected = { blob: blob(data), rate };
+    page.$('fxPreset').value = 'golem';
+    await page.updateEffect();
+    assert.equal(/has only 12000 Hz/.test(page.$('fxStatus').textContent), low);
+  });
+}

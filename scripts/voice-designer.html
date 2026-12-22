@@ -577,6 +577,7 @@ async function generate() {
   const clean = await cleanSample(await speech(body));
   const warnings = [...sampleWarnings(take), clean.warning].filter(Boolean);
   take.blob = clean.blob;
+  take.rate = clean.rate;
   const trimmed = clean.removed >= 0.1 ? ` ${clean.removed.toFixed(1)} s of silence removed.` : '';
   take.url = URL.createObjectURL(take.blob);
   take.duration = clean.duration ?? await audioDuration(take.url);
@@ -780,6 +781,7 @@ async function cleanSample(blob) {
     blob: new Blob([out], { type: 'audio/wav' }),
     removed: (frames - (end - start)) / fmt.rate,
     duration: (end - start) / fmt.rate,
+    rate: fmt.rate,
     warning: fmt.cut ? 'The WAV file is not complete: the end of the speech can be missing.' : null
   };
 }
@@ -818,7 +820,9 @@ function encodeWav(rate, x) {
 }
 
 // A second-order filter (RBJ audio EQ cookbook): lowpass, highpass, peaking (gain in dB) or highshelf.
+// Above the half of the sample rate, there is no sound to change, and the filter is not stable: skip it.
 function biquad(x, sr, type, f0, q, gainDb = 0) {
+  if (f0 >= 0.49 * sr) return x;
   const w = 2 * Math.PI * f0 / sr, cw = Math.cos(w), al = Math.sin(w) / (2 * q), A = 10 ** (gainDb / 40);
   let b0, b1, b2, a0, a1, a2;
   if (type === 'lowpass') [b0, b1, b2, a0, a1, a2] = [(1 - cw) / 2, 1 - cw, (1 - cw) / 2, 1 + al, -2 * cw, 1 - al];
@@ -1069,6 +1073,9 @@ async function applyEffect(blob, key) {
 const FX_HINT = 'The effect changes the selected sample before the export and before "Save profile". mwpipe then '
   + 'clones the changed voice. Low effects survive cloning best.';
 
+// The highest filter of the presets is at 7000 Hz. Below this sample rate, an effect has filters that do nothing.
+const FX_MIN_RATE = 16000;
+
 // The sample for the export and the profile: the selected sample, with the selected effect.
 async function outputSample(t) {
   const key = $('fxPreset').value;
@@ -1094,7 +1101,9 @@ async function updateEffect() {
   await outputSample(t);
   $('fxAudio').src = state.fx.url;
   $('fxAudio').hidden = false;
-  setStatus($('fxStatus'), `The effect "${key}" is applied. The export and "Save profile" use the changed sample.`, 'ok');
+  const low = t.rate < FX_MIN_RATE;
+  setStatus($('fxStatus'), `The effect "${key}" is applied. The export and "Save profile" use the changed sample.`
+    + (low ? ` Warning: the sample has only ${t.rate} Hz. The effect can be weaker than its description.` : ''), low ? 'warn' : 'ok');
 }
 
 function renderTakes() {
