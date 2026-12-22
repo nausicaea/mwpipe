@@ -58,6 +58,10 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
 - `voices preview` escapes the texts and names from plugins in its `index.html`. Its file names have only ASCII
   letters, digits, `-` and `_`. It removes files only from a folder that has a page of `voices preview`.
 
+- `scripts/voice-designer.html` puts names, texts and server answers into the page only as text. Its Content Security
+  Policy permits no file from the network. The page sends its token only to the server that the user enters, and
+  removes a used token if the user enters a different server. The browser keeps the token only if the user selects this.
+
 ### Container and image
 
 - The container runs as your user. With rootful Docker, `mwpipe.sh` uses your UID and GID. With rootless Docker or

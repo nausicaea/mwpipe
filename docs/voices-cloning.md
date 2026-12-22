@@ -127,7 +127,9 @@ character that has voice files.
 4. For each voice: write a description, generate samples, and select the best sample. Then export it. The
    page writes `<name>.wav` (the sample) and `<name>.txt` (the sample text) into the folder that you select
    (Chrome and Edge), or downloads them. `<name>` is the voice name in lower case, with `-` for each
-   character that is not a letter, a digit or `_`: `t_val_imga-m.wav` for `t_val_imga/m`.
+   character that is not a letter, a digit or `_`: `t_val_imga-m.wav` for `t_val_imga/m`. The page
+   asks you before it exports a sample that you made for a different voice. It does not export a voice if a different
+   voice of the list has the same file name.
 5. Put the files in `./designed-voices` next to `mwpipe.sh` (set `DESIGNED_VOICES_DIR` in `.env` for a
    different folder), and run the voices step again.
 
@@ -155,4 +157,5 @@ if a file name is not a race and sex or an actor ID of the load order, if the `.
   The page saves the profile without a language, as mwpipe does. "Test" sends no language: if you set
   [`language`](voices-guide.md#language) in `voices.toml`, the lines of mwpipe can sound different.
 
-The page removes the silence at the start and at the end of each sample.
+The page removes the silence at the start and at the end of each sample. It refuses an answer of the server that is not
+a WAV file, that is damaged, or that contains only silence. It waits at most 10 minutes for a sample.

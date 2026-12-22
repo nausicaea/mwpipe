@@ -39,3 +39,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files, and encode them one time with LAME | Accepted (open question answered by ADR-0021) |
 | [0020](0020-report-on-stdout.md) | Write the reports on stdout (as tables or JSON) and the log on stderr | Accepted |
 | [0021](0021-third-party-licences.md) | Obey the licences of the software in the images, and publish its source code | Accepted |
+| [0022](0022-test-the-voice-designer-with-node.md) | Keep the voice designer in one HTML file, and test it with Node.js | Proposed |

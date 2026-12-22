@@ -62,6 +62,7 @@ A module belongs to a flow or is shared. A shared module does not use a module o
 | `tests.rs` in a module folder | The unit tests of that module. |
 | `tests/architecture.rs` | The rules for the dependencies between the modules. |
 | `tests/scripts.rs` | Tests for `mwpipe.sh`, `docker/`, `scripts/`, `compose.yaml`, the `Dockerfile` and the workflows. |
+| `tests/voice-designer.test.js` | Tests for `scripts/voice-designer.html`. `tests/scripts.rs` starts them in a container with the image of `docker/node/Dockerfile` ([ADR-0022](adr/0022-test-the-voice-designer-with-node.md)). |
 | `Dockerfile`, `docker/*.sh`, `docker/third-party.py` | The program image, and the image with the source code and the licences of its contents ([ADR-0021](adr/0021-third-party-licences.md)). |
 | `docker/localai/` | The LocalAI image for a rented GPU: the guard script ([ADR-0015](adr/0015-localai-admin-guard.md)), the pinned TTS model and its backend ([ADR-0016](adr/0016-pinned-localai-model.md)). |
 | `scripts/` | Python scripts for the user on the host: the cost of the voices (`voices-cost.py`), a LocalAI pod on RunPod (`runpod-localai.py`), the designed voices (`import-voicedesign-models.py`, `voice-designer.html`). |

@@ -11,9 +11,11 @@ mwpipe is a Rust program. It runs in Docker. Start here:
 
 1. Install [rustup](https://rustup.rs/). The file `rust-toolchain.toml` gives the Rust version. `rustup`
    installs it automatically at the first `cargo` command.
-2. Install Docker (or Podman) with Compose. You need it to build the image and to test the complete
-   pipeline.
-3. Install the Git hooks. They check the commit messages:
+2. Install Docker (or Podman) with Compose. You need it to build the image, to test the complete
+   pipeline and to do the tests of the voice designer. With Podman, make the command `docker` available
+   (`podman-docker`).
+3. Install Python 3.9 or later. The tests of the scripts use it, without packages.
+4. Install the Git hooks. They check the commit messages:
 
    ```bash
    pipx run pre-commit install --hook-type commit-msg --hook-type pre-push
@@ -62,7 +64,7 @@ compiled dependencies in a BuildKit cache. `docker builder prune` deletes this c
    cargo clippy --all-targets --locked -- -D warnings
    ```
 
-3. Do the tests. They do not use the network:
+3. Do the tests. Docker must run. The tests do not use the network, but the first run pulls the image of Node.js:
 
    ```bash
    cargo test --locked
@@ -102,13 +104,16 @@ Security (the design is in [SECURITY.md](SECURITY.md)):
 Code and tests:
 
 - Add tests for each change. Add a test for each security control.
-- Tests do not use the network. Use `FakeClient` or a fake `Http`.
+- Tests do not use the network (only the pull of the pinned image of Node.js). Use `FakeClient` or a fake `Http`.
 - Write a test that checks one function with several inputs as an rstest table: `#[rstest]` with `#[case]`
   (or `#[values]`). Use the fixture `testutil::dir` for a temporary directory.
 - Add a rule to `tests/architecture.rs` when you add a module boundary.
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
 - Write the scripts in `scripts/` in Python 3.9 or later with the standard library only. macOS has Python 3.9
   with the Xcode Command Line Tools. `tests/scripts.rs` checks the syntax for Python 3.9.
+- Keep the voice designer in one HTML file without packages. Test its functions in `tests/voice-designer.test.js`
+  ([ADR-0022](docs/adr/0022-test-the-voice-designer-with-node.md)). If you have Node.js, you can also start them
+  directly: `node --test tests/voice-designer.test.js`.
 
 Licences (the reasons are in [ADR-0021](docs/adr/0021-third-party-licences.md)):
 
