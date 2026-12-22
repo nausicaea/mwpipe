@@ -157,7 +157,7 @@ fn known_collection_name(settings: &Settings, client: &dyn Nexus, game: &str, re
     let Some(name) = name else {
         bail!(
             "Cannot find the name of collection {reference:?}. Use --name one time. mwpipe then remembers it. \
-             (--collection-id takes the numeric id.)"
+             Or give the slug or the URL of the collection to --collection."
         );
     };
     log::info!("collection {reference} is named {name:?}");
@@ -249,7 +249,7 @@ pub struct BuildResult {
     pub url: Option<String>,
 }
 
-/// The name of the collection, and the numeric ID of an existing collection (from --name and --collection-id).
+/// The name of the collection, and the numeric ID of an existing collection (from --name and --collection).
 fn name_and_id(
     settings: &Settings,
     client: &dyn Nexus,
@@ -269,7 +269,7 @@ fn name_and_id(
         name = Some(known_collection_name(settings, client, game, id)?);
     }
     let Some(name) = name else {
-        bail!("Use --name (or --collection-id, to use the name of an existing collection).");
+        bail!("Use --name (or --collection, to use the name of an existing collection).");
     };
     let length = name.chars().count();
     if !(NAME_LIMITS.0..=NAME_LIMITS.1).contains(&length) {

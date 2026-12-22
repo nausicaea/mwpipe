@@ -42,10 +42,21 @@ pub struct Response {
     pub body: Box<dyn Read + Send>,
 }
 
+/// The largest answer of an API. The files of `download` have their own limit.
+const MAX_ANSWER: u64 = 64 << 20;
+
 impl Response {
-    pub fn read_all(mut self) -> Result<Vec<u8>> {
+    /// The full body of an API answer. Stop if it is larger than `MAX_ANSWER`.
+    pub fn read_all(self) -> Result<Vec<u8>> {
+        self.read_up_to(MAX_ANSWER)
+    }
+
+    pub(super) fn read_up_to(self, limit: u64) -> Result<Vec<u8>> {
         let mut out = Vec::new();
-        self.body.read_to_end(&mut out)?;
+        self.body.take(limit + 1).read_to_end(&mut out)?;
+        if out.len() as u64 > limit {
+            bail!("the answer of the server is larger than {} MiB", limit >> 20);
+        }
         Ok(out)
     }
 }

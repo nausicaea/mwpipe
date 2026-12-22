@@ -77,8 +77,7 @@ impl DownloadCache {
         self.md5_index = None; // pick up the new file on the next lookup
     }
 
-    /// MD5 with a (size, mtime) cache.
-    // The cache file stores mtime as a float (the Python format). The same file gives the same float.
+    /// The MD5 of a file. The cache file has the MD5 of each file whose size and modification time did not change.
     pub fn md5(&mut self, path: &Path) -> Result<String> {
         let cache = match &mut self.md5_cache {
             Some(cache) => cache,
