@@ -221,9 +221,9 @@ enum VoicesCommand {
         /// the ZIP file to read, or - for stdin
         file: String,
     },
-    /// set the peak of the files in the cache to -1 dBFS (as the files that 'voices generate' makes now), then
-    /// copy the changed files to GeneratedVoices/ again. Use it one time for the files of mwpipe 1.19 and
-    /// earlier. This command does not use a TTS service
+    /// change the files in the cache as 'voices generate' changes the files that it makes now: remove a short, quiet
+    /// sound before the speech, and set the peak to -1 dBFS. Then copy the changed files to GeneratedVoices/ again.
+    /// Use it one time for the files of mwpipe 1.19 and earlier. This command does not use a TTS service
     Normalize,
     /// make the files of one line or one character, and write them with an index.html to the folder
     /// VOICE_PREVIEW_DIR (default: ./voice-preview). This command replaces the contents of the folder. It does not

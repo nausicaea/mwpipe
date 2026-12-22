@@ -121,7 +121,7 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
 | `voices` (`voices generate`) | Make the files. |
 | `voices preview` | [Listen to one line or one character](#listen-to-one-line-or-one-character). |
 | `voices export`, `voices import` | [Move the voices to another computer](#move-the-voices-to-another-computer). |
-| `voices normalize` | [Set the peak](#normalize-old-files) of the files of mwpipe 1.19 and earlier. |
+| `voices normalize` | [Correct the start and the peak](#normalize-old-files) of the files of mwpipe 1.19 and earlier. |
 | `voices purge-profiles` | [Remove the LocalAI voice profiles](voices-cloning.md#how-the-server-gets-the-clip). |
 
 These options are useful with `voices`: `--dry-run` (make nothing), `--progress` (a progress bar, only on a terminal),
@@ -354,19 +354,24 @@ the log tells you this. These files have two MP3 encodings: use a server that ca
 the server sends a format that is not WAV or MP3. For the details, see
 [ADR-0019](adr/0019-voices-peak-normalization.md).
 
+Some models make a short muttering before the speech, for example OmniVoice on audio.cpp. The step removes a sound at the
+start of a line if it has at most 0.4 s, is at least 15 dB quieter than the speech, and has at least 0.2 s of silence
+after it ([ADR-0025](adr/0025-remove-a-sound-before-the-speech.md)). The log shows the number of these texts. If a line has
+no first word, start mwpipe with `--verbose`: then the log shows each text and the removed time.
+
 ### Normalize old files
 
 mwpipe 1.18 and earlier did not change the level of the files. In mwpipe 1.19, the peak of approximately one file in
-five was 0.5 to 1 dB too low. The step does not change the files that are in the cache already. To give them the new
-level, use `voices normalize` one time. It does not use the TTS server:
+five was 0.5 to 1 dB too low, and a muttering before the speech stayed. The step does not change the files that are in the
+cache already. To correct them, use `voices normalize` one time. It does not use the TTS server:
 
 ```sh
-./mwpipe.sh --dry-run voices normalize   # count the files that need a new gain, write nothing
+./mwpipe.sh --dry-run voices normalize   # count the files that need a change, write nothing
 ./mwpipe.sh voices normalize
 ```
 
 Each changed file gets a second MP3 encoding, thus it loses a small quantity of quality. Listen to some files before and
-after. A file with the correct level, or that is silence, stays as it is. Thus a second run changes nothing. For the
+after. A correct file stays as it is. Thus a second run changes nothing. For the
 best quality, remove the directory `voices/` in the cache instead: then the step sends all lines to the server again.
 
 ## Models and speed
@@ -552,7 +557,7 @@ import removes the files that the plan no longer has, as the voices step does.
 | 1.19 and older | The example `voices.toml` uses the [TTS server of `compose.yaml`](#the-tts-server-of-composeyaml), not LocalAI. If you use LocalAI, keep `endpoint`, `model` and `[cloning]` of your file. A different `model` makes all files again. |
 | 1.18 and older | The first run makes some lines again: the lines with stage directions, a player name between two commas, or a wrong "a" or "an". It removes the files of the lines without words. |
 | 1.18 and older | The defaults of `reference_seconds` (12) and `unique_min_seconds` (10) are now 6. If `voices.toml` does not set `reference_seconds`, the step makes all files of the voice `original` again. To keep the old files and characters, set the old values. |
-| 1.19 and older | The files in the cache keep their old level. See [Normalize old files](#normalize-old-files). |
+| 1.19 and older | The files in the cache keep their old level, and a muttering before the speech. See [Normalize old files](#normalize-old-files). |
 | 1.11 and older | The next `run`, `voices` or `voices import` adds `.voices` to the names of the directories in `GeneratedVoices/`, and changes the `data=` entries. |
 | 1.8 and older | The first run moves the files from `GeneratedVoices/` into the directories of the sources. |
 | 1.6 and older | `run --voices`, `run --steps voices`, `export-voices` and `import-voices` are deprecated. They still work, but a later version removes them. |

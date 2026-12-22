@@ -333,6 +333,13 @@ pub fn run_jobs(
     samples.extend(more);
     let servers = backends.iter().map(|b| b.server.name.clone()).collect();
     let rate = Rate::measure(&samples, start.elapsed().as_secs_f64(), &cfg.tts.model, servers);
+    let cut = tts.take_cut();
+    if cut > 0 {
+        log::info!(
+            "voices: removed a short, quiet sound before the speech from {cut} texts. With --verbose, the log shows \
+             these texts."
+        );
+    }
     let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
     for (job, err) in &failed {
         by_error.entry(err.as_str()).or_default().push(job);
@@ -370,6 +377,15 @@ mod tests {
         let backends = [Backend { server: first(), speakers }];
         run_jobs(&job_voice, &cfg(), dir.path(), &tts, &backends).unwrap();
         assert_eq!(tts.calls.lock().unwrap()[0].0, "localai://voice-profiles/1");
+    }
+
+    #[rstest]
+    fn the_log_shows_the_number_of_removed_sounds(dir: TempDir, #[values(0, 2)] cut: usize) {
+        let tts = FakeTts { cut, ..FakeTts::default() };
+        let list = jobs(&[job("1", "a")]);
+        let (result, logs) = crate::util::capture_logs(|| run_jobs(&list, &cfg(), dir.path(), &tts, &one()));
+        result.unwrap();
+        assert_eq!(logs.iter().any(|(_, line)| line.contains("before the speech from 2 texts")), cut == 2, "{logs:?}");
     }
 
     /// Two servers: "tts" (the first server of `cfg`) and "b". Each server has its own profile of the voice "v".

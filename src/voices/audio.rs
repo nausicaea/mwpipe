@@ -1,5 +1,5 @@
-//! Audio: decode MP3 and WAV, make mono, change the sample rate, and write WAV (the reference clips). Set the peak
-//! and encode MP3 with LAME (the generated lines, ADR-0019).
+//! Audio: decode MP3 and WAV, make mono, change the sample rate, and write WAV (the reference clips). Remove an
+//! unwanted sound at the start, set the peak and encode MP3 with LAME (the generated lines, ADR-0019 and ADR-0025).
 
 use std::io::Cursor;
 
@@ -27,6 +27,18 @@ pub const PEAK_DBFS: f32 = -1.0;
 const SILENCE: f32 = 0.001;
 /// A peak this near to `PEAK_DBFS` (in dB) needs no new gain: see `needs_gain`.
 const TOLERANCE_DB: f32 = 0.5;
+/// The length of the windows in which `cut_unwanted_start` measures the level, in windows for each second.
+const WINDOWS_PER_SECOND: usize = 100;
+/// Below this level (−60 dBFS), a window is silence.
+const QUIET: f32 = 0.001;
+/// An unwanted sound at the start of a line has at most this many windows (0.4 s).
+const MAX_SOUND: usize = 40;
+/// An unwanted sound is this much quieter than the loudest window of the line, in dB.
+const SOUND_BELOW_DB: f32 = 15.0;
+/// After an unwanted sound, there are at least this many windows of silence (0.2 s).
+const MIN_PAUSE: usize = 20;
+/// The silence that stays before the speech, in windows (0.1 s).
+const KEPT_PAUSE: usize = 10;
 /// LAME multiplies all samples by this factor at 64 kbps (`abr_switch_map` in its `presets.c`), and the crate has no
 /// function to change it. `encode_mp3` divides the samples by it, thus the encoding keeps the level.
 const LAME_SCALE: f32 = 0.95;
@@ -156,6 +168,35 @@ fn amplify(pcm: &mut Pcm, gain_db: f32) {
     pcm.samples.iter_mut().for_each(|s| *s *= gain);
 }
 
+/// Remove an unwanted sound at the start of a generated line (ADR-0025), and the silence after it. Return the seconds
+/// that it removed, or None if the line has no such sound.
+///
+/// OmniVoice on audio.cpp makes a short, quiet muttering before the speech. A sound is unwanted if it is short
+/// (`MAX_SOUND`) and quiet (`SOUND_BELOW_DB`), and if silence follows (`MIN_PAUSE`).
+pub fn cut_unwanted_start(pcm: &mut Pcm) -> Option<f32> {
+    let window = (pcm.rate as usize / WINDOWS_PER_SECOND).max(1);
+    let level = |w: &[f32]| (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt();
+    let levels: Vec<f32> = pcm.samples.chunks(window).map(level).collect();
+    let limit = levels.iter().copied().fold(0f32, f32::max) * 10f32.powf(-SOUND_BELOW_DB / 20.0);
+    let next_sound = |from: usize| (from..levels.len()).find(|&i| levels[i] >= QUIET);
+    let (mut speech, mut cut) = (next_sound(0)?, None);
+    // a sound stops at the first pause of `MIN_PAUSE` windows
+    let sound_end =
+        |from: usize| (from..levels.len()).find(|&i| next_sound(i).is_none_or(|next| next - i >= MIN_PAUSE));
+    // more than one sound can come before the speech
+    while let Some(end) = sound_end(speech)
+        && let Some(next) = next_sound(end) // the last sound of the line stays
+        && end - speech <= MAX_SOUND
+        && levels[speech..end].iter().all(|&l| l <= limit)
+    {
+        speech = next;
+        cut = Some((next - KEPT_PAUSE) * window);
+    }
+    let cut = cut?;
+    pcm.samples.drain(..cut);
+    Some(cut as f32 / pcm.rate as f32)
+}
+
 /// The sample rate of the MP3 file for audio at `rate`: the same rate if MP3 has it, else the next lower MP3 rate.
 fn mp3_rate(rate: u32) -> u32 {
     MP3_RATES.into_iter().find(|&r| r <= rate).unwrap_or(8_000)
@@ -214,10 +255,12 @@ pub fn encode_at_peak(mut pcm: Pcm) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, and encode it with
-/// `encode_at_peak`.
-pub fn encode_line(data: &[u8]) -> Result<Vec<u8>> {
-    encode_at_peak(decode_line(data)?)
+/// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, remove an unwanted sound at
+/// the start, and encode it with `encode_at_peak`. Also return the seconds that `cut_unwanted_start` removed.
+pub fn encode_line(data: &[u8]) -> Result<(Vec<u8>, Option<f32>)> {
+    let mut pcm = decode_line(data)?;
+    let cut = cut_unwanted_start(&mut pcm);
+    Ok((encode_at_peak(pcm)?, cut))
 }
 
 /// A 16-bit PCM mono WAV file.
@@ -310,6 +353,39 @@ pub(crate) mod tests {
         normalize(&mut pcm);
         assert!((peak(&pcm.samples) - expected).abs() < 1e-3, "{:?}", pcm.samples);
         assert!((pcm.samples[1] + pcm.samples[0] / 2.0).abs() < 1e-6 && pcm.samples[2] == 0.0);
+    }
+
+    /// Audio of parts: (seconds, amplitude) of a tone; the amplitude 0 is silence.
+    pub fn parts(rate: u32, list: &[(f32, f32)]) -> Pcm {
+        Pcm { rate, samples: list.iter().flat_map(|&(seconds, a)| tone(rate, seconds, a).samples).collect() }
+    }
+
+    /// The levels of the first case are from real files. `expected`: the seconds that go away.
+    #[rstest]
+    #[case::muttering(&[(0.15, 0.0), (0.2, 0.02), (0.4, 0.0), (1.0, 0.4)], Some(0.65))]
+    #[case::two_sounds(&[(0.2, 0.02), (0.3, 0.0), (0.2, 0.01), (0.3, 0.0), (1.0, 0.4)], Some(0.9))]
+    #[case::a_break_in_the_sound(&[(0.1, 0.02), (0.1, 0.0), (0.1, 0.02), (0.3, 0.0), (1.0, 0.4)], Some(0.5))]
+    #[case::no_sound(&[(0.2, 0.0), (1.0, 0.4)], None)]
+    #[case::a_loud_short_word(&[(0.2, 0.2), (0.4, 0.0), (1.0, 0.4)], None)]
+    #[case::a_long_quiet_word(&[(0.6, 0.02), (0.4, 0.0), (1.0, 0.4)], None)]
+    #[case::no_pause(&[(0.2, 0.02), (0.1, 0.0), (1.0, 0.4)], None)]
+    #[case::only_one_sound(&[(0.2, 0.02), (0.5, 0.0)], None)]
+    #[case::a_quiet_end(&[(1.0, 0.4), (0.4, 0.0), (0.2, 0.02)], None)]
+    #[case::silence(&[(1.0, 0.0)], None)]
+    #[case::empty(&[], None)]
+    fn cuts_only_a_short_quiet_sound_before_a_pause(
+        #[case] list: &[(f32, f32)],
+        #[case] expected: Option<f32>,
+        #[values(8_000, 24_000, 44_100)] rate: u32,
+    ) {
+        let source = parts(rate, list);
+        let mut pcm = source.clone();
+        let cut = cut_unwanted_start(&mut pcm);
+        assert_eq!(cut.is_some(), expected.is_some(), "{cut:?}");
+        assert!((cut.unwrap_or(0.0) - expected.unwrap_or(0.0)).abs() < 0.021, "{cut:?}");
+        assert!(source.samples.ends_with(&pcm.samples));
+        // a second time changes nothing
+        assert_eq!(cut_unwanted_start(&mut pcm), None);
     }
 
     #[rstest]
@@ -406,7 +482,7 @@ pub(crate) mod tests {
     #[case::loud_wav(wav(&tone(RATE, 0.5, 1.0)), RATE)]
     #[case::mp3(TONE.to_vec(), 22_050)]
     fn encode_line_sets_the_peak(#[case] data: Vec<u8>, #[case] rate: u32) {
-        let pcm = decode_mp3(&encode_line(&data).unwrap()).unwrap();
+        let pcm = decode_mp3(&encode_line(&data).unwrap().0).unwrap();
         assert_eq!(pcm.rate, rate);
         assert!((0.85..0.95).contains(&peak(&pcm.samples)), "{}", peak(&pcm.samples));
     }

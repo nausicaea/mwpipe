@@ -1,5 +1,5 @@
-//! `voices normalize`: give the files that are in the cache the peak of ADR-0019 one time. The files that the
-//! step made before ADR-0019 keep the level of the server. This command sets their peak without the TTS server.
+//! `voices normalize`: change the files that are in the cache as `audio::encode_line` changes the new files: remove an
+//! unwanted sound at the start (ADR-0025), and set the peak (ADR-0019). This command does not use the TTS server.
 
 use std::collections::HashSet;
 use std::fs;
@@ -9,15 +9,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::util::{Context, Result, file_name, sorted_dir, write_atomic};
 
-use super::audio::{self, decode_line, encode_at_peak, needs_gain};
+use super::audio::{self, cut_unwanted_start, decode_line, encode_at_peak, needs_gain};
 use super::cache::is_cache_name;
 
 /// The result of `normalize_cache`.
 #[derive(Debug, Default)]
 pub struct Normalized {
-    /// The cache keys of the files with a new gain (or, with `dry_run`, the files that need it).
+    /// The cache keys of the changed files (or, with `dry_run`, the files that need a change).
     pub changed: HashSet<String>,
-    /// The number of files that have the peak already, or that are silence.
+    /// The number of the changed files that had an unwanted sound at the start.
+    pub cut: usize,
+    /// The number of files that need no change.
     pub kept: usize,
     /// The files that the command cannot decode or write: (file name, error). They stay as they are.
     pub failed: Vec<(String, String)>,
@@ -25,24 +27,25 @@ pub struct Normalized {
 
 /// What `normalize_file` did with one file.
 enum Outcome {
-    Changed,
+    Changed { cut: bool },
     Kept,
 }
 
-/// Set the peak of one cache file to `audio::PEAK_DBFS`, if it needs a new gain (`audio::needs_gain`).
+/// Remove an unwanted sound at the start of one cache file, and set its peak, if the file needs it.
 fn normalize_file(path: &Path, dry_run: bool) -> Result<Outcome> {
-    let pcm = decode_line(&fs::read(path).ctx(path)?)?;
-    if !needs_gain(audio::peak(&pcm.samples)) {
+    let mut pcm = decode_line(&fs::read(path).ctx(path)?)?;
+    let cut = cut_unwanted_start(&mut pcm).is_some();
+    if !cut && !needs_gain(audio::peak(&pcm.samples)) {
         return Ok(Outcome::Kept);
     }
     if !dry_run {
         write_atomic(path, &encode_at_peak(pcm)?)?;
     }
-    Ok(Outcome::Changed)
+    Ok(Outcome::Changed { cut })
 }
 
-/// Set the peak of each file in `cache` to `audio::PEAK_DBFS`, with one thread for each CPU. A file that has
-/// the peak already stays as it is, thus a second run changes nothing. `dry_run`: write nothing.
+/// Change each file in `cache` that needs it (`normalize_file`), with one thread for each CPU. The other files stay
+/// as they are, thus a second run changes nothing. `dry_run`: write nothing.
 pub fn normalize_cache(cache: &Path, dry_run: bool) -> Result<Normalized> {
     let files: Vec<PathBuf> = if cache.is_dir() {
         sorted_dir(cache).into_iter().filter(|path| is_cache_name(&file_name(path))).collect()
@@ -60,7 +63,8 @@ pub fn normalize_cache(cache: &Path, dry_run: bool) -> Result<Normalized> {
                     let outcome = normalize_file(path, dry_run);
                     let mut result = result.lock().unwrap();
                     match outcome {
-                        Ok(Outcome::Changed) => {
+                        Ok(Outcome::Changed { cut }) => {
+                            result.cut += usize::from(cut);
                             result.changed.insert(name.trim_end_matches(".mp3").to_string());
                         }
                         Ok(Outcome::Kept) => result.kept += 1,
@@ -84,6 +88,7 @@ pub fn normalize_cache(cache: &Path, dry_run: bool) -> Result<Normalized> {
 mod tests {
     use super::*;
     use crate::testutil::{dir, tone, touch};
+    use crate::voices::audio::tests::parts;
     use crate::voices::audio::{decode_mp3, encode_mp3, peak};
     use crate::voices::test_fixtures::key;
     use rstest::rstest;
@@ -123,6 +128,20 @@ mod tests {
             let again = normalize_cache(cache, false).unwrap();
             assert!(again.changed.is_empty() && again.kept == 3, "{again:?}");
         }
+    }
+
+    /// A file with the correct peak and an unwanted sound at the start becomes shorter, one time.
+    #[rstest]
+    fn normalize_cache_removes_an_unwanted_start(dir: TempDir) {
+        let path = dir.path().join(format!("{}.mp3", key('a')));
+        let source = parts(24_000, &[(0.2, 0.02), (0.4, 0.0), (1.0, 0.891)]);
+        touch(&path, &encode_mp3(&source).unwrap());
+        for (dry_run, changed) in [(true, 1), (false, 1), (false, 0)] {
+            let result = normalize_cache(dir.path(), dry_run).unwrap();
+            assert_eq!((result.changed.len(), result.cut), (changed, changed), "dry_run {dry_run}");
+        }
+        let seconds = decode_mp3(&fs::read(&path).unwrap()).unwrap().seconds();
+        assert!((1.0..1.3).contains(&seconds), "{seconds}");
     }
 
     #[rstest]
