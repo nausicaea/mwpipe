@@ -412,26 +412,43 @@ mod tests {
         read_api_key_from(key_file, &env, secret, from_stdin, &mut stdin.as_bytes(), tty)
     }
 
+    /// The key sources of one case. A text is the content of the source.
+    #[derive(Default)]
+    struct Sources {
+        file: Option<&'static str>,
+        env_file: Option<&'static str>,
+        secret: Option<&'static str>,
+        env: Option<&'static str>,
+        stdin: Option<&'static str>,
+    }
+
     #[rstest]
-    fn key_sources_in_order(dir: TempDir) {
-        let t = dir.path();
-        let none = t.join("no-secret");
-        let from_env = ("NEXUS_API_KEY", "from-env".to_string());
-        let file = touch(&t.join("k"), b"from-file\n");
-        assert_eq!(key(Some(&file), std::slice::from_ref(&from_env), &none, "", false, false).unwrap(), "from-file");
-        assert_eq!(key(None, std::slice::from_ref(&from_env), &none, "", false, false).unwrap(), "from-env");
-        let secret = touch(&t.join("secret"), b"from-secret");
-        assert_eq!(key(None, std::slice::from_ref(&from_env), &secret, "", false, false).unwrap(), "from-secret");
-        let env_file = touch(&t.join("envfile"), b"from-env-file");
-        let vars = [from_env.clone(), ("NEXUS_API_KEY_FILE", env_file.display().to_string())];
-        assert_eq!(key(None, &vars, &secret, "", false, false).unwrap(), "from-env-file");
-        let empty = touch(&t.join("empty"), b"\n");
-        assert_eq!(key(Some(&empty), &[from_env], &none, "", false, false).unwrap(), "from-env");
-        assert_eq!(key(None, &[], &none, "from-stdin\nsecond line\n", true, false).unwrap(), "from-stdin");
-        let bad = touch(&t.join("bad"), b"two words");
-        assert!(key(Some(&bad), &[], &none, "", false, false).is_err());
-        let err = key(None, &[], &none, "", false, false).unwrap_err();
-        assert!(err.to_string().contains("No Nexus API key"));
+    #[case::file_is_first(Sources { file: Some("a\n"), env_file: Some("b"), secret: Some("c"), env: Some("d"), ..Sources::default() }, Ok("a"))]
+    #[case::env_file_is_second(Sources { env_file: Some("b"), secret: Some("c"), env: Some("d"), ..Sources::default() }, Ok("b"))]
+    #[case::secret_is_third(Sources { secret: Some("c"), env: Some("d"), ..Sources::default() }, Ok("c"))]
+    #[case::env_is_fourth(Sources { env: Some("d"), ..Sources::default() }, Ok("d"))]
+    #[case::empty_file_is_ignored(Sources { file: Some("\n"), env: Some("d"), ..Sources::default() }, Ok("d"))]
+    #[case::first_line_of_stdin(Sources { stdin: Some("e\nsecond line\n"), ..Sources::default() }, Ok("e"))]
+    #[case::two_words(Sources { file: Some("two words"), ..Sources::default() }, Err("is empty or has whitespace"))]
+    #[case::no_source(Sources::default(), Err("No Nexus API key"))]
+    fn key_sources_in_order(dir: TempDir, #[case] sources: Sources, #[case] expected: std::result::Result<&str, &str>) {
+        let write = |name: &str, text: Option<&str>| text.map(|t| touch(&dir.path().join(name), t.as_bytes()));
+        let file = write("file", sources.file);
+        let env_file = write("env-file", sources.env_file);
+        let secret = write("secret", sources.secret).unwrap_or_else(|| dir.path().join("no-secret"));
+        let vars: Vec<(&str, String)> = [
+            sources.env.map(|key| ("NEXUS_API_KEY", key.to_string())),
+            env_file.map(|path| ("NEXUS_API_KEY_FILE", path.display().to_string())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let stdin = sources.stdin.unwrap_or_default();
+        match (key(file.as_deref(), &vars, &secret, stdin, sources.stdin.is_some(), false), expected) {
+            (Ok(key), Ok(expected)) => assert_eq!(key, expected),
+            (Err(err), Err(message)) => assert!(err.to_string().contains(message), "{err}"),
+            (other, _) => panic!("unexpected result {other:?}"),
+        }
     }
 
     #[rstest]

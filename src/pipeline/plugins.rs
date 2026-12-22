@@ -184,30 +184,19 @@ pub(crate) mod tests {
         assert_eq!(found.into_iter().collect::<Vec<_>>(), vec![("same.esp".to_string(), second)]);
     }
 
+    fn cell() -> Vec<u8> {
+        record(b"CELL", &[(b"NAME", b"\0"), (b"DATA", &[0u8; 12])])
+    }
+
     #[rstest]
-    fn groundcover_detection(dir: TempDir) {
-        let cell = record(b"CELL", &[(b"NAME", b"\0"), (b"DATA", &[0u8; 12])]);
-        let gmst = record(b"GMST", &[(b"NAME", b"x\0")]);
-        let cut = stat("g", "grass\\g.nif");
-        let cases: Vec<(&str, Vec<u8>, bool)> = vec![
-            (
-                "Grass.esp",
-                cat(&[tes3(&[]), stat("rem_g1", "grass\\Rem\\g1.nif"), cell.clone(), stat("rem_g2", "Grass/g2.nif")]),
-                true,
-            ),
-            (
-                "Rock.esp",
-                cat(&[tes3(&[]), stat("rem_g1", "grass\\g1.nif"), stat("rock", "x\\rock.nif"), cell.clone()]),
-                false,
-            ),
-            ("Quest.esp", cat(&[tes3(&["Morrowind.esm"]), gmst, stat("g", "grass\\g.nif")]), false),
-            ("Cells.esp", cat(&[tes3(&[]), cell]), false),
-            ("Cut.esp", cat(&[tes3(&[]), cut[..cut.len() - 3].to_vec()]), false),
-            ("Lua.omwscripts", b"GLOBAL: x.lua".to_vec(), false),
-        ];
-        for (name, data, expected) in cases {
-            assert_eq!(is_groundcover_plugin(&touch(&dir.path().join(name), &data)), expected, "{name}");
-        }
+    #[case::only_grass("Grass.esp", cat(&[tes3(&[]), stat("rem_g1", "grass\\Rem\\g1.nif"), cell(), stat("rem_g2", "Grass/g2.nif")]), true)]
+    #[case::other_mesh("Rock.esp", cat(&[tes3(&[]), stat("rem_g1", "grass\\g1.nif"), stat("rock", "x\\rock.nif"), cell()]), false)]
+    #[case::other_record("Quest.esp", cat(&[tes3(&["Morrowind.esm"]), record(b"GMST", &[(b"NAME", b"x\0")]), stat("g", "grass\\g.nif")]), false)]
+    #[case::no_mesh("Cells.esp", cat(&[tes3(&[]), cell()]), false)]
+    #[case::cut_file("Cut.esp", { let mut data = cat(&[tes3(&[]), stat("g", "grass\\g.nif")]); data.truncate(data.len() - 3); data }, false)]
+    #[case::lua("Lua.omwscripts", b"GLOBAL: x.lua".to_vec(), false)]
+    fn groundcover_detection(dir: TempDir, #[case] name: &str, #[case] data: Vec<u8>, #[case] expected: bool) {
+        assert_eq!(is_groundcover_plugin(&touch(&dir.path().join(name), &data)), expected);
     }
 
     #[rstest]

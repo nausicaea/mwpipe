@@ -94,10 +94,11 @@ fn rglob(dir: &Path, ext: Option<&str>) -> Vec<String> {
     crate::util::walk_files(dir).iter().map(|p| file_name(p)).filter(|n| ext.is_none_or(|e| n.ends_with(e))).collect()
 }
 
-#[test]
-fn direct_names() {
-    assert_eq!(direct_name("https://gitlab.com/g/harvest-lights/-/package_files/5/download"), "harvest-lights");
-    assert_eq!(direct_name("https://example.org/files/Thing-1.2.zip"), "Thing-1.2");
+#[rstest]
+#[case::gitlab_package("https://gitlab.com/g/harvest-lights/-/package_files/5/download", "harvest-lights")]
+#[case::file("https://example.org/files/Thing-1.2.zip", "Thing-1.2")]
+fn direct_names(#[case] url: &str, #[case] expected: &str) {
+    assert_eq!(direct_name(url), expected);
 }
 
 #[rstest]
@@ -470,15 +471,15 @@ fn same_display_name_is_told_apart_and_long_lists_are_cut() {
     assert!(!hint.contains("..."));
 }
 
-#[test]
-fn no_hint_when_pinned_or_single_file() {
-    let files = hint_files();
-    let single = vec![files[0].clone(), files[3].clone(), files[4].clone()];
-    for (text, files) in
-        [("https://www.nexusmods.com/morrowind/mods/1?file_id=10\n", files.clone()), (MOD1, single), (MOD1, vec![])]
-    {
-        assert!(hints(text, files).is_empty(), "{text}");
-    }
+#[rstest]
+#[case::pinned("https://www.nexusmods.com/morrowind/mods/1?file_id=10\n", &[0, 1, 2, 3, 4])]
+#[case::one_file_that_is_not_old(MOD1, &[0, 3, 4])]
+#[case::no_files(MOD1, &[])]
+fn no_hint_when_pinned_or_single_file(#[case] text: &str, #[case] files: &[usize]) {
+    let all = hint_files();
+    assert_eq!(all.len(), 5);
+    let files = files.iter().map(|i| all[*i].clone()).collect();
+    assert_eq!(hints(text, files), [] as [String; 0]);
 }
 
 #[rstest]

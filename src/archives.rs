@@ -353,10 +353,11 @@ mod tests {
         assert!(err.to_string().contains("no extractor available"), "{err}");
     }
 
-    #[test]
-    fn p7zip_banner_is_detected() {
-        assert!(is_p7zip("7-Zip [64] 16.02 : Copyright (c) 1999-2016 Igor Pavlov\np7zip Version 16.02 (locale=C)"));
-        assert!(!is_p7zip("7-Zip (z) 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29"));
+    #[rstest]
+    #[case::p7zip("7-Zip [64] 16.02 : Copyright (c) 1999-2016 Igor Pavlov\np7zip Version 16.02 (locale=C)", true)]
+    #[case::official("7-Zip (z) 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29", false)]
+    fn p7zip_banner_is_detected(#[case] banner: &str, #[case] expected: bool) {
+        assert_eq!(is_p7zip(banner), expected);
     }
 
     #[rstest]

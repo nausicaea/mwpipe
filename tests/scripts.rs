@@ -240,13 +240,13 @@ fn detach_keeps_the_ids_and_the_container(#[case] flag: &str) {
     assert!(stderr(&output).contains("docker logs -f"));
 }
 
-#[test]
-fn rootless_docker_and_podman_use_container_root() {
-    for info in [r#"["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]"#, "true"] {
-        let w = Wrapper::new().with_env_file();
-        assert!(w.run(&["run"], &[("FAKE_INFO", info)]).status.success());
-        assert!(w.log_text().contains("PUID=0 PGID=0"), "{info}");
-    }
+#[rstest]
+#[case::docker(r#"["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]"#)]
+#[case::podman("true")]
+fn rootless_docker_and_podman_use_container_root(#[case] info: &str) {
+    let w = Wrapper::new().with_env_file();
+    assert!(w.run(&["run"], &[("FAKE_INFO", info)]).status.success());
+    assert!(w.log_text().contains("PUID=0 PGID=0"));
 }
 
 #[test]
