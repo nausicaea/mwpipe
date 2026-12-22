@@ -12,7 +12,7 @@ use crate::voices::cache::{Job, cached, needs_generation, pending};
 use crate::voices::cloning::{CONSENT_VAR, Cloner, Reference};
 use crate::voices::config::{ORIGINAL, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
-use crate::voices::generate::{Backend, Selection, Speakers, run_jobs, select};
+use crate::voices::generate::{Backend, RunResult, Selection, Speakers, run_jobs, select};
 use crate::voices::tts::Tts;
 
 /// The files to make, with the settings and the references that make them.
@@ -32,9 +32,9 @@ impl Inputs {
         estimate::report(reports, rate, &self.vcfg.tts.model, &todo);
     }
 
-    /// Make the missing audio with the servers that answer. Return the texts that failed. With more cloned
+    /// Make the missing audio with the servers that answer. With more cloned
     /// voices than `max_profiles` of `[cloning]`, make the lines in groups of voices, one group after the other.
-    pub fn generate(&self, services: Services) -> Result<(Vec<String>, Option<Rate>)> {
+    pub fn generate(&self, services: Services) -> Result<RunResult> {
         let Services { tts, cloner, consent } = services;
         if !needs_generation(&self.jobs, &self.cache) {
             return run_jobs(&self.jobs, &self.vcfg, &self.cache, tts, &[]);
@@ -71,11 +71,11 @@ impl Inputs {
             // the first group also makes the voices that are not cloned
             let jobs =
                 self.jobs_with(&selected, |voice| group.contains(&voice) || (n == 0 && !cloned.contains(&voice)));
-            let (group_failed, rate) = run_jobs(&jobs, &self.vcfg, &self.cache, tts, &backends)?;
-            failed.extend(group_failed);
-            rates.extend(rate);
+            let result = run_jobs(&jobs, &self.vcfg, &self.cache, tts, &backends)?;
+            failed.extend(result.failed);
+            rates.extend(result.rate);
         }
-        Ok((failed, Rate::combine(&rates)))
+        Ok(RunResult { failed, rate: Rate::combine(&rates) })
     }
 
     /// The texts that a run makes now.
