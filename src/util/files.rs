@@ -35,6 +35,23 @@ pub fn walk_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Make the directory of the file `path`, with the directories above it.
+pub fn create_parent(path: &Path) -> Result<()> {
+    match path.parent() {
+        Some(parent) => fs::create_dir_all(parent).ctx(parent),
+        None => Ok(()),
+    }
+}
+
+/// Write a file, and make its directory first. The data goes to a temporary file, which then gets the name `path`.
+/// Thus a stopped run leaves no damaged file.
+pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
+    create_parent(path)?;
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    fs::write(&tmp, data).ctx(&tmp)?;
+    fs::rename(&tmp, path).ctx(path)
+}
+
 /// Copy a directory tree into `dst`. Existing directories are merged and existing files are replaced.
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst).ctx(dst)?;
@@ -132,6 +149,15 @@ mod tests {
 
     use super::*;
     use crate::testutil::dir;
+
+    #[rstest]
+    fn write_atomic_makes_the_directory_and_replaces_the_file(dir: TempDir) {
+        let path = dir.path().join("a/b/file.txt");
+        write_atomic(&path, "old").unwrap();
+        write_atomic(&path, "new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(sorted_dir(path.parent().unwrap()), [path]); // no temporary file stays
+    }
 
     /// Root can write everything: then the checks cannot fail.
     fn root() -> bool {

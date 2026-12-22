@@ -103,45 +103,36 @@ pub enum Method {
 
 /// `[cloning]`: the voices that mwpipe clones from the voice files of the game (the voice "original").
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct CloningConfig {
-    #[serde(default)]
     pub method: Method,
     /// The length of a reference clip in seconds. In blind tests with OmniVoice HQ, 12 s and 20 s of the same
     /// clips sounded the same, and 12 s made each line about a third faster. A test with 6 s and 13.5 s gave
     /// approximately 1.2 s less for each line with 6 s, with a small loss of quality (ADR-0017).
-    #[serde(default = "default_reference_seconds")]
     pub reference_seconds: f32,
     /// Clone the voice of each character that has voice files of its own in the game.
-    #[serde(default = "yes")]
     pub unique_actors: bool,
     /// `unique_actors`: a character with a shorter reference clip gets the voice of its race and sex, because a
     /// clone of a short clip is weak. 0 is no minimum; a value above `reference_seconds` is `reference_seconds`.
     /// An entry "original" in `[actors]` has no minimum.
-    #[serde(default = "default_unique_min_seconds")]
     pub unique_min_seconds: f32,
     /// `directory`: the directory for the clips, as mwpipe sees it.
-    #[serde(default)]
     pub directory: Option<PathBuf>,
     /// `directory` and `inline`: the voice of the speech request. `{name}` is the name of the reference.
-    #[serde(default = "default_voice_template")]
     pub voice: String,
     /// `inline`: JSON fields of the speech request. `{audio_base64}` is the WAV clip, `{text}` its words and
     /// `{name}` the name of the reference.
-    #[serde(default)]
     pub fields: BTreeMap<String, String>,
     /// Hand-picked clips: reference name ("race/sex" or an actor ID) -> sound files of voiced lines of the game,
     /// relative to `Sound`. The reference is these files in this order; `reference_seconds` does not apply.
     /// After `parse`: the names in lower case, the files as `game_path` without "sound/".
-    #[serde(default)]
     pub references: BTreeMap<String, Vec<String>>,
     /// Designed voices: a folder with `<name>.wav` and `<name>.txt` (the transcript) for each reference name
     /// ("race/sex" or an actor ID, as `cloning::file_name`). A designed voice replaces the clips of the game.
-    #[serde(default)]
     pub designed_dir: Option<PathBuf>,
     /// `localai`: the most voice profiles that mwpipe keeps on a server at one time. With more cloned voices, the
     /// step makes the lines in groups of this many voices. LocalAI gives a user who is not an administrator at
     /// most 20 profiles. 0 is no limit.
-    #[serde(default = "default_max_profiles")]
     pub max_profiles: usize,
 }
 
@@ -196,25 +187,20 @@ impl SkipMacros {
 
 /// `[lines]`: the lines to generate.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct LineConfig {
-    #[serde(default = "yes")]
     pub regenerate_changed: bool,
     /// Make only greetings. VoV's greetings-only mode needs no more, and a TTS model makes them in a much
     /// shorter time than all lines.
-    #[serde(default = "yes")]
     pub greetings_only: bool,
-    #[serde(default)]
     pub skip_macros: SkipMacros,
     /// Make a file for each rank of the player for the lines with %PCRank or %NextPCRank (VoV rows 1 and 4).
     /// Off by default: these files are many (about a fifth of all files), and each one takes TTS time.
-    #[serde(default)]
     pub player_ranks: bool,
     /// The most texts that one run makes (0: no limit), for a test run.
-    #[serde(default)]
     pub limit: usize,
     /// Make only the lines whose source (the plugin that adds the line first) is in this list. Empty: all
     /// sources. The names are in lower case after `parse`.
-    #[serde(default)]
     pub plugins: Vec<String>,
 }
 
@@ -253,35 +239,20 @@ fn default_concurrency() -> usize {
 fn default_timeout() -> u64 {
     300
 }
-fn yes() -> bool {
-    true
-}
-fn default_reference_seconds() -> f32 {
-    6.0
-}
-fn default_unique_min_seconds() -> f32 {
-    6.0
-}
-fn default_max_profiles() -> usize {
-    20
-}
-fn default_voice_template() -> String {
-    "{name}".into()
-}
 
 impl Default for CloningConfig {
     fn default() -> Self {
         CloningConfig {
             method: Method::default(),
-            reference_seconds: default_reference_seconds(),
+            reference_seconds: 6.0,
             unique_actors: true,
-            unique_min_seconds: default_unique_min_seconds(),
+            unique_min_seconds: 6.0,
             directory: None,
-            voice: default_voice_template(),
+            voice: "{name}".into(),
             fields: BTreeMap::new(),
             references: BTreeMap::new(),
             designed_dir: None,
-            max_profiles: default_max_profiles(),
+            max_profiles: 20,
         }
     }
 }

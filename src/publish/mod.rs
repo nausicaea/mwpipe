@@ -143,9 +143,13 @@ pub struct KnownCollection {
 
 type KnownCollections = BTreeMap<String, KnownCollection>;
 
+fn known_collections_file(settings: &Settings) -> PathBuf {
+    settings.state_dir.join("collections.json")
+}
+
 /// The name of an existing collection, from the Nexus API or from an earlier run.
 fn known_collection_name(settings: &Settings, client: &dyn Nexus, game: &str, reference: &str) -> Result<String> {
-    let mut known: KnownCollections = load_json_or_default(&settings.state_dir.join("collections.json"))?;
+    let mut known: KnownCollections = load_json_or_default(&known_collections_file(settings))?;
     let name = client
         .collection_name(game, reference)
         .filter(|n| !n.is_empty())
@@ -463,7 +467,7 @@ fn upload(
 ) -> Result<BuildResult> {
     let upload_id = client.upload_file(&result.bundle, &file_name(&result.bundle))?;
     let created = client.create_collection(&upload_id, collection_data, collection_id.as_deref())?;
-    let known_file = settings.state_dir.join("collections.json");
+    let known_file = known_collections_file(settings);
     let mut known: KnownCollections = load_json_or_default(&known_file)?;
     let Some(created_id) = created.id.as_ref().map(ToString::to_string) else {
         bail!("Nexus gave no ID for the new collection. Look at your collections on Nexus.");

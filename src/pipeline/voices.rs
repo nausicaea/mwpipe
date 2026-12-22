@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use crate::bail;
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
-use crate::util::{Align, Context, Reports, Result, Table, check_writable, ext_lower, file_name, sorted_dir};
+use crate::util::{Align, Context, Reports, Result, Table, check_writable, ext_lower};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
@@ -24,7 +24,7 @@ use crate::voices::transfer::{self, STDIO};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
-use super::plugins::plugins_by_name;
+use super::plugins::{archive_files, plugins_by_name};
 
 mod preview;
 mod references;
@@ -54,7 +54,7 @@ impl Workspace {
     /// Set the peak of the files in the cache to −1 dBFS one time, and copy the changed files to the voices
     /// directory again (`voices normalize`, ADR-0019). This command does not use a TTS service.
     pub fn normalize_voices(&self) -> Result<()> {
-        let cache = self.settings.cache_dir.join("voices");
+        let cache = self.settings.voices_cache();
         let dry_run = self.settings.dry_run;
         let result = normalize_cache(&cache, dry_run)?;
         if let Some((name, err)) = result.failed.first() {
@@ -92,7 +92,7 @@ impl Workspace {
 
     /// voices.toml and the keys of its TTS servers.
     fn voice_settings(&self) -> Result<(VoiceConfig, Keys)> {
-        let vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
+        let vcfg = VoiceConfig::load(&self.settings.voices_config())?;
         let names: Vec<String> = vcfg.tts.servers.iter().map(|s| s.name.clone()).collect();
         let keys = read_tts_keys()?.for_servers(&names);
         Ok((vcfg, keys))
@@ -111,8 +111,8 @@ impl Workspace {
 
     /// Write the generated voices to a ZIP file (`-`: stdout), for `voices import` on another computer.
     pub fn export_voices(&self, dest: &str) -> Result<()> {
-        let (manifest, cache) = (self.settings.state_dir.join(MANIFEST), self.settings.cache_dir.join("voices"));
-        let config = self.settings.config_dir.join("voices.toml");
+        let (manifest, cache) = (self.settings.state_dir.join(MANIFEST), self.settings.voices_cache());
+        let config = self.settings.voices_config();
         if self.settings.dry_run {
             let count = transfer::export(&manifest, &cache, &config, std::io::Cursor::new(Vec::new()))?;
             log::info!("[dry-run] voices: {count} files to export");
@@ -157,14 +157,14 @@ impl Workspace {
         } else {
             fs::File::open(source).ctx(Path::new(source))?
         };
-        let cache = self.settings.cache_dir.join("voices");
+        let cache = self.settings.voices_cache();
         let imported = transfer::import(file, &cache, limit, self.settings.dry_run)?;
         let verb = if self.settings.dry_run { "[dry-run] voices: would import" } else { "voices: imported" };
         log::info!("{verb} {} files, {} files were in the cache already", imported.added, imported.known);
         if imported.skipped > 0 {
             log::warn!("voices: {} entries of the import are not voice files of mwpipe", imported.skipped);
         }
-        let config = self.settings.config_dir.join("voices.toml");
+        let config = self.settings.voices_config();
         if let Some(exported) = imported.config
             && fs::read_to_string(&config).is_ok_and(|local| local != exported)
         {
@@ -259,7 +259,7 @@ impl Workspace {
 
     /// Read the plugins of the load order and the references, and calculate the plan.
     fn scan_voices(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Scan> {
-        let mut vcfg = VoiceConfig::load(&self.settings.config_dir.join("voices.toml"))?;
+        let mut vcfg = VoiceConfig::load(&self.settings.voices_config())?;
         let available = plugins_by_name(data_dirs);
         let plugins: Vec<PathBuf> = cfg
             .content
@@ -268,7 +268,7 @@ impl Workspace {
             .filter(|p| matches!(ext_lower(p).as_str(), "esm" | "esp" | "omwaddon" | "omwgame"))
             .cloned()
             .collect();
-        let archives = archives(&cfg.archives, data_dirs);
+        let archives = archive_files(&cfg.archives, data_dirs);
 
         log::info!("voices: reading {} plugins", plugins.len());
         let order = read_load_order(&plugins)?;
@@ -284,7 +284,7 @@ impl Workspace {
 
     /// The jobs of a scan, with the settings and the references that make them.
     fn inputs(&self, scan: Scan, jobs: IndexMap<voices::Dir, Job>) -> Inputs {
-        Inputs { vcfg: scan.vcfg, references: scan.references, jobs, cache: self.settings.cache_dir.join("voices") }
+        Inputs { vcfg: scan.vcfg, references: scan.references, jobs, cache: self.settings.voices_cache() }
     }
 }
 
@@ -519,17 +519,6 @@ fn live_servers(tts: &dyn Tts, vcfg: &VoiceConfig) -> Result<Vec<Server>> {
             Ok(live)
         }
     }
-}
-
-/// The BSAs of `archives` (fallback-archive= of openmw.cfg) in the data directories.
-fn archives(archives: &[String], data_dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let wanted: HashSet<String> = archives.iter().map(|a| a.to_lowercase()).collect();
-    data_dirs
-        .iter()
-        .filter(|d| d.is_dir())
-        .flat_map(|d| sorted_dir(d))
-        .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
-        .collect()
 }
 
 /// Log the NPCs and creatures that scripts can move, and the ones that are not in the game world.

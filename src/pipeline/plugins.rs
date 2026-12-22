@@ -26,6 +26,17 @@ pub fn plugins_by_name(data_dirs: &[PathBuf]) -> Plugins {
     found
 }
 
+/// The BSAs of `archives` (fallback-archive= of openmw.cfg) in the data directories.
+pub(super) fn archive_files(archives: &[String], data_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let wanted: HashSet<String> = archives.iter().map(|a| a.to_lowercase()).collect();
+    data_dirs
+        .iter()
+        .filter(|d| d.is_dir())
+        .flat_map(|d| sorted_dir(d))
+        .filter(|p| p.is_file() && wanted.contains(&file_name(p).to_lowercase()))
+        .collect()
+}
+
 /// Master names from the header of a TES3-format plugin. Empty for anything else (scripts, files that cannot be read).
 pub(super) fn plugin_masters(path: &Path) -> Vec<String> {
     if !matches!(ext_lower(path).as_str(), "esp" | "esm" | "omwaddon" | "omwgame") {

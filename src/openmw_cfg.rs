@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bail;
-use crate::util::{Context, LINE_BREAKS, Result, decode_cp1252, split_lines};
+use crate::util::{Context, LINE_BREAKS, Result, decode_cp1252, split_lines, write_atomic};
 
 /// The OpenMW path token for the user data directory.
 pub const USERDATA: &str = "?userdata?";
@@ -191,12 +191,7 @@ impl OpenMWConfig {
             let backup = backup_dir.join(format!("openmw.cfg.{}", timestamp()));
             fs::copy(path, &backup).ctx(&backup)?;
         }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).ctx(parent)?;
-        }
-        let tmp = path.with_extension("cfg.tmp");
-        fs::write(&tmp, text).ctx(&tmp)?;
-        fs::rename(&tmp, path).ctx(path)
+        write_atomic(path, text)
     }
 }
 
