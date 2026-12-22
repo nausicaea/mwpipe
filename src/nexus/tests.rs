@@ -321,3 +321,11 @@ fn api_errors_do_not_show_the_query() {
     let err = client.api("https://api.nexusmods.com/v1/x.json?key=secret", None, None).unwrap_err();
     assert!(!err.to_string().contains("secret"), "{err}");
 }
+
+#[rstest]
+#[case::at_the_limit(4, true)]
+#[case::too_large(5, false)]
+fn an_api_answer_has_a_size_limit(#[case] size: usize, #[case] expected: bool) {
+    let response = Response { status: 200, body: Box::new(std::io::Cursor::new(vec![0; size])) };
+    assert_eq!(response.read_up_to(4).is_ok(), expected);
+}
