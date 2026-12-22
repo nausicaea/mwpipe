@@ -5,6 +5,25 @@
 # settings you edit are the files in ./config, mounted read-only.
 name: mwpipe
 
+# The TTS server of the voices step: audio.cpp with OmniVoice (docs/voices-guide.md, ADR-0023). It is optional: it
+# starts only if you name one of its services, for example `docker compose up -d --wait tts-cuda`. mwpipe finds
+# each of them as http://tts:8080/v1. The port is not published, because the server has no key.
+x-tts: &tts
+  entrypoint: ["sh", "/start.sh"]
+  volumes:
+    - { type: bind, source: ./docker/tts/start.sh, target: /start.sh, read_only: true }
+    - { type: volume, source: tts-models, target: /app/models }
+  networks: { default: { aliases: [tts] } }
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
+    interval: 10s
+    timeout: 5s
+    start_period: 60m   # the first start downloads the model (1.6 GB)
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   mwpipe:
     image: ghcr.io/nausicaea/mwpipe:1.19.0
@@ -48,15 +67,42 @@ services:
       - { source: lumenaire, target: /config/lumenaire.toml }
       - { source: voices, target: /config/voices.toml }
     secrets: [nexus_api_key, tts_api_key]
+    # Docker Desktop has this name. Docker Engine on Linux needs the entry: a TTS server on the host.
+    extra_hosts: ["host.docker.internal:host-gateway"]
     # Hardening: nothing but the mounts is writable, no capabilities, no privilege escalation.
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # NVIDIA GPU. The host needs the NVIDIA Container Toolkit (Linux) or Docker Desktop with WSL 2 (Windows).
+  tts-cuda:
+    <<: *tts
+    image: ghcr.io/0xshug0/audio.cpp:0.9.9-full-cuda12@sha256:46247936bdf79043995beb96eb15fe9de46a24e47b6dc695b52e0c4c801d04e9
+    profiles: [tts-cuda]
+    command: [cuda]
+    deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }] } } }
+
+  # AMD or Intel GPU on a Linux host. Set RENDER_GID in .env.
+  tts-vulkan:
+    <<: *tts
+    image: ghcr.io/0xshug0/audio.cpp:0.9.9-full-vulkan@sha256:eb36fc5ca6c1dff6b3ae6db36680a3db76ad916a03d27fab946ff4ee33ff9f81
+    profiles: [tts-vulkan]
+    command: [vulkan]
+    devices: [/dev/dri]
+    group_add: ["${RENDER_GID:-65534}"]   # 65534 (nogroup): start.sh then tells you to set RENDER_GID
+
+  # No GPU: very slow. Use it only for a test.
+  tts-cpu:
+    <<: *tts
+    image: ghcr.io/0xshug0/audio.cpp:0.9.9-full-cpu@sha256:4e64cf9008706f247c22b301520c1e0db3f2d4a8123502f612fb797a0733cce0
+    profiles: [tts-cpu]
+    command: [cpu]
+
 volumes:
   cache:
   state:
+  tts-models:   # the model of the TTS server: safe to delete
 
 configs:
   overrides:

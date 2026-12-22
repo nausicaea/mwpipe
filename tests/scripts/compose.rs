@@ -50,10 +50,52 @@ fn compose_mounts_both_secrets() {
     assert!(compose.contains("${TTS_API_KEY_SECRET:-./secrets/tts_api_key}"));
 }
 
+fn yaml(path: &str) -> yaml_rust2::Yaml {
+    yaml_rust2::YamlLoader::load_from_str(&read(path)).unwrap().remove(0)
+}
+
 /// The `services.mwpipe` mapping of a compose file.
 fn mwpipe_service(path: &str) -> yaml_rust2::Yaml {
-    let docs = yaml_rust2::YamlLoader::load_from_str(&read(path)).unwrap();
-    docs[0]["services"]["mwpipe"].clone()
+    yaml(path)["services"]["mwpipe"].clone()
+}
+
+/// Docker Engine on Linux has no `host.docker.internal` without this entry.
+#[test]
+fn compose_gives_the_name_of_the_host() {
+    let hosts = mwpipe_service("compose.yaml")["extra_hosts"].clone();
+    assert_eq!(hosts[0].as_str(), Some("host.docker.internal:host-gateway"));
+}
+
+/// The TTS server is optional, its image is pinned, and it has the security settings of mwpipe.
+#[rstest]
+fn tts_service_is_optional_pinned_and_not_published(#[values("cuda", "vulkan", "cpu")] backend: &str) {
+    let compose = yaml("compose.yaml");
+    let name = format!("tts-{backend}");
+    let service = &compose["services"][name.as_str()];
+    assert_eq!(service["profiles"][0].as_str(), Some(name.as_str()), "it starts only on request");
+    assert_eq!(service["command"][0].as_str(), Some(backend));
+    let image = Regex::new(r"^ghcr\.io/0xshug0/audio\.cpp:[0-9.]+-full-(\w+)@sha256:[0-9a-f]{64}$").unwrap();
+    let tag = image.captures(service["image"].as_str().unwrap()).unwrap()[1].to_string();
+    assert!(tag.starts_with(backend), "{tag}");
+    // the server has no key: only the network of compose can reach it
+    assert!(service["ports"].is_badvalue());
+    // the parser keeps `<<` as a key
+    assert_eq!(service["<<"], compose["x-tts"]);
+    let common = &compose["x-tts"];
+    assert_eq!(common["read_only"].as_bool(), Some(true));
+    assert_eq!(common["cap_drop"][0].as_str(), Some("ALL"));
+    assert_eq!(common["security_opt"][0].as_str(), Some("no-new-privileges:true"));
+}
+
+/// The example settings agree with the TTS services: the host name, the port and the model.
+#[test]
+fn example_settings_use_the_tts_service() {
+    let alias = yaml("compose.yaml")["x-tts"]["networks"]["default"]["aliases"][0].as_str().unwrap().to_string();
+    let (settings, script) = (read("config/voices.toml"), read("docker/tts/start.sh"));
+    assert!(settings.contains(&format!("\nendpoint = \"http://{alias}:8080/v1\"\n")));
+    assert!(script.contains("--port 8080"));
+    // without --model-id, the name of the model is its family
+    assert!(settings.contains("\nmodel = \"omnivoice\"\n") && script.contains("--family omnivoice"));
 }
 
 #[test]

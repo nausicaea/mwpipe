@@ -73,6 +73,7 @@ $OPENMW_DATA_DIR/
 | --- | --- | --- |
 | cache | volume `mwpipe_cache`, `/cache` | `downloads/`, `archives.json`, `md5-cache.json`, `plox/`, `scratch/`, `voices/`. You can safely delete it. |
 | state | volume `mwpipe_state`, `/state` | `current.json`, `collections/`, `manifest.json`, `missing-textures.txt`, `backups/` (openmw.cfg), `builds/`, `voices.json`, `voice-profiles.json`, `voices-rate.json`. If you delete it, you must install the mods again. |
+| TTS model | volume `mwpipe_tts-models` | The model of the [optional TTS server](voices-guide.md#the-tts-server-of-composeyaml). You can safely delete it. |
 | config | `./config/`, mounted read-only on `/config` | `overrides.json`, `lumenaire.toml`, `voices.toml`. You edit these files. mwpipe never writes them. |
 
 The volumes stay after a run. `docker compose down -v` deletes them.

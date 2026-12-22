@@ -121,9 +121,9 @@ pub struct CloningConfig {
     pub directory: Option<PathBuf>,
     /// `directory` and `inline`: the voice of the speech request. `{name}` is the name of the reference.
     pub voice: String,
-    /// `inline`: JSON fields of the speech request. `{audio_base64}` is the WAV clip, `{text}` its words and
-    /// `{name}` the name of the reference.
-    pub fields: BTreeMap<String, String>,
+    /// `inline`: JSON fields of the speech request. In each text, also in a table or a list, `{audio_base64}` is the
+    /// WAV clip, `{text}` its words and `{name}` the name of the reference.
+    pub fields: BTreeMap<String, serde_json::Value>,
     /// Hand-picked clips: reference name ("race/sex" or an actor ID) -> sound files of voiced lines of the game,
     /// relative to `Sound`. The reference is these files in this order; `reference_seconds` does not apply.
     /// After `parse`: the names in lower case, the files as `game_path` without "sound/".
@@ -552,6 +552,10 @@ mod tests {
     #[case::directory("method = \"directory\"\ndirectory = \"/references\"", true)]
     #[case::directory_without_path("method = \"directory\"", false)]
     #[case::inline("method = \"inline\"\n[cloning.fields]\nref_audio = \"{audio_base64}\"", true)]
+    #[case::inline_table(
+        "method = \"inline\"\n[cloning.fields]\nvoice_ref = { type = \"base64\", data = \"{audio_base64}\" }",
+        true
+    )]
     #[case::inline_without_fields("method = \"inline\"", false)]
     #[case::unknown_method("method = \"magic\"", false)]
     #[case::short("reference_seconds = 2", false)]

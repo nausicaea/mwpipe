@@ -259,7 +259,7 @@ OpenAI API has no field for it. Thus mwpipe makes the clips, and a setting selec
 | --- | --- | --- |
 | `localai` | a LocalAI voice profile, `POST /api/voice-profiles` (JSON: `transcript`, `audio_base64`, `consent_confirmed`). `<state>/voice-profiles.json` keeps the profiles; mwpipe makes a new one only if the clip changes or the server lost it. | `localai://voice-profiles/<id>` |
 | `directory` | `<name>.wav` and `<name>.txt` in `directory`, a folder that the service also reads | the template `voice`, for example `voices/{name}.wav` |
-| `inline` | the JSON fields of `[cloning.fields]` in each request, with `{audio_base64}`, `{text}` and `{name}` | the template `voice` |
+| `inline` | the JSON fields of `[cloning.fields]` (texts, tables, lists) in each request, with `{audio_base64}`, `{text}` and `{name}` | the template `voice` |
 
 The fields of `inline` cannot replace `model`, `voice`, `input` or `response_format`. `<name>` is the
 reference name in lower case with only letters, digits, `_` and `-` (`dark-elf-m`, `vivec_god`).

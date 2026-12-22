@@ -10,6 +10,7 @@ mod localai_image;
 mod mwpipe_sh;
 mod runpod_localai;
 mod syntax;
+mod tts_start;
 mod update_tool_hashes;
 mod voice_designer;
 mod voices_cost;

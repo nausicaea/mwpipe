@@ -132,7 +132,8 @@ models, writes the key to `secrets/tts_api_key` (the line `runpod=<key>`), and w
 
 1. Make a RunPod API key with read and write access, and put it in `secrets/runpod_api_key`. Alternatively,
    set `RUNPOD_API_KEY`.
-2. Set `name = "runpod"` in `[tts]` of `config/voices.toml` (or give another name with `--name`).
+2. In `config/voices.toml`, set `name = "runpod"` (or give another name with `--name`) and `model = "omnivoice-cpp-hq"`
+   in `[tts]`, and `method = "localai"` in `[cloning]`.
 3. Run the script with the ID of the template and the GPU type:
 
    ```sh

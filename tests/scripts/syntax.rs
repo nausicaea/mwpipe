@@ -15,6 +15,7 @@ fn scripts_have_valid_syntax(
         "docker/fetch-gitlab-tool.sh",
         "docker/update-tool-hashes.sh",
         "docker/localai/localai-guard.sh",
+        "docker/tts/start.sh",
         "docker/rust-sources.sh",
         "docker/alpine-sources.sh"
     )]
