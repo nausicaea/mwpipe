@@ -1,6 +1,6 @@
 # ADR-0022: Keep the voice designer in one HTML file, and test it with Node.js
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
 
 ## Context
