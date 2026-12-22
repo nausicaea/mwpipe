@@ -210,15 +210,14 @@ fn moved_by(
 }
 
 /// The scripts and dialogue results of a load order: which actors they name, and which they can move.
-/// `results` holds (speaker, INFO ID, result text) for each dialogue line with a result.
-fn script_names(order: &mut LoadOrder, results: &[(String, String, String)], outside: &HashSet<String>) {
+fn script_names(order: &mut LoadOrder, results: &[DialogueResult], outside: &HashSet<String>) {
     // script ID -> the actors that run it: its owners, and the targets of `->StartScript`
     let mut runners: HashMap<String, Vec<String>> = HashMap::new();
     for (actor, script) in &order.actor_scripts {
         runners.entry(script.clone()).or_default().push(actor.clone());
     }
     let mut named = HashSet::new();
-    for text in order.scripts.values().chain(results.iter().map(|(_, _, t)| t)) {
+    for text in order.scripts.values().chain(results.iter().map(|r| &r.text)) {
         text.lines().for_each(|line| names_in(line, &mut named));
         for start in START.captures_iter(text) {
             if let Some(actor) = start.get(1).or_else(|| start.get(2)) {
@@ -232,7 +231,7 @@ fn script_names(order: &mut LoadOrder, results: &[(String, String, String)], out
         let runs = runners.get(script).map(Vec::as_slice).unwrap_or_default();
         moved_by(text, runs, &format!("script {script}"), outside, &mut moving);
     }
-    for (speaker, info, text) in results {
+    for DialogueResult { speaker, info, text } in results {
         // the result of a line runs on its speaker; without an actor condition, the speaker is not known
         let speakers: Vec<String> = [speaker.clone()].into_iter().filter(|s| !s.is_empty()).collect();
         moved_by(text, &speakers, &format!("the result of INFO {info}"), outside, &mut moving);
@@ -250,11 +249,11 @@ enum Place {
 }
 
 /// The name of an exterior cell for the dialogue: its name, else the name of its region, else the default name.
-fn exterior_name(name: &str, region: &str, regions: &HashMap<String, String>) -> String {
-    if !name.is_empty() {
-        return name.to_lowercase();
+fn exterior_name(cell: &Exterior, regions: &HashMap<String, String>) -> String {
+    if !cell.name.is_empty() {
+        return cell.name.to_lowercase();
     }
-    regions.get(region).cloned().unwrap_or_else(|| "wilderness".to_string())
+    regions.get(&cell.region).cloned().unwrap_or_else(|| "wilderness".to_string())
 }
 
 /// Sub-record tag -> body.
@@ -337,98 +336,191 @@ fn read_npc(map: &Fields, actor: String) -> Npc {
     }
 }
 
+/// The records that `read_load_order` reads.
+const RECORDS: [&[u8; 4]; 11] =
+    [b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT", b"CELL", b"REGN", b"LEVC", b"RACE", b"CLAS", b"FACT"];
+
 /// Read the plugins in load order. A later version of a record replaces the earlier version.
 pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
-    let mut order = LoadOrder::default();
-    let mut results: Vec<(String, String, String)> = Vec::new();
-    let mut regions: HashMap<String, String> = HashMap::new();
-    // exterior grid position -> (name, region ID); actor -> places
-    let mut exteriors: HashMap<(i32, i32), (String, String)> = HashMap::new();
-    let mut places: HashMap<String, Vec<Place>> = HashMap::new();
-    let wanted: [&[u8; 4]; 11] =
-        [b"DIAL", b"INFO", b"NPC_", b"CREA", b"SCPT", b"CELL", b"REGN", b"LEVC", b"RACE", b"CLAS", b"FACT"];
+    let mut reader = Reader::default();
     for path in plugins {
-        let mut kind = Kind::Topic;
-        let mut topic = String::new();
-        for_each_record(path, &wanted, |tag, flags, data| {
-            if tag == b"CELL" {
-                read_cell(data, &mut exteriors, &mut places);
-                return;
-            }
-            let map = fields(data);
-            let deleted = flags & DELETED != 0 || map.contains_key(&b"DELE"[..]);
-            match tag {
-                b"RACE" | b"CLAS" | b"FACT" => read_name(&mut order.names, tag, data, &map),
-                b"REGN" => {
-                    regions.insert(field(&map, b"NAME").to_lowercase(), field(&map, b"FNAM").to_lowercase());
-                }
-                b"LEVC" => {
-                    for (sub, body) in subrecords(data) {
-                        if sub == b"CNAM" {
-                            order.named.insert(zstring(body).to_lowercase());
-                        }
-                    }
-                }
-                b"DIAL" => {
-                    kind = Kind::from_byte(map.get(&b"DATA"[..]).and_then(|d| d.first().copied()).unwrap_or(0));
-                    topic = field(&map, b"NAME").to_lowercase();
-                }
-                b"INFO" => {
-                    let id = field(&map, b"INAM").to_lowercase();
-                    if id.is_empty() {
-                        return;
-                    }
-                    if deleted {
-                        order.infos.shift_remove(&id);
-                        return;
-                    }
-                    let source = order.infos.get(&id).map_or_else(|| file_name(path), |old| old.source.clone());
-                    let info = read_info(&map, id.clone(), kind, &topic, source);
-                    let result = field(&map, b"BNAM");
-                    if !result.is_empty() {
-                        results.push((info.actor.clone(), id.clone(), result));
-                    }
-                    order.infos.insert(id, info);
-                }
-                b"SCPT" => {
-                    let id = map.get(&b"SCHD"[..]).map(|h| zstring(&h[..h.len().min(32)])).unwrap_or_default();
-                    let id = id.to_lowercase();
-                    if deleted {
-                        order.scripts.remove(&id);
-                    } else if !id.is_empty() {
-                        let text = map.get(&b"SCTX"[..]).map(|b| crate::util::decode_cp1252(b)).unwrap_or_default();
-                        order.scripts.insert(id, text);
-                    }
-                }
-                _ => {
-                    let actor = field(&map, b"NAME").to_lowercase();
-                    order.npcs.remove(&actor);
-                    order.creatures.remove(&actor);
-                    order.actor_scripts.remove(&actor);
-                    if deleted {
-                        return;
-                    }
-                    let script = field(&map, b"SCRI").to_lowercase();
-                    if !script.is_empty() {
-                        order.actor_scripts.insert(actor.clone(), script);
-                    }
-                    if tag == b"CREA" {
-                        order.creatures.insert(actor);
-                    } else {
-                        order.npcs.insert(actor.clone(), read_npc(&map, actor));
-                    }
-                }
-            }
-        })?;
+        reader.dialogue = Dialogue { source: file_name(path), ..Dialogue::default() };
+        for_each_record(path, &RECORDS, |tag, flags, data| reader.read(tag, flags, data))?;
     }
-    let outside: HashSet<String> = places
-        .iter()
-        .filter(|(_, list)| list.iter().any(|p| matches!(p, Place::Exterior(..))))
-        .map(|(actor, _)| actor.clone())
-        .collect();
-    script_names(&mut order, &results, &outside);
-    add_cells(&mut order, places, &exteriors, &regions);
-    Ok(order)
+    Ok(reader.finish())
+}
+
+/// The result of a dialogue line: a script that runs after the line.
+struct DialogueResult {
+    /// The actor condition of the line. Empty: the speaker is not known.
+    speaker: String,
+    info: String,
+    text: String,
+}
+
+/// An exterior cell: its name and the ID of its region.
+#[derive(Default)]
+struct Exterior {
+    name: String,
+    region: String,
+}
+
+/// The topic of the INFO records that come next, and the plugin that has them.
+struct Dialogue {
+    source: String,
+    kind: Kind,
+    topic: String,
+}
+
+impl Default for Dialogue {
+    fn default() -> Self {
+        Dialogue { source: String::new(), kind: Kind::Topic, topic: String::new() }
+    }
+}
+
+/// The records of the plugins that `read_load_order` read until now.
+#[derive(Default)]
+struct Reader {
+    order: LoadOrder,
+    results: Vec<DialogueResult>,
+    /// Region ID -> name (both in lower case).
+    regions: HashMap<String, String>,
+    /// Grid position -> cell.
+    exteriors: HashMap<(i32, i32), Exterior>,
+    /// Object ID -> the cells of its references.
+    places: HashMap<String, Vec<Place>>,
+    dialogue: Dialogue,
+}
+
+impl Reader {
+    fn read(&mut self, tag: &[u8], flags: u32, data: &[u8]) {
+        if tag == b"CELL" {
+            self.read_cell(data); // a cell has many sub-records with the same tag
+            return;
+        }
+        let map = fields(data);
+        let deleted = flags & DELETED != 0 || map.contains_key(&b"DELE"[..]);
+        match tag {
+            b"RACE" | b"CLAS" | b"FACT" => read_name(&mut self.order.names, tag, data, &map),
+            b"REGN" => {
+                self.regions.insert(field(&map, b"NAME").to_lowercase(), field(&map, b"FNAM").to_lowercase());
+            }
+            b"LEVC" => {
+                let entries = subrecords(data).filter(|(sub, _)| *sub == b"CNAM");
+                self.order.named.extend(entries.map(|(_, body)| zstring(body).to_lowercase()));
+            }
+            b"DIAL" => {
+                let kind = map.get(&b"DATA"[..]).and_then(|d| d.first().copied()).unwrap_or(0);
+                self.dialogue.kind = Kind::from_byte(kind);
+                self.dialogue.topic = field(&map, b"NAME").to_lowercase();
+            }
+            b"INFO" => self.read_line(&map, deleted),
+            b"SCPT" => self.read_script(&map, deleted),
+            _ => self.read_actor(tag, &map, deleted),
+        }
+    }
+
+    /// Read an INFO record.
+    fn read_line(&mut self, map: &Fields, deleted: bool) {
+        let id = field(map, b"INAM").to_lowercase();
+        if id.is_empty() {
+            return;
+        }
+        let infos = &mut self.order.infos;
+        if deleted {
+            infos.shift_remove(&id);
+            return;
+        }
+        let Dialogue { source, kind, topic } = &self.dialogue;
+        let source = infos.get(&id).map_or(source, |old| &old.source).clone();
+        let info = read_info(map, id.clone(), *kind, topic, source);
+        let text = field(map, b"BNAM");
+        if !text.is_empty() {
+            self.results.push(DialogueResult { speaker: info.actor.clone(), info: id.clone(), text });
+        }
+        infos.insert(id, info);
+    }
+
+    /// Read a SCPT record.
+    fn read_script(&mut self, map: &Fields, deleted: bool) {
+        let id = map.get(&b"SCHD"[..]).map(|h| zstring(&h[..h.len().min(32)])).unwrap_or_default().to_lowercase();
+        if deleted {
+            self.order.scripts.remove(&id);
+        } else if !id.is_empty() {
+            let text = map.get(&b"SCTX"[..]).map(|b| crate::util::decode_cp1252(b)).unwrap_or_default();
+            self.order.scripts.insert(id, text);
+        }
+    }
+
+    /// Read an NPC_ or CREA record.
+    fn read_actor(&mut self, tag: &[u8], map: &Fields, deleted: bool) {
+        let order = &mut self.order;
+        let actor = field(map, b"NAME").to_lowercase();
+        order.npcs.remove(&actor);
+        order.creatures.remove(&actor);
+        order.actor_scripts.remove(&actor);
+        if deleted {
+            return;
+        }
+        let script = field(map, b"SCRI").to_lowercase();
+        if !script.is_empty() {
+            order.actor_scripts.insert(actor.clone(), script);
+        }
+        if tag == b"CREA" {
+            order.creatures.insert(actor);
+        } else {
+            order.npcs.insert(actor.clone(), read_npc(map, actor));
+        }
+    }
+
+    /// Read a CELL record: its name or grid position, and the object IDs of its references.
+    fn read_cell(&mut self, data: &[u8]) {
+        let (mut name, mut region, mut flags, mut grid) = (String::new(), String::new(), 0u32, (0i32, 0i32));
+        let mut refs: Vec<String> = Vec::new();
+        let mut in_refs = false;
+        for (tag, body) in subrecords(data) {
+            match tag {
+                b"FRMR" => in_refs = true,
+                b"NAME" if in_refs => refs.push(zstring(body).to_lowercase()),
+                b"NAME" => name = zstring(body),
+                b"RGNN" if !in_refs => region = zstring(body).to_lowercase(),
+                b"DATA" if !in_refs && body.len() >= 12 => {
+                    let int = |i: usize| i32::from_le_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]);
+                    flags = int(0) as u32;
+                    grid = (int(4), int(8));
+                }
+                _ => {}
+            }
+        }
+        let place = || {
+            if flags & 1 != 0 { Place::Named(name.to_lowercase()) } else { Place::Exterior(grid.0, grid.1) }
+        };
+        if flags & 1 == 0 {
+            let entry = self.exteriors.entry(grid).or_default();
+            if !name.is_empty() {
+                entry.name = name.clone();
+            }
+            if !region.is_empty() {
+                entry.region = region.clone();
+            }
+        }
+        for id in refs {
+            self.places.entry(id).or_default().push(place());
+        }
+    }
+
+    /// Find the actors that scripts can move, and the cells of the actors.
+    fn finish(self) -> LoadOrder {
+        let Reader { mut order, results, regions, exteriors, places, .. } = self;
+        let outside: HashSet<String> = places
+            .iter()
+            .filter(|(_, list)| list.iter().any(|p| matches!(p, Place::Exterior(..))))
+            .map(|(actor, _)| actor.clone())
+            .collect();
+        script_names(&mut order, &results, &outside);
+        add_cells(&mut order, places, &exteriors, &regions);
+        order
+    }
 }
 
 /// Add the cells of each NPC and creature: the cells of its references, and for an exterior cell also the cells
@@ -436,10 +528,10 @@ pub fn read_load_order(plugins: &[PathBuf]) -> Result<LoadOrder> {
 fn add_cells(
     order: &mut LoadOrder,
     places: HashMap<String, Vec<Place>>,
-    exteriors: &HashMap<(i32, i32), (String, String)>,
+    exteriors: &HashMap<(i32, i32), Exterior>,
     regions: &HashMap<String, String>,
 ) {
-    let name_at = |x: i32, y: i32| exteriors.get(&(x, y)).map(|(name, region)| exterior_name(name, region, regions));
+    let name_at = |x: i32, y: i32| exteriors.get(&(x, y)).map(|cell| exterior_name(cell, regions));
     for (actor, list) in places {
         if !order.npcs.contains_key(&actor) && !order.creatures.contains(&actor) {
             continue;
@@ -459,46 +551,6 @@ fn add_cells(
             }
         }
         order.cells.insert(actor, cells);
-    }
-}
-
-/// Read a CELL record: its name or grid position, and the object IDs of its references.
-fn read_cell(
-    data: &[u8],
-    exteriors: &mut HashMap<(i32, i32), (String, String)>,
-    places: &mut HashMap<String, Vec<Place>>,
-) {
-    let (mut name, mut region, mut flags, mut grid) = (String::new(), String::new(), 0u32, (0i32, 0i32));
-    let mut refs: Vec<String> = Vec::new();
-    let mut in_refs = false;
-    for (tag, body) in subrecords(data) {
-        match tag {
-            b"FRMR" => in_refs = true,
-            b"NAME" if in_refs => refs.push(zstring(body).to_lowercase()),
-            b"NAME" => name = zstring(body),
-            b"RGNN" if !in_refs => region = zstring(body).to_lowercase(),
-            b"DATA" if !in_refs && body.len() >= 12 => {
-                let int = |i: usize| i32::from_le_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]);
-                flags = int(0) as u32;
-                grid = (int(4), int(8));
-            }
-            _ => {}
-        }
-    }
-    let place = || {
-        if flags & 1 != 0 { Place::Named(name.to_lowercase()) } else { Place::Exterior(grid.0, grid.1) }
-    };
-    if flags & 1 == 0 {
-        let entry = exteriors.entry(grid).or_default();
-        if !name.is_empty() {
-            entry.0 = name.clone();
-        }
-        if !region.is_empty() {
-            entry.1 = region.clone();
-        }
-    }
-    for id in refs {
-        places.entry(id).or_default().push(place());
     }
 }
 
