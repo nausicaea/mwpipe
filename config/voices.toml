@@ -2,19 +2,22 @@
 # mwpipe reads this file only when the voices step runs.
 
 [tts]
-# Any server with the OpenAI-compatible POST <endpoint>/audio/speech that can send WAV or MP3: LocalAI,
+# The TTS server of compose.yaml (audio.cpp with OmniVoice). Start it first: docker compose up -d --wait tts-cuda
+# (or tts-vulkan, tts-cpu). See docs/voices-guide.md.
+# You can use any server with the OpenAI-compatible POST <endpoint>/audio/speech that can send WAV or MP3: LocalAI,
 # TTS-WebUI (OpenAI TTS API extension), Kokoro-FastAPI, OpenVINO Model Server, ... In the container, localhost is the
 # container itself: for a server on the host, use http://host.docker.internal:<port>/v1.
-endpoint = "http://localhost:8080/v1"
+endpoint = "http://tts:8080/v1"
 # The voice "original" (below) needs a model that clones a voice from a reference clip. For LocalAI, install
 # one first, for example: local-ai models install omnivoice-cpp-hq. OmniVoice HQ gave the closest voices in
 # listening tests. qwen3-tts-llamacpp is 3 to 5 times faster, but the voices are less close.
+# LocalAI also needs method = "localai" in [cloning].
 name = "local"
-model = "omnivoice-cpp-hq"
+model = "omnivoice"
 # language = "en"        # the language of the lines, for the TTS model. Not set: the model finds it from the text.
                          # A change makes all files again
-concurrency = 1          # requests at the same time. LocalAI makes the requests for one model one after the
-                         # other: more than 1 does not make the step faster there.
+concurrency = 1          # requests at the same time. audio.cpp and LocalAI make the requests for one model one
+                         # after the other: more than 1 does not make the step faster there.
 timeout = 300            # seconds for one line
 # An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
 # Never put it in this file.
@@ -138,13 +141,16 @@ designed_dir = "/designed-voices"
 #   its voices by file name.
 # - "inline": mwpipe sends the clip in each speech request, in the JSON fields of [cloning.fields].
 #   {audio_base64} is the WAV clip, {text} its words, {name} the name of the voice.
-method = "localai"
+method = "inline"
 max_profiles = 20        # localai: at most this many profiles at one time; 0 is no limit
 # directory = "/references"
 # voice = "{name}"
-# [cloning.fields]
-# ref_audio = "data:audio/wav;base64,{audio_base64}"
-# ref_text = "{text}"
+
+# The fields of method = "inline" for audio.cpp. A different server can need other fields, for example
+# ref_audio = "data:audio/wav;base64,{audio_base64}" and ref_text = "{text}".
+[cloning.fields]
+voice_ref = { type = "base64", data = "{audio_base64}" }
+reference_text = "{text}"
 
 # Hand-picked clips: the reference name ("race/sex" or an actor ID) and sound files of voiced lines of the game,
 # relative to Sound. mwpipe uses these files in this order (at most 60 s) instead of the automatic clip, with

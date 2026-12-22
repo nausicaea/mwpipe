@@ -83,6 +83,14 @@
       ],
     },
     {
+      // The TTS services of compose.yaml (ADR-0023): one version for all three images.
+      matchPackageNames: ["ghcr.io/0xshug0/audio.cpp"],
+      groupName: "audio.cpp",
+      prBodyNotes: [
+        "CI does not start the TTS server. Before the merge, start it and use `voices preview`: a new version can change the voices or the API.",
+      ],
+    },
+    {
       // The OmniVoice model files of the LocalAI image: the commit in each uri and the SHA-256 values change.
       matchDatasources: ["git-refs"],
       matchDepNames: ["omnivoice-gguf"],

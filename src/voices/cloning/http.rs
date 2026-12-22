@@ -294,6 +294,16 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex.lock().map_err(|_| crate::util::Error::new("lock failed"))
 }
 
+/// `fill` for each text in a JSON value. The keys and the other values stay the same.
+fn fill_value(value: &Value, reference: &Reference) -> Value {
+    match value {
+        Value::String(text) => Value::String(fill(text, reference)),
+        Value::Array(list) => list.iter().map(|v| fill_value(v, reference)).collect(),
+        Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), fill_value(v, reference))).collect(),
+        other => other.clone(),
+    }
+}
+
 /// The start of an error answer, for a message.
 fn answer(body: &[u8]) -> String {
     String::from_utf8_lossy(body).chars().take(200).collect::<String>().trim().to_string()
@@ -319,8 +329,7 @@ impl<H: Http> Cloner for HttpCloner<H> {
                 Ok(Speaker::named(&fill(&cloning.voice, reference)))
             }
             Method::Inline => {
-                let fields =
-                    cloning.fields.iter().map(|(k, v)| (k.clone(), Value::String(fill(v, reference)))).collect();
+                let fields = cloning.fields.iter().map(|(k, v)| (k.clone(), fill_value(v, reference))).collect();
                 Ok(Speaker { voice: fill(&cloning.voice, reference), fields })
             }
         }
@@ -583,5 +592,19 @@ mod tests {
         assert_eq!(speaker.voice, "dark-elf-m");
         assert_eq!(speaker.fields["ref_audio"], "data:audio/wav;base64,UklGRi1kYXRh");
         assert_eq!(speaker.fields["ref_text"], "Hello there.");
+    }
+
+    #[test]
+    fn inline_fills_the_texts_in_tables_and_lists() {
+        let cfg = cfg("method = \"inline\"\n[cloning.fields]\nspeed = 1.5\nlist = [\"{name}\", true]\n\
+             voice_ref = { type = \"base64\", data = \"{audio_base64}\", more = { words = \"{text}\" } }");
+        let cloner = HttpCloner::with(FakeServer::default(), Keys::new(), PathBuf::from("unused"));
+        let speaker = cloner.speaker(&cfg, &first(), &reference()).unwrap();
+        let expected = serde_json::json!({
+            "speed": 1.5,
+            "list": ["dark-elf-m", true],
+            "voice_ref": {"type": "base64", "data": "UklGRi1kYXRh", "more": {"words": "Hello there."}},
+        });
+        assert_eq!(Value::Object(speaker.fields), expected);
     }
 }

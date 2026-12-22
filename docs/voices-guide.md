@@ -10,6 +10,7 @@ mwpipe distributes no audio and no voices: your own TTS server makes the files.
 | Listen to one line or one character | [Listen to one line or one character](#listen-to-one-line-or-one-character) |
 | Make fewer or other lines | [Select the lines](#select-the-lines) |
 | Correct the words or the pronunciation | [Change the spoken text](#change-the-spoken-text) |
+| Start a TTS server | [The TTS server of `compose.yaml`](#the-tts-server-of-composeyaml) |
 | Know the time and the cost before a long run | [Estimate the time and the cost](#estimate-the-time-and-the-cost) |
 | Use the voices of the game, or design a voice | [Cloned and designed voices](voices-cloning.md) |
 | Use more computers or a rented GPU | [More TTS servers](#more-tts-servers), [LocalAI on a rented GPU](voices-rented-gpu.md) |
@@ -24,16 +25,16 @@ them. For the design of the step, see [docs/design/voices.md](design/voices.md).
 - OpenMW 0.51 or later.
 - An installed collection with VoV (with `Voices of Vvardenfell.omwscripts` in the load order).
 - A TTS server with the OpenAI-compatible endpoint `POST /v1/audio/speech` that can send WAV or MP3, for example
-  LocalAI, TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server.
+  LocalAI, TTS-WebUI, Kokoro-FastAPI or OpenVINO Model Server. `compose.yaml` has [one that you can
+  use](#the-tts-server-of-composeyaml).
 - For the voice `original` (the cloned voices of the game): a model that can clone a voice, and
   `VOICE_CLONING_CONSENT=yes` in `.env`. See [Cloned and designed voices](voices-cloning.md).
 
 ## Procedure: make the first voices
 
-1. Start your TTS server, and install a model on it. For LocalAI: `local-ai models install omnivoice-cpp-hq`.
-2. Set `endpoint` and `model` in `config/voices.toml`. For a server on the same computer, use
-   `http://host.docker.internal:<port>/v1`: in the container, `localhost` is the container itself. If the container
-   cannot find this name (Docker Engine on Linux), use the IP address of the computer.
+1. Start the [TTS server of `compose.yaml`](#the-tts-server-of-composeyaml), or
+   [a different server](#use-a-different-tts-server).
+2. If you use a different server, set `endpoint`, `model` and `method` in `config/voices.toml`.
 3. If the server needs a key, put it in `secrets/tts_api_key`. Do not put the key in `voices.toml`.
 4. Set the voices in `[voices]`: a voice for each race and sex, or a `default`. A voice is `original`, `skip` (no
    files), or the name of a voice of your server.
@@ -67,6 +68,51 @@ times. The step keeps the audio in the cache, thus the next run continues and se
 
 Do not use `docker compose run -d` for a run in the background: compose alone runs mwpipe as UID 1000, not as your
 user, and then mwpipe cannot write the cache and the state.
+
+## The TTS server of `compose.yaml`
+
+`compose.yaml` has an optional TTS server: [audio.cpp](https://github.com/0xShug0/audio.cpp) with the model OmniVoice. The
+example `voices.toml` uses it. The first start downloads the image and the model (1.6 GB).
+
+| Service | Hardware | Image (download) |
+| --- | --- | --- |
+| `tts-cuda` | NVIDIA GPU, on Linux with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), or on Windows with Docker Desktop (WSL 2) | 2.9 GB |
+| `tts-vulkan` | AMD or Intel GPU on Linux. Set `RENDER_GID` in `.env` (see `.env.example`) | 0.3 GB |
+| `tts-cpu` | No GPU. It is very slow: use it only for a test | 0.3 GB |
+
+**Licence:** The licence of the OmniVoice model is CC-BY-NC. It does not permit commercial use.
+
+1. Start one service, and wait until it is ready:
+
+   ```sh
+   docker compose up -d --wait tts-cuda
+   ```
+
+2. If the service does not start, examine its log:
+
+   ```sh
+   docker compose logs tts-cuda
+   ```
+
+3. After the voices step, stop the service. This makes the memory of the GPU free:
+
+   ```sh
+   docker compose stop tts-cuda
+   ```
+
+Docker on macOS cannot use the GPU. On a Mac, start a server outside Docker, for example LocalAI or the macOS release of
+audio.cpp, and [use it as a different server](#use-a-different-tts-server).
+
+### Use a different TTS server
+
+- **Address:** For a server on the same computer, set `endpoint = "http://host.docker.internal:<port>/v1"`. In the
+  container, `localhost` is the container itself. On Linux, the server must also accept connections from the Docker
+  network, not only on `127.0.0.1`.
+- **LocalAI:** Install the model with `local-ai models install omnivoice-cpp-hq`. Then set `model = "omnivoice-cpp-hq"`
+  in `[tts]` and `method = "localai"` in `[cloning]`.
+- **audio.cpp outside Docker:** Start it with the options of [`docker/tts/start.sh`](../docker/tts/start.sh). Keep
+  `model` and `[cloning]` of the example.
+- **Other servers:** See [How the server gets the clip](voices-cloning.md#how-the-server-gets-the-clip).
 
 ## Commands
 
@@ -327,13 +373,13 @@ best quality, remove the directory `voices/` in the cache instead: then the step
 
 A TTS model that clones voices can need many seconds for one text. These settings have the largest effect:
 
-- `model`: `omnivoice-cpp-hq` (OmniVoice HQ, the default) gave the closest voices in listening tests. It needs about
+- `model`: OmniVoice gave the closest voices in listening tests, with LocalAI (`omnivoice-cpp-hq`). There, it needs about
   13 s for one line on an AMD RX 6600 (Vulkan) and about 32 s on an Apple M4. `qwen3-tts-llamacpp` (Qwen3-TTS) needs 3
   to 5 s, but its voices are less close.
 - `reference_seconds` in `[cloning]`: a shorter clip makes each line faster (see
   [Cloned and designed voices](voices-cloning.md#the-length-of-the-clip)).
-- `concurrency`: LocalAI makes the requests for one model one after the other. More than 1 does not make the step faster
-  there.
+- `concurrency`: audio.cpp and LocalAI make the requests for one model one after the other. More than 1 does not make the
+  step faster there.
 
 A change of the model, of a voice or of its clip makes all files of the voice again.
 
@@ -502,6 +548,7 @@ import removes the files that the plan no longer has, as the voices step does.
 
 | Version before the update | Effect of the update |
 | --- | --- |
+| 1.19 and older | The example `voices.toml` uses the [TTS server of `compose.yaml`](#the-tts-server-of-composeyaml), not LocalAI. If you use LocalAI, keep `endpoint`, `model` and `[cloning]` of your file. A different `model` makes all files again. |
 | 1.18 and older | The first run makes some lines again: the lines with stage directions, a player name between two commas, or a wrong "a" or "an". It removes the files of the lines without words. |
 | 1.18 and older | The defaults of `reference_seconds` (12) and `unique_min_seconds` (10) are now 6. If `voices.toml` does not set `reference_seconds`, the step makes all files of the voice `original` again. To keep the old files and characters, set the old values. |
 | 1.19 and older | The files in the cache keep their old level. See [Normalize old files](#normalize-old-files). |

@@ -58,7 +58,9 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
 - mwpipe reads at most 64 MiB for one file of a BSA, and decodes at most 120 s of one clip.
 - `voices preview` escapes the texts and names from plugins in its `index.html`. Its file names have only ASCII
   letters, digits, `-` and `_`. It removes files only from a folder that has a page of `voices preview`.
-
+- The optional TTS server of `compose.yaml` has no key, and it cannot use one. Thus `compose.yaml` does not publish its
+  port. The other containers of the project, and programs on a Linux host, can reach it. The images are pinned by
+  digest, and `docker/tts/start.sh` starts the server only if the model has the pinned SHA-256.
 - `scripts/voice-designer.html` puts names, texts and server answers into the page only as text. Its Content Security
   Policy permits no file from the network. The page sends its token only to the server that the user enters, and
   removes a used token if the user enters a different server. The browser keeps the token only if the user selects this.

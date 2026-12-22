@@ -10,8 +10,8 @@ how to design a voice for a race that has none.
 ## Original voices
 
 The voice `original` makes the new lines sound like the voice actors of the game. It is the `default` in the example
-`voices.toml`. The TTS model must clone a voice from a reference clip, for example OmniVoice HQ (`omnivoice-cpp-hq` in
-LocalAI) or Qwen3-TTS (`qwen3-tts-llamacpp`).
+`voices.toml`. The TTS model must clone a voice from a reference clip, for example OmniVoice (`omnivoice` in the
+[TTS server of `compose.yaml`](voices-guide.md#the-tts-server-of-composeyaml), `omnivoice-cpp-hq` in LocalAI) or Qwen3-TTS (`qwen3-tts-llamacpp`).
 
 The step sends clips of the game voices to your TTS server only after you allow it: set `VOICE_CLONING_CONSENT=yes` in
 `.env`. Set it only if you have the right to clone these voices. This is necessary also for designed voices.
@@ -28,11 +28,12 @@ You do not prepare voices on the server. mwpipe does these things:
 
 `method` in `[cloning]` selects how:
 
-- `localai` (the default): a LocalAI voice profile (`POST /api/voice-profiles`). mwpipe makes a new profile only if the
+- `localai` (the default if `voices.toml` has no `method`): a LocalAI voice profile (`POST /api/voice-profiles`). mwpipe makes a new profile only if the
   clip changes or the server lost it.
 - `directory`: `<name>.wav` and `<name>.txt` in a folder that the server reads. `compose.yaml` mounts
   `TTS_REFERENCE_DIR` (default `./references`) at `/references`. Give your server the same folder.
-- `inline`: the clip in each speech request, in JSON fields that you set in `[cloning.fields]`.
+- `inline` (in the example `voices.toml`): the clip in each speech request, in JSON fields that you set in
+  `[cloning.fields]`. A field can be a text, a table or a list. The example has the fields of audio.cpp.
 
 LocalAI gives a user who is not an administrator at most 20 profiles (and 100 MiB of clips). With more cloned voices than
 `max_profiles` (default 20), the step makes the lines in groups of voices, and removes its profiles of the earlier
