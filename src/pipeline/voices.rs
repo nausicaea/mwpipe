@@ -497,19 +497,13 @@ mod tests {
         let esp = fs::read(s.mods_dir.join("Mod/Mod.esp")).unwrap();
         fs::remove_dir_all(s.mods_dir.join("Mod")).unwrap();
         let archive = make_zip(&s.downloads_dir.join("Mod.zip"), &[("Mod.esp", &esp)]);
-        let coll_dir = s.state_dir.join("collections/test-1");
-        crate::testutil::write_json(
-            &coll_dir.join("collection.json"),
+        crate::testutil::write_collection(
+            &s,
             &serde_json::json!({
                 "info": {"name": "Test"},
                 "mods": [{"name": "Mod", "source": {"type": "nexus", "modId": 1, "fileId": 2,
                                                     "md5": crate::util::md5sum(&archive).unwrap()}}],
             }),
-        );
-        crate::testutil::write_json(
-            &s.state_dir.join("current.json"),
-            &serde_json::json!({"slug": "test", "game": "morrowind", "revision": 1, "name": "Test",
-                                "dir": coll_dir.display().to_string()}),
         );
         install(&s);
         let tts = FakeTts::default();

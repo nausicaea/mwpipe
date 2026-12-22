@@ -100,6 +100,15 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
     save_json(path, value).unwrap();
 }
 
+/// Write `collection.json` and make it the current collection.
+pub fn write_collection(s: &Settings, collection: &Value) {
+    write_json(&s.state_dir.join("collections/c/collection.json"), collection);
+    write_json(
+        &s.state_dir.join("current.json"),
+        &json!({"slug": "c", "game": "morrowind", "revision": 1, "name": "C", "dir": "collections/c"}),
+    );
+}
+
 /// A zip archive in memory (the same bytes for the same files).
 pub fn zip_bytes<D: AsRef<[u8]>>(files: &[(&str, D)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

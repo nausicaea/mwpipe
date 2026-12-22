@@ -3,10 +3,10 @@ use super::plugins::tests::{cat, stat};
 use super::steps::spec_hash;
 use super::*;
 use crate::openmw_cfg::quote;
-use crate::testutil::FnRunner;
-use crate::testutil::dir;
-use crate::testutil::tes3;
-use crate::testutil::{FakeClient, make_zip, names_in, no_reports, pipeline, settings, strings, touch, write_json};
+use crate::testutil::{
+    FakeClient, FnRunner, dir, make_zip, names_in, no_reports, pipeline, reverse_plugins, settings, strings, tes3,
+    touch, write_collection, write_json,
+};
 use crate::tools;
 use crate::util::{file_name, md5sum};
 use rstest::rstest;
@@ -177,9 +177,8 @@ fn full_offline(dir: TempDir) {
             ("ModA/Data Files/scripts.omwscripts", "c"),
         ],
     );
-    let coll_dir = s.state_dir.join("collections/test-1");
-    write_json(
-        &coll_dir.join("collection.json"),
+    write_collection(
+        &s,
         &json!({
             "info": {"name": "Test"},
             "mods": [{"name": "Mod A", "source": {"type": "nexus", "modId": 1, "fileId": 2, "md5": md5sum(&archive).unwrap()}}],
@@ -187,10 +186,6 @@ fn full_offline(dir: TempDir) {
                           {"id": "moda.esp", "name": "ModA.esp", "enabled": true},
                           {"id": "scripts.omwscripts", "name": "scripts.omwscripts", "enabled": false}],
         }),
-    );
-    write_json(
-        &s.state_dir.join("current.json"),
-        &json!({"slug": "test", "game": "morrowind", "revision": 1, "name": "Test", "dir": coll_dir.display().to_string()}),
     );
 
     let mut pipe = Pipeline::new(s.clone(), Options::default()).unwrap();
@@ -202,7 +197,7 @@ fn full_offline(dir: TempDir) {
     assert_eq!(cfg.content, ["Morrowind.esm", "Tribunal.esm", "ModA.esp"]);
     assert_eq!(cfg.archives, ["Morrowind.bsa", "ModA.bsa"]);
     assert_eq!(cfg.data[0], s.morrowind_data);
-    assert!(cfg.data.iter().any(|d| d.starts_with(s.mods_dir.join("test"))), "mods go under the name slug");
+    assert!(cfg.data.iter().any(|d| d.starts_with(s.mods_dir.join("c"))), "mods go under the name slug");
     assert_eq!(cfg.data.last().unwrap(), &s.generated_dir);
     // The missing Morrowind.ini values are added. The values in openmw.cfg stay.
     let expected: BTreeMap<String, String> = [
@@ -222,7 +217,7 @@ fn full_offline(dir: TempDir) {
             "gocoverify" => &[tools::GROUNDCOVER_DELETED, tools::GROUNDCOVER_PLUGIN],
             "lumenaire" => &[tools::LIGHTS_OUTPUT],
             "plox" => {
-                crate::testutil::reverse_plugins(cfg_path, &[]);
+                reverse_plugins(cfg_path, &[]);
                 &[]
             }
             _ => &[],
@@ -254,15 +249,6 @@ fn full_offline(dir: TempDir) {
     let cfg = OpenMWConfig::load(&s.openmw_cfg).unwrap();
     assert_eq!(cfg.content[0], "ModA.esp");
     assert_eq!(cfg.content[cfg.content.len() - 3..], generated_names);
-}
-
-/// Write `collection.json` and make it the current collection.
-fn write_collection(s: &Settings, collection: &Value) {
-    write_json(&s.state_dir.join("collections/c/collection.json"), collection);
-    write_json(
-        &s.state_dir.join("current.json"),
-        &json!({"slug": "c", "game": "morrowind", "revision": 1, "name": "C", "dir": "collections/c"}),
-    );
 }
 
 fn collection_with_order(s: &Settings, order: &[&str]) {

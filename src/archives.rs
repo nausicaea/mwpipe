@@ -442,10 +442,11 @@ mod tests {
         assert_eq!(extract_with(&archive, &dest, limit, &[], POLL).is_ok(), extracted);
     }
 
-    #[test]
-    fn gib_is_short() {
-        assert_eq!(gib(10 * GIB), "10");
-        assert_eq!(gib(GIB / 2), "0.5");
+    #[rstest]
+    #[case::whole(10 * GIB, "10")]
+    #[case::half(GIB / 2, "0.5")]
+    fn gib_is_short(#[case] bytes: u64, #[case] expected: &str) {
+        assert_eq!(gib(bytes), expected);
     }
 
     #[rstest]
