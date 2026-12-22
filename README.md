@@ -8,8 +8,8 @@ Everything runs in Docker. The host needs Docker only.
 > almost all of the code, the tests, the Docker files and the documentation in Claude Code
 > sessions. A human gave the requirements, examined the results and merged the changes.
 >
-> - Model: Claude Opus 5.5 (`claude-opus-5-5`), through Claude Code
-> - Development time: 2026-11-20 to 2026-11-27
+> - Models: Claude Sonnet 5.5, Claude Opus 5.5 and later models, through Claude Code
+> - Development time: since 2026-11-20
 
 ```
 collection URL / nxm link
