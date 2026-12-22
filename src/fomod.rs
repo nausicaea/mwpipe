@@ -568,16 +568,30 @@ mod tests {
         assert!(!dir.path().join("ModData/escaped.esp").exists());
     }
 
+    /// The correct file `a.esp` makes sure that the result does not come from an install without files.
     #[rstest]
-    fn source_outside_the_archive_is_rejected(dir: TempDir) {
-        for xml in
-            [r#"<file source="../secret" destination="stolen.txt"/>"#, r#"<folder source=".." destination="stolen"/>"#]
-        {
-            let config = containment_tree(dir.path(), xml);
-            let dest = dir.path().join("mod");
-            assert!(FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest).is_err(), "{xml}");
-            assert!(!dest.join("stolen.txt").exists() && !dest.join("stolen").exists());
-        }
+    #[case::file(r#"<file source="../secret" destination="stolen"/>"#)]
+    #[case::folder(r#"<folder source=".." destination="stolen"/>"#)]
+    #[case::windows_path(r#"<file source="fomod\..\..\secret" destination="stolen"/>"#)]
+    #[case::absolute_path(r#"<file source="/etc/passwd" destination="stolen"/>"#)]
+    fn source_outside_the_archive_is_not_copied(dir: TempDir, #[case] xml: &str) {
+        let config = containment_tree(dir.path(), &format!(r#"<file source="a.esp"/>{xml}"#));
+        let dest = dir.path().join("mod");
+        let (result, logs) =
+            crate::util::capture_logs(|| FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest));
+        assert_eq!(names_in(&dest), ["a.esp"]);
+        assert!(result.is_err() || logs.iter().any(|(level, _)| *level == log::Level::Warn), "{logs:?}");
+    }
+
+    /// `archives::sanitise` removes the symlinks before the install. This is the second control.
+    #[rstest]
+    fn source_through_a_symlink_is_rejected(dir: TempDir) {
+        let config = containment_tree(dir.path(), r#"<file source="link" destination="stolen"/>"#);
+        std::os::unix::fs::symlink(dir.path().join("secret"), dir.path().join("tree/link")).unwrap();
+        let dest = dir.path().join("mod");
+        let err = FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest).unwrap_err();
+        assert!(err.to_string().contains("is outside the archive"), "{err}");
+        assert_eq!(names_in(&dest), [] as [&str; 0]);
     }
 
     #[rstest]
@@ -609,5 +623,25 @@ mod tests {
         let config = touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes());
         FomodInstaller::new(&config, &[], 600).unwrap().install(&dir.path().join("mod")).unwrap();
         assert!(FomodInstaller::new(&config, &[], 599).unwrap().install(&dir.path().join("mod2")).is_err());
+    }
+
+    #[rstest]
+    #[case::not_xml("<config>", "ModuleConfig.xml: ")]
+    #[case::entity_loop(r#"<!DOCTYPE c [<!ENTITY a "&b;"><!ENTITY b "&a;">]><c>&a;</c>"#, "entity reference loop")]
+    fn an_incorrect_xml_file_is_an_error(dir: TempDir, #[case] xml: &str, #[case] message: &str) {
+        let config = touch(&dir.path().join("fomod/ModuleConfig.xml"), xml.as_bytes());
+        let err = FomodInstaller::with_default_limit(&config, &[]).err().expect("an error").to_string();
+        assert!(err.contains("ModuleConfig.xml: ") && err.contains(message), "{err}");
+    }
+
+    #[rstest]
+    fn choices_without_a_group_give_a_warning(dir: TempDir) {
+        let config = containment_tree(dir.path(), r#"<file source="a.esp"/>"#);
+        let choices: Vec<ChoiceStep> =
+            serde_json::from_value(serde_json::json!([{"name": "Main", "groups": [{"name": "Pick"}]}])).unwrap();
+        let mut inst = FomodInstaller::with_default_limit(&config, &choices).unwrap();
+        let (plan, logs) = crate::util::capture_logs(|| inst.plan());
+        assert_eq!(plan.unwrap().len(), 1);
+        assert!(logs.iter().any(|(l, m)| *l == log::Level::Warn && m.contains(r#"no step "Main" with group "Pick""#)));
     }
 }

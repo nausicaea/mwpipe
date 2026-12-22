@@ -190,4 +190,12 @@ pub(crate) mod tests {
         entry.size = 10;
         assert!(read(&path, &entry).is_err());
     }
+
+    #[rstest]
+    fn a_very_large_entry_is_not_read(dir: TempDir) {
+        let path = touch(&dir.path().join("a.bsa"), &bsa_with(&[("a", b"abc")]));
+        let mut entry = entries(&path).remove(0);
+        entry.size = u32::try_from(MAX_FILE).unwrap() + 1;
+        assert!(read(&path, &entry).unwrap_err().to_string().contains("larger than 64 MiB"));
+    }
 }

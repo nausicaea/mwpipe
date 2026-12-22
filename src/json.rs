@@ -204,4 +204,15 @@ mod tests {
     fn texts_of_a_field(#[case] value: Value, #[case] expected: Option<&str>) {
         assert_eq!(sample(json!({"name": value})).name.as_deref(), expected);
     }
+
+    #[test]
+    fn maps_of_texts() {
+        let map = |value: Value| text_map(value).unwrap();
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            map(json!({"a": "x", "b": 1, "c": true, "d": null, "e": []})),
+            [pair("a", "x"), pair("b", "1"), pair("c", "true")]
+        );
+        assert_eq!(map(json!(["a"])), []);
+    }
 }
