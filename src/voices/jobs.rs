@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use super::cache::{Job, cache_key};
 use super::config::{ORIGINAL, SKIP, VoiceConfig};
 use super::estimate::{ALL_SOURCES, by_source};
-use super::generate::{Job, cache_key};
 use super::pronunciation::Speller;
 use super::records::{Info, LoadOrder, Names, Npc};
 use super::{Dir, Plan, cloning, text};

@@ -20,7 +20,7 @@ keep an index of the most important data, so that the first part of a run is fas
 | `base_texts` (`src/voices/mod.rs`) | Reads `Morrowind.esm`, `Tribunal.esm`, `Bloodmoon.esm` (and Patch for Purists) a second time, to compare the texts. | No index is necessary. `read_load_order` reads these plugins already and can keep their texts. |
 | `voice_index` (`src/voices/mod.rs`) | Lists the `Sound/Vo/AIV` folders and the file tables of the BSAs. | Probably not. It reads only file names. |
 | `references` (`src/pipeline/voices/references.rs`) | Finds the clips, decodes the MP3 files (also from BSAs), resamples them and joins them into one WAV clip for each voice. With `unique_actors`, there are many voices. | Probably yes. The result changes only when the clips or the settings change. The cache key can be the list of clips, `reference_seconds`, and the size and time of the source files. |
-| `apply` (`src/voices/generate.rs`) | Copies the files from the cache into `GeneratedVoices/`. | No. The manifest already prevents a second copy of the same file. |
+| `apply` (`src/voices/output.rs`) | Copies the files from the cache into `GeneratedVoices/`. | No. The manifest already prevents a second copy of the same file. |
 
 ## Recommended order
 

@@ -3,7 +3,7 @@
 //! the cache and does not need a TTS service.
 //!
 //! The ZIP file has one `<cache key>.mp3` for each file of the last run (voices.json), and `voices.toml`. The
-//! cache key is the hash of the model, the voice and the text (`generate::cache_key`). Thus the other computer
+//! cache key is the hash of the model, the voice and the text (`cache::cache_key`). Thus the other computer
 //! uses a file only if its plan has the same line with the same voice.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,8 @@ use std::path::Path;
 use crate::bail;
 use crate::util::{Context, Error, Result, load_json_or_default, write_atomic};
 
-use super::generate::{MAX_AUDIO, is_cache_name, is_mp3};
+use super::cache::is_cache_name;
+use super::tts::{MAX_AUDIO, is_mp3};
 
 /// The file name that means stdin or stdout.
 pub const STDIO: &str = "-";

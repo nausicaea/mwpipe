@@ -12,15 +12,16 @@ use crate::bail;
 use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::read_tts_keys;
 use crate::util::{Align, Context, Reports, Result, Table, check_writable, ext_lower};
+use crate::voices::cache::{Job, needs_generation, pending};
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner, Reference};
 use crate::voices::config::{ORIGINAL, SKIP, Server, VoiceConfig};
 use crate::voices::estimate::{self, Rate};
-use crate::voices::generate::{
-    Backend, HttpTts, Job, Keys, Speakers, Tts, apply, copy_again, needs_generation, output_dirs, pending, run_jobs,
-};
+use crate::voices::generate::{Backend, Speakers, run_jobs, select};
 use crate::voices::normalize::normalize_cache;
+use crate::voices::output::{apply, copy_again, output_dirs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::transfer::{self, STDIO};
+use crate::voices::tts::{HttpTts, Keys, Tts};
 use crate::voices::{self, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
@@ -186,7 +187,7 @@ impl Workspace {
         let rate_file = self.settings.state_dir.join(RATE);
         if self.settings.dry_run {
             if services.is_some() {
-                let selection = voices::generate::select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
+                let selection = select(&inputs.jobs, &inputs.vcfg, &inputs.cache);
                 log::info!("[dry-run] voices: would make {}", selection.describe(&inputs.jobs));
                 inputs.estimate(reports, Rate::load(&rate_file)?.as_ref());
             }
@@ -417,7 +418,7 @@ impl Inputs {
             );
         }
         let selected: HashSet<&str> =
-            voices::generate::select(&self.jobs, &self.vcfg, &self.cache).jobs().map(|job| job.key.as_str()).collect();
+            select(&self.jobs, &self.vcfg, &self.cache).jobs().map(|job| job.key.as_str()).collect();
         let cloned: HashSet<&str> = groups.iter().flatten().map(String::as_str).collect();
         let (mut failed, mut rates) = (Vec::new(), Vec::new());
         for (n, group) in groups.iter().enumerate() {
@@ -435,7 +436,7 @@ impl Inputs {
             let in_group = |job: &Job| {
                 let voice = job.voice.as_str();
                 (group.iter().any(|v| v == voice) || (n == 0 && !cloned.contains(voice)))
-                    && (selected.contains(job.key.as_str()) || voices::generate::cached(&self.cache, job).is_file())
+                    && (selected.contains(job.key.as_str()) || voices::cache::cached(&self.cache, job).is_file())
             };
             let jobs: Cow<IndexMap<voices::Dir, Job>> = if groups.len() == 1 {
                 Cow::Borrowed(&self.jobs)
@@ -455,7 +456,7 @@ impl Inputs {
     /// group if there are none. Stop if the user did not give the consent.
     fn groups(&self, consent: bool) -> Result<Vec<Vec<String>>> {
         let prefix = format!("{ORIGINAL}:");
-        let selection = voices::generate::select(&self.jobs, &self.vcfg, &self.cache);
+        let selection = select(&self.jobs, &self.vcfg, &self.cache);
         let mut todo: Vec<String> = selection
             .jobs()
             .filter(|job| job.voice.strip_prefix(&prefix).is_some_and(|name| self.references.contains_key(name)))
@@ -577,8 +578,8 @@ mod tests {
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
     use crate::voices::cloning::tests::FakeCloner;
-    use crate::voices::generate::tests::FakeTts;
     use crate::voices::records::tests::{cell, dial, info, npc, plugin};
+    use crate::voices::tts::tests::FakeTts;
     use rstest::rstest;
     use std::fs;
     use std::path::Path;

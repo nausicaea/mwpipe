@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::bail;
 use crate::util::{Align, Context, Reports, Result, Table, ext_lower, file_name, sorted_dir};
 
-use super::generate::{Job, cached};
+use super::cache::{Job, cached};
 use super::jobs::speaker;
 use super::records::{Info, LoadOrder};
 use super::{Dir, Plan};

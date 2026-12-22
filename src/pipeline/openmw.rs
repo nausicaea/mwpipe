@@ -12,7 +12,7 @@ use crate::openmw_cfg::{OpenMWConfig, dedupe, import_ini_fallbacks};
 use crate::textures::{report as report_textures, scan_missing_textures};
 use crate::tools::{self};
 use crate::util::{Context, Reports, Result, ext_lower, file_name, load_json_or_default, sorted_dir};
-use crate::voices::generate::{output_dirs, rename_old_dirs};
+use crate::voices::output::{output_dirs, rename_old_dirs};
 
 use super::plugins::{archive_files, detect_groundcover, drop_missing_masters, needs_lua_records, plugins_by_name};
 use super::{BASE_ARCHIVES, BASE_MASTERS, LUMENAIRE_DEFAULTS, Manifest, Plugins, SortMode, Step, Workspace};

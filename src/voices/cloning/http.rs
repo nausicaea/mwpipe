@@ -17,7 +17,7 @@ use crate::util::{Context, Result, load_json, save_json, write_atomic};
 
 use super::{Cloner, Reference, Speaker};
 use crate::voices::config::{Method, Server, VoiceConfig};
-use crate::voices::generate::{Keys, auth_headers};
+use crate::voices::tts::{Keys, auth_headers};
 
 /// A LocalAI profile that mwpipe made (state/voice-profiles.json).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

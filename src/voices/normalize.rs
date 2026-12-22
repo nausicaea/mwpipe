@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::util::{Context, Result, file_name, sorted_dir, write_atomic};
 
 use super::audio::{self, decode_line, encode_mp3, needs_gain, normalize};
-use super::generate::is_cache_name;
+use super::cache::is_cache_name;
 
 /// The result of `normalize_cache`.
 #[derive(Debug, Default)]

@@ -71,7 +71,7 @@ mod tests {
     use crate::testutil::{capture_reports, dir, names_in, touch};
     use crate::util::capture_logs;
     use crate::voices::cloning::tests::FakeCloner;
-    use crate::voices::generate::tests::FakeTts;
+    use crate::voices::tts::tests::FakeTts;
     use rstest::rstest;
     use std::fs;
     use tempfile::TempDir;
