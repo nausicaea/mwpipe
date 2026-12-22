@@ -11,7 +11,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::archives::extract;
+use crate::archives::{extract, gib};
 use crate::bail;
 use crate::collection::{HashEntry, Mod};
 use crate::fomod::{FomodInstaller, find_module_config};
@@ -82,12 +82,15 @@ pub fn find_data_roots(tree: &Path) -> Vec<PathBuf> {
 }
 
 /// Replicate mode: find each listed file in the archive (by path suffix) and copy it.
-pub fn install_from_hashes(tree: &Path, hashes: &[HashEntry], dest: &Path) -> Result<usize> {
+///
+/// `limit` is the maximum size in bytes of all copies: the list can name one file of the archive many times.
+pub fn install_from_hashes(tree: &Path, hashes: &[HashEntry], dest: &Path, limit: u64) -> Result<usize> {
     let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for path in walk_files(tree).into_iter().filter(|p| p.is_file()) {
         index.entry(file_name(&path).to_lowercase()).or_default().push(path);
     }
     let mut copied = 0;
+    let mut size = 0u64;
     for entry in hashes {
         let Some(raw) = entry.path.as_deref() else { continue };
         let want = norm_rel(raw);
@@ -108,6 +111,14 @@ pub fn install_from_hashes(tree: &Path, hashes: &[HashEntry], dest: &Path) -> Re
             log::warn!("replicate: {want} is not in the archive");
             continue;
         };
+        size += fs::metadata(src).ctx(src)?.len();
+        if size > limit {
+            bail!(
+                "replicate: the installed files are larger than the limit of {} GiB. \
+                 If the collection is correct, increase the limit with --extract-limit.",
+                gib(limit)
+            );
+        }
         create_parent(&target)?;
         fs::copy(src, &target).ctx(src)?;
         copied += 1;
@@ -150,7 +161,7 @@ fn folder_hints(module: &Mod, archive_name: &str, tree: &Path, roots: &[PathBuf]
 ///
 /// If you give `hints`, it receives lines that describe the choices of the archive (FOMOD options,
 /// alternative data folders). The lines also show which choices were installed.
-/// `limit` is the maximum size in bytes of the extracted archive and of the FOMOD install.
+/// `limit` is the maximum size in bytes of the extracted archive and of the installed files.
 pub fn install_mod(
     module: &Mod,
     archive: &Path,
@@ -208,7 +219,7 @@ fn install_tree(
     }
 
     if !module.hashes.is_empty() {
-        let count = install_from_hashes(tree, &module.hashes, mod_dir)?;
+        let count = install_from_hashes(tree, &module.hashes, mod_dir, limit)?;
         log::info!("{}: replicated {count}/{} files", module.name, module.hashes.len());
         return Ok(vec![mod_dir.to_path_buf()]);
     }
@@ -463,7 +474,7 @@ mod tests {
         let t = dir.path();
         touch(&t.join("arc/Mod/Data Files/Meshes/A.nif"), b"x");
         touch(&t.join("arc/Mod/Data Files/Extra.esp"), b"x");
-        assert_eq!(install_from_hashes(&t.join("arc"), &[path("meshes\\a.nif")], &t.join("out")).unwrap(), 1);
+        assert_eq!(install_from_hashes(&t.join("arc"), &[path("meshes\\a.nif")], &t.join("out"), 1).unwrap(), 1);
         assert!(t.join("out/meshes/a.nif").exists());
         assert!(!t.join("out/Extra.esp").exists());
     }
@@ -473,8 +484,23 @@ mod tests {
         let tree = dir.path().join("tree");
         touch(&tree.join("x../evil.esp"), b"e");
         let dest = dir.path().join("mods/mod");
-        assert!(install_from_hashes(&tree, &[path("../evil.esp")], &dest).is_err());
+        assert!(install_from_hashes(&tree, &[path("../evil.esp")], &dest, 1).is_err());
         assert!(!dir.path().join("mods/evil.esp").exists());
+    }
+
+    /// The search ignores the case, thus these three names find the same file.
+    #[rstest]
+    #[case::at_the_limit(30, true)]
+    #[case::over_the_limit(29, false)]
+    fn replicated_copies_count_against_the_limit(dir: TempDir, #[case] limit: u64, #[case] ok: bool) {
+        touch(&dir.path().join("arc/big.bsa"), &[0; 10]);
+        let hashes = ["big.bsa", "Big.bsa", "BIG.bsa"].map(path);
+        let dest = dir.path().join("out");
+        match install_from_hashes(&dir.path().join("arc"), &hashes, &dest, limit) {
+            Ok(count) => assert!(ok && count == 3),
+            Err(err) => assert!(!ok && err.to_string().contains("--extract-limit"), "{err}"),
+        }
+        assert!(crate::archives::tree_size(&dest) <= limit);
     }
 
     #[rstest]

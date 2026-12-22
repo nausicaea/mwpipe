@@ -18,6 +18,10 @@ use crate::util::{
     Context, Error, Result, copy_tree, create_parent, file_name, is_inside, norm_rel, resolve_ci, safe_join,
 };
 
+/// The deepest level of an XML element. Real installers use approximately 12 levels. `deps_met` calls itself for each
+/// level, thus a file without this limit can use all of the stack.
+const MAX_DEPTH: usize = 100;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
     pub source: String,
@@ -114,8 +118,11 @@ impl FomodInstaller {
     pub fn new(module_config: &Path, choices: &[ChoiceStep], limit: u64) -> Result<Self> {
         let base = module_config.parent().and_then(Path::parent).unwrap_or(Path::new(".")).to_path_buf();
         let xml = decode_xml(&fs::read(module_config).ctx(module_config)?);
-        Document::parse_with_options(&xml, Self::options())
+        let doc = Document::parse_with_options(&xml, Self::options())
             .map_err(|err| Error::new(format!("{}: {err}", module_config.display())))?;
+        if doc.descendants().any(|node| node.is_element() && node.ancestors().nth(MAX_DEPTH + 1).is_some()) {
+            bail!("{}: the XML elements have more than {MAX_DEPTH} levels", module_config.display());
+        }
         Ok(FomodInstaller {
             base,
             xml,
@@ -294,6 +301,9 @@ impl FomodInstaller {
         // Lower priority first, so that files with higher priority overwrite them. The sort is stable for equal priority.
         plan.sort_by_key(|i| i.priority);
         for item in plan {
+            // a malicious ModuleConfig.xml can name '../..' or a symlinked folder
+            let outside = || Error::new(format!("FOMOD: the source {:?} is outside the archive", item.source));
+            safe_join(&self.base, &item.source).map_err(|_| outside())?;
             let src =
                 if item.source.is_empty() { Some(self.base.clone()) } else { resolve_ci(&self.base, &item.source) };
             let Some(src) = src else {
@@ -301,8 +311,7 @@ impl FomodInstaller {
                 continue;
             };
             if !is_inside(&self.base, &src) {
-                // a malicious ModuleConfig.xml can name '../..' or a symlinked folder
-                bail!("FOMOD: the source {:?} is outside the archive", item.source);
+                return Err(outside());
             }
             let target = safe_join(dest, &item.destination).map_err(|_| {
                 Error::new(format!("FOMOD: the destination {:?} is outside the mod folder", item.destination))
@@ -592,6 +601,34 @@ mod tests {
         let err = FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest).unwrap_err();
         assert!(err.to_string().contains("is outside the archive"), "{err}");
         assert_eq!(names_in(&dest), [] as [&str; 0]);
+    }
+
+    /// The correct file `a.esp` makes sure that the error does not come from an install without files.
+    #[rstest]
+    #[case::file(r#"<file source="../secret" destination="stolen"/>"#)]
+    #[case::folder(r#"<folder source=".." destination="stolen"/>"#)]
+    #[case::windows_path(r#"<file source="fomod\..\..\secret" destination="stolen"/>"#)]
+    #[case::missing(r#"<file source="../missing" destination="stolen"/>"#)]
+    fn a_source_that_leaves_the_archive_stops_the_install(dir: TempDir, #[case] xml: &str) {
+        let config = containment_tree(dir.path(), &format!(r#"<file source="a.esp"/>{xml}"#));
+        let dest = dir.path().join("mod");
+        let err = FomodInstaller::with_default_limit(&config, &[]).unwrap().install(&dest).unwrap_err();
+        assert!(err.to_string().contains("is outside the archive"), "{err}");
+        assert_eq!(names_in(&dest), ["a.esp"]);
+    }
+
+    /// `config` is level 1.
+    #[rstest]
+    #[case::deepest(MAX_DEPTH - 1, true)]
+    #[case::too_deep(MAX_DEPTH, false)]
+    #[case::very_deep(100_000, false)]
+    fn the_depth_of_the_xml_has_a_limit(dir: TempDir, #[case] levels: usize, #[case] ok: bool) {
+        let xml = format!("<config>{}{}</config>", "<dependencies>".repeat(levels), "</dependencies>".repeat(levels));
+        let config = touch(&dir.path().join("fomod/ModuleConfig.xml"), xml.as_bytes());
+        match FomodInstaller::with_default_limit(&config, &[]) {
+            Ok(_) => assert!(ok),
+            Err(err) => assert!(!ok && err.to_string().contains("more than 100 levels"), "{err}"),
+        }
     }
 
     #[rstest]

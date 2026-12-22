@@ -38,8 +38,9 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
   these paths tries to leave its folder: an archive entry, a FOMOD source or destination, a replicate-mode path, a
   bundled file name, or a data folder of a mod (`+` lines and the `mwpipe` key of `collection.json`).
 - mwpipe verifies each download by MD5 when the collection gives one.
-- The extracted size of one archive, a FOMOD install and the size of one download have a limit (10 GiB by default,
-  `--extract-limit`). A download stops when it gets no data for 120 seconds.
+- The extracted size of one archive, a FOMOD or replicate-mode install and the size of one download have a limit
+  (10 GiB by default, `--extract-limit`). A download stops when it gets no data for 120 seconds.
+- mwpipe refuses a FOMOD file whose XML has more than 100 levels, because it could use all of the stack.
 - The image has the official 7-Zip. Outside Docker, mwpipe does not use p7zip, because p7zip can write through a
   symlink in an archive. It uses bsdtar instead.
 - An answer of the Nexus or LocalAI API has a limit of 64 MiB.
