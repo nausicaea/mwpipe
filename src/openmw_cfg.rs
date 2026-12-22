@@ -15,7 +15,25 @@ use crate::util::{Context, LINE_BREAKS, Result, decode_cp1252, split_lines, writ
 pub const USERDATA: &str = "?userdata?";
 pub const MARKER: &str =
     "# ---- managed by mwpipe: edits to data/content/groundcover/fallback-archive below are overwritten ----";
-const FALLBACK_KEYS: &str = include_str!("../data/fallback_keys.txt");
+/// The sections of Morrowind.ini that OpenMW reads as fallback= values. The keys come from the file of the user.
+/// `Weather` and `Question` are also the first word of more sections, for example `Weather Clear`.
+const INI_SECTIONS: [&str; 13] = [
+    "Blood",
+    "FontColor",
+    "Fonts",
+    "Inventory",
+    "Level Up",
+    "LightAttenuation",
+    "Map",
+    "Moons",
+    "Movies",
+    "PixelWater",
+    "Question",
+    "Water",
+    "Weather",
+];
+/// The only key of `[General]` that OpenMW reads. The other keys there are settings of the original engine.
+const WEREWOLF_FOV: (&str, &str) = ("General", "Werewolf FOV");
 
 /// OpenMW path quoting: put the path in double quotes. Put '&' before each '&' and each '"'.
 pub fn quote(path: &str) -> String {
@@ -220,10 +238,17 @@ pub fn dedupe(items: &[String]) -> Vec<String> {
     items.iter().filter(|item| seen.insert(item.to_lowercase())).cloned().collect()
 }
 
-/// Change the Morrowind.ini settings to fallback= pairs. The result is the same as openmw-iniimporter.
+/// True if the value of this key in Morrowind.ini becomes a fallback= value.
+fn is_fallback(section: &str, key: &str) -> bool {
+    let numbered = ["Question ", "Weather "].iter().any(|prefix| section.starts_with(prefix));
+    numbered || INI_SECTIONS.contains(&section) || (section, key) == WEREWOLF_FOV
+}
+
+/// Change the Morrowind.ini settings to fallback= pairs, in the order of the file. The names are those of
+/// openmw-iniimporter. OpenMW ignores a name that it does not know.
 pub fn import_ini_fallbacks(ini: &Path) -> Result<Vec<(String, String)>> {
     let text = decode_cp1252(&fs::read(ini).ctx(ini)?);
-    let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut pairs = Vec::new();
     let mut section = String::new();
     for raw in split_lines(&text) {
         let line = raw.trim_end_matches('\r');
@@ -237,14 +262,10 @@ pub fn import_ini_fallbacks(ini: &Path) -> Result<Vec<(String, String)>> {
             continue;
         }
         let line = line.split(';').next().unwrap_or("");
-        if let Some((key, value)) = partition(line).filter(|(k, v)| !k.is_empty() && !v.is_empty()) {
-            values.entry(format!("{section}:{key}")).or_default().push(value.to_string());
-        }
-    }
-    let mut pairs = Vec::new();
-    for key in FALLBACK_KEYS.lines().filter(|k| !k.is_empty() && !k.starts_with('#')) {
-        for value in values.get(key).into_iter().flatten() {
-            pairs.push((key.replace([' ', ':'], "_"), value.clone()));
+        if let Some((key, value)) = partition(line).filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            && is_fallback(&section, key)
+        {
+            pairs.push((format!("{section}_{key}").replace([' ', ':'], "_"), value.to_string()));
         }
     }
     log::info!("imported {} fallback values from {}", pairs.len(), ini.display());
@@ -318,16 +339,42 @@ mod tests {
     }
 
     #[rstest]
-    fn ini_import(dir: TempDir) {
-        let ini = touch(
-            &dir.path().join("Morrowind.ini"),
-            b"[Weather Thunderstorm]\nThunder Sound ID 0=Thunder0\n[General]\nWerewolf FOV=100 ; comment\nMax FPS=240\n[Level Up]\nLevel2=Hi\n",
-        );
-        let pairs: BTreeMap<_, _> = import_ini_fallbacks(&ini).unwrap().into_iter().collect();
-        assert_eq!(pairs["Weather_Thunderstorm_Thunder_Sound_ID_0"], "Thunder0");
-        assert_eq!(pairs["General_Werewolf_FOV"], "100 ");
-        assert_eq!(pairs["Level_Up_Level2"], "Hi");
-        assert!(!pairs.contains_key("General_Max_FPS"));
+    #[case::numbered_weather("[Weather Thunderstorm]\nThunder Sound ID 0=Thunder0\n", &[("Weather_Thunderstorm_Thunder_Sound_ID_0", "Thunder0")])]
+    #[case::weather("[Weather]\nSunrise Time=6\n", &[("Weather_Sunrise_Time", "6")])]
+    #[case::question("[Question 10]\nSound=Vo\\Misc\\Chargen Q10\n", &[("Question_10_Sound", "Vo\\Misc\\Chargen Q10")])]
+    #[case::comment("[General]\nWerewolf FOV=100 ; comment\n", &[("General_Werewolf_FOV", "100 ")])]
+    #[case::other_general_key("[General]\nMax FPS=240\n", &[])]
+    #[case::other_section("[Archives]\nArchive 0=Tribunal.bsa\n[Weathervane]\nA=1\n", &[])]
+    #[case::empty_value("[Fonts]\nFont 0=\nFont 1=;x\nFont 2=daedric_font\n", &[("Fonts_Font_2", "daedric_font")])]
+    #[case::order_of_the_file("[Level Up]\r\nLevel3=B\r\nLevel2=A\r\n", &[("Level_Up_Level3", "B"), ("Level_Up_Level2", "A")])]
+    fn ini_import(dir: TempDir, #[case] ini: &str, #[case] expected: &[(&str, &str)]) {
+        let ini = touch(&dir.path().join("Morrowind.ini"), ini.as_bytes());
+        let pairs = import_ini_fallbacks(&ini).unwrap();
+        let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, expected);
+    }
+
+    #[rstest]
+    fn all_sections_of_the_engine_are_imported(
+        #[values(
+            "Blood",
+            "FontColor",
+            "Fonts",
+            "Inventory",
+            "Level Up",
+            "LightAttenuation",
+            "Map",
+            "Moons",
+            "Movies",
+            "PixelWater",
+            "Water",
+            "Weather",
+            "Weather Blizzard",
+            "Question 1"
+        )]
+        section: &str,
+    ) {
+        assert!(is_fallback(section, "Any Key"));
     }
 
     #[test]

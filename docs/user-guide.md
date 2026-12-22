@@ -138,8 +138,12 @@ differently.
 
 mwpipe keeps all lines that it does not manage. It manages `data=`, `fallback-archive=`,
 `content=` and `groundcover=`. It writes these keys as one block at the end of the file. Before it
-writes the file, it makes a backup with a timestamp. If there are no `fallback=` lines, mwpipe
-imports them from `Morrowind.ini`. This is the same as `openmw-iniimporter`.
+writes the file, it makes a backup with a timestamp.
+
+mwpipe adds each `fallback=` value that `openmw.cfg` does not have. It reads the values from the sections of your
+`Morrowind.ini` that OpenMW uses. The values in `openmw.cfg` stay. If the launcher of OpenMW has already imported
+`Morrowind.ini`, there is usually nothing to add. OpenMW ignores a name that it does not know, and writes
+`Ignoring unknown fallback` to its log.
 
 GOCoverify cannot read the OpenMW path token `?userdata?`. Thus mwpipe replaces this token in
 `data=`, `data-local=` and `config=` with an absolute path. This path is the `user-data=` value of
