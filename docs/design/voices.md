@@ -1,32 +1,49 @@
 # Design note: the `voices` step
 
-Status: implemented in `src/voices/` and `src/pipeline/voices.rs` (the reader is `src/tes3.rs`), except the
-sections marked "Later". The decision is [ADR-0011](../adr/0011-voices-step.md).
+Status: implemented, except the sections marked "Later". This note tells how the step works. The
+[voices guide](../voices-guide.md) tells how to use it. These records give the decisions:
+[ADR-0011](../adr/0011-voices-step.md) (the step), [ADR-0013](../adr/0013-voices-command.md) (the command),
+[ADR-0014](../adr/0014-voices-by-source.md) (one directory for each source),
+[ADR-0018](../adr/0018-voices-text-rules.md) (the spoken text) and
+[ADR-0019](../adr/0019-voices-peak-normalization.md) (the audio format).
 
-## Purpose
+## Modules
 
-The `voices` step generates voice files for the dialogue lines of an installed collection that have no
-voice file. It puts the files in the local installation. Kezyma's Voices of Vvardenfell (VoV) plays them.
+`src/pipeline/voices.rs` starts the step. These files in `src/pipeline/voices/` have its parts:
 
-mwpipe distributes no audio, no model and no voice. mwpipe is only the harness. The user supplies
-the TTS service, the voices and the game.
+| File | Contents |
+| --- | --- |
+| `generation.rs` | The servers that answer, and the groups of cloned voices |
+| `references.rs` | The characters with a voice of their own, and the clips of each reference |
+| `commands.rs` | `voices normalize`, `voices export`, `voices import` and `voices purge-profiles` |
+| `preview.rs` | `voices preview` |
+
+The other files are in `src/voices/`:
+
+| File | Contents |
+| --- | --- |
+| `config.rs` | `voices.toml` and its defaults |
+| `records.rs` | The dialogue records, NPCs and creatures of the load order (with the reader `src/tes3.rs`) |
+| `plan.rs` | The plan: the speakers of each line, and the files to make |
+| `jobs.rs` | The jobs: the voice, the text and the cache key of each file, and the reports |
+| `text.rs`, `english.rs`, `pronunciation.rs` | The spoken text, the rules only for English, and the dictionary |
+| `target.rs` | The meaning of a target directory: a creature, or an NPC |
+| `cache.rs` | The files to make (`Job`), and their audio in the cache |
+| `tts.rs` | The client for the TTS servers |
+| `generate.rs` | The texts of a run, and the workers that ask the servers for them |
+| `output.rs` | The output directory and its manifest |
+| `cloning.rs`, `cloning/http.rs` | The voice `original`: the reference clips, and the client for the cloning server |
+| `audio.rs` | Decode, set the peak, and encode MP3 with LAME |
+| `estimate.rs` | The rate and the time estimate |
+| `normalize.rs`, `preview.rs`, `transfer.rs` | `voices normalize`, `voices preview`, `voices export` and `voices import` |
 
 ## Scope
 
-- The step is optional, and it is a command of its own: `mwpipe voices` (`generate`, `export`, `import`).
-  It runs for hours and again and again, with its own configuration and servers, and needs only the installed
-  collection. Thus it is not a part of `run`. The old forms (`run --voices`, `run --steps voices`,
-  `export-voices`, `import-voices`) still work for old scripts, but they log a warning.
-- The step runs after `install` and `configure`. It reads the final `openmw.cfg`.
-- The step requires VoV only when it runs. If VoV is not in a `data=` directory, the step stops with an error.
+- The step reads the final `openmw.cfg` of an installed collection. It does not change `content=`.
 - Target: OpenMW 0.51 or later. VoV includes an OpenMW 0.51 Lua script (`Voices of Vvardenfell.omwscripts`).
-  It needs no patch plugin and no Lua helper. mwpipe cannot see the OpenMW version from the container,
-  so the README states this requirement.
-
-Out of scope:
-
-- OpenMW 0.49 and 0.50, and MWSE.
-- Kezyma's Windows extractor. It needs .NET, it has no license, and it supports only ElevenLabs.
+  It needs no patch plugin and no Lua helper. mwpipe cannot see the OpenMW version from the container.
+- Out of scope: OpenMW 0.49 and 0.50, MWSE, and Kezyma's Windows extractor (it needs .NET, it has no license, and it
+  supports only ElevenLabs).
 
 ## How VoV plays a line on OpenMW 0.51
 
@@ -64,17 +81,6 @@ Results for the design:
 - Greetings-only mode and the persuasion mutes are run-time settings. The step needs no option for them.
   An optional `greetings_only` filter can reduce the generation time.
 - The step never generates lines of the type `voice` or `journal`.
-
-## Pipeline position
-
-```
-fetch -> download -> install -> configure -> clean -> sort -> delta -> groundcover -> lightfix
-      -> voices (optional) -> textures (optional)
-```
-
-The step reads plugins and writes loose files and one `data=` line. It does not change `content=`.
-Thus it can run after the post-processing steps: `./mwpipe.sh voices` runs it alone, with the checks of
-`run` (the directories and the installation).
 
 ## Procedure
 
@@ -119,20 +125,21 @@ Thus it can run after the post-processing steps: `./mwpipe.sh voices` runs it al
    (see [Patch for Purists](#patch-for-purists)). If the text of the last version
    is different from the text in the base master, generate the line again, also if a file exists.
    An option disables this check.
-6. **Prepare the text.** Replace the text if `[overrides]` has it (an empty value makes no file). Remove the hyperlink markup. Replace the text macros (see [Text macros](#text-macros)).
-   Then apply the pronunciation dictionary for the speaker (ADR-0018).
+6. **Prepare the text.** Replace the text if `[overrides]` has it (an empty value makes no file). Remove the hyperlink
+   markup and the stage directions. Replace the text macros (see [Text macros](#text-macros)). Then apply the
+   pronunciation dictionary for the speaker (ADR-0018).
 7. **Report.** Write the number of lines and the number of characters for each voice. With `--dry-run`, stop here.
    The user can then estimate the time before generation starts.
-8. **Generate.** Send each line to the TTS service, and to the optional voice conversion (see below).
-   Convert the result to the output format. Store it in the cache (see [Cache](#cache)).
+8. **Generate.** Send each line to the TTS service. Set the peak and encode the MP3 file (ADR-0019). Store it in the
+   cache (see [Cache](#cache)).
 9. **Place.** Copy the files from the cache to `<OPENMW_DATA_DIR>/GeneratedVoices/<source>.voices/Sound/Vo/AIV/...`,
    one directory for each source plugin (ADR-0014).
 10. **Register.** Add each source directory as one of the last `data=` entries (the highest priority).
-    `configure` keeps them there if the directories exist. The highest priority is necessary for changed lines: VoV selects a file by
-    its path first, so a new file must replace the old VoV file at the same path.
-    The step never writes a path that a voice pack supplies, except for a changed line. Each run computes the
-    complete set of files again, and removes the files of the last run that are not in it. Thus, if a voice pack
-    adds a line later, the next run removes the generated file.
+    `configure` keeps them there if the directories exist. The highest priority is necessary for changed lines: VoV
+    selects a file by its path first, so a new file must replace the old VoV file at the same path. The step never
+    writes a path that a voice pack supplies, except for a changed line. Each run computes the complete set of files
+    again, and removes the files of the last run that are not in it. Thus, if a voice pack adds a line later, the next
+    run removes the generated file.
 
 Race IDs come from the race records. Mods add races (for example Tamriel Rebuilt). The step stops before
 generation if a necessary race and sex combination has no voice in `voices.toml`. A `default` voice can
@@ -153,16 +160,14 @@ VoV plays one file for each info ID. The file cannot know the text of a macro, f
 
 | Macro | Action |
 | --- | --- |
-| `%PCName` | Replace with `"%PCName,"` of `[macros]` if a comma is next to it, else with `"%PCName"`. Without a value (the default), remove it and the commas next to it. "Greetings, %PCName." becomes "Greetings." One comma stays after an interjection or a subordinate clause ("Ah, %PCName, it is you."). |
-| `%PCRace`, `%PCClass`, `%PCRank`, `%PCNextRank`, `%NextPCRank` | Replace with a neutral word ("outlander", "friend") from a table in `voices.toml`. `%NextPCRank` has no default: it is in promotion lines ("You are now a %NextPCRank in ..."), where no general word fits. |
+| `%PCName` | Replace with `"%PCName,"` of `[macros]` if a comma is next to it, else with `"%PCName"`. Without a value (the default), remove it and the commas next to it. The [guide](../voices-guide.md#the-name-of-the-player) has examples. |
+| `%PCRace`, `%PCClass`, `%PCRank`, `%PCNextRank`, `%NextPCRank` | The value of `[macros]`, else a neutral word ("outlander", "friend"; `DEFAULT_MACROS` in `english.rs`). `%NextPCRank` has no default: it is in promotion lines ("You are now a %NextPCRank in ..."), where no general word fits. |
 | `%Name`, `%Race`, `%Class`, `%Faction`, `%Rank` | The display name (FNAM of the NPC, RACE, CLAS, FACT; the rank name of FACT) from the speaker. One speaker (an actor line or an actor directory): its values; `%Rank` is its rank in its faction (NPDT). Else: the race of the file, and the class and faction conditions of the line. Without a value, the word from the `[macros]` table (default: remove). |
 | `%Cell` and other macros | The word from the `[macros]` table (default: remove; `%Cell` becomes "here"). |
 
-After a replacement, the step corrects "a" or "an" before the value: the first letter of the value decides, with a list of exceptions for the sound. If the
-value has an article of its own ("a higher rank"), the step removes the article of the text.
-
-The log lists each macro that the step removes, with the number of lines and an example line, so that the user
-can add a value to `[macros]`.
+After a replacement, the step corrects "a" or "an" before the value: the first letter of the value decides, with a
+list of exceptions for the sound. If the value has an article of its own ("a higher rank"), the step removes the
+article of the text.
 
 A line without a faction condition that names `%Faction` gets one file for each faction of the NPCs that can
 say it, in `<race>/<sex>/<faction>/` (row 5 of the lookup order: the first faction of the NPC). The NPCs without
@@ -177,9 +182,8 @@ must be equal; with one, at least that rank in that faction. The file without a 
 a member: OpenMW then gives the name of the first rank for both macros. mwpipe makes it only if such a player can
 hear the line.
 
-`skip_macros = true` skips all lines with macros. A list of macros (`skip_macros = ["%Name"]`) skips only the
-texts where a listed macro has no value: a line of one character with `%Name` is still made. VoV shows the text
-of a skipped line without sound. The log marks the listed macros.
+`skip_macros` as a list skips only the texts where a listed macro has no value: a line of one character with `%Name` is
+still made.
 
 ## TTS backend
 
@@ -198,8 +202,10 @@ If it adds one with this API, mwpipe can use it with no change.
 The request is:
 
 ```json
-{"model": "<model>", "voice": "<voice>", "input": "<text>", "response_format": "mp3"}
+{"model": "<model>", "voice": "<voice>", "input": "<text>", "response_format": "wav"}
 ```
+
+The request also has `language` if `[tts]` sets it. If the server does not accept `wav`, mwpipe asks for `mp3` (ADR-0019).
 
 A voice in `voices.toml` is a voice name of the service, or `original`. For a voice name, mwpipe sends only
 that name, and the service selects the voice.
@@ -260,88 +266,22 @@ reference name in lower case with only letters, digits, `_` and `-` (`dark-elf-m
 With `unique_actors` (default on), each character with a reference of its own gets the voice `original` in
 `[actors]`, thus an actor directory, if its reference has at least `unique_min_seconds` (default 6; at most
 `reference_seconds`). A character with a shorter reference keeps the voice of its race and sex, because a clone
-of a short clip is weak. An entry in `[actors]` has priority, and `"original"` there has no minimum. NPCs with clips and the same name, race and sex are
-copies of one character (`cloning::merge_copies`): their clips make one reference, named after the first ID.
-Each copy keeps its actor directory, but the jobs have the same voice and cache key, so each text is made once. A race from a mod without voice files
-gets no reference; the step stops and names it, as for a missing voice.
+of a short clip is weak. An entry in `[actors]` has priority, and `"original"` there has no minimum. NPCs with clips
+and the same name, race and sex are copies of one character (`cloning::merge_copies`): their clips make one reference,
+named after the first ID. Each copy keeps its actor directory, but the jobs have the same voice and cache key, so each
+text is made once. A race from a mod without voice files gets no reference; the step stops and names it, as for a
+missing voice.
 
 The step gives clips to the service only if `VOICE_CLONING_CONSENT` is `yes` (`.env`). The voices of the game
 belong to their voice actors and to the publisher of the game. The user decides if they have the right to clone
 them. mwpipe distributes no clip and no audio.
 
-### Optional voice conversion
+### Later: voice conversion
 
-Tamriel Rebuilt Voices uses two stages: a TTS (edge-tts) makes the speech, and a voice conversion model
-(RVC models trained with Applio) changes the speech to the voice of the NPC. This gives a different voice to
-each NPC without a TTS that can clone voices.
-
-mwpipe can support this as an optional second stage. The stage takes audio and a voice name, and returns audio.
-`voices.toml` gives an HTTP endpoint for it. The first version does not include it, but the interface
-between the stages must allow it. The TTS stage and the conversion stage are separate settings, so
-the user can use any TTS with any conversion service.
-
-edge-tts uses a Microsoft online service with no official API. mwpipe does not support it.
-
-## Output format
-
-Tamriel Rebuilt Voices uses MP3, mono, CBR, 64 kbit/s, 44 100 Hz, "for Morrowind". That format is for the
-original engine. OpenMW decodes audio with FFmpeg and plays MP3 files with all sample rates and bit rates.
-
-mwpipe requests MP3 (`response_format: "mp3"`) from the service and writes the answer without a change.
-It does not encode audio, thus the image has no `ffmpeg` (approximately 110 MiB, mostly video codecs).
-mwpipe makes sure that the answer starts with an ID3 tag or an MPEG frame. If not (for example, the server
-ignores `response_format` and sends WAV), the line fails. The server selects the sample rate and the bit rate.
-
-## Configuration
-
-A new file `config/voices.toml`, mounted read-only, as `lumenaire.toml`:
-
-```toml
-[tts]
-endpoint = "http://localai:8080/v1"
-model = "omnivoice-cpp-hq"
-# language = "en"                 # optional: the language of the lines, for the TTS model
-concurrency = 1
-
-[[tts.servers]]                   # optional: more servers with the same model
-endpoint = "http://federated.local:8080/v1"
-# name = "federated.local"          # default: the host of the endpoint (the name of its key)
-# concurrency = 1
-
-# [convert]                       # optional voice conversion stage
-# endpoint = "http://rvc:8000/convert"
-
-[lines]
-regenerate_changed = true
-greetings_only = true
-skip_macros = false   # or a list: ["%Name", "%Class", "%Rank"]
-player_ranks = false  # true: a file for each rank of the player for %PCRank and %NextPCRank
-
-# race/sex -> "original" or a voice name, as the TTS service knows it
-[voices]
-default = "original"
-"dark elf/f" = "dunmer-f"
-# ...
-
-# optional: one voice for a specific NPC or creature (actor ID)
-[actors]
-"caius cosades" = "caius"
-
-[cloning]
-reference_seconds = 6
-unique_actors = true
-unique_min_seconds = 6
-method = "localai"            # or "directory" (directory, voice) or "inline" (voice, [cloning.fields])
-designed_dir = "/designed-voices"   # optional: <name>.wav and <name>.txt of designed voices
-
-[cloning.references]          # optional: hand-picked clips instead of the automatic choice
-"dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
-```
-
-An optional API key comes from the file in `TTS_API_KEY_FILE`, the Docker secret `tts_api_key`
-(`/run/secrets/tts_api_key`, `secrets/tts_api_key` on the host), or `TTS_API_KEY`, in this order, as the Nexus key. It is never in `voices.toml`. mwpipe sends it as `Authorization: Bearer`, and sends it again
-after a redirect only to the same host. With more servers, the file has lines `name=key`; a line without a
-name is the key of the first server. mwpipe sends each key only to the server with that name.
+Tamriel Rebuilt Voices uses two stages: a TTS makes the speech, and a voice conversion model (RVC models trained with
+Applio) changes the speech to the voice of the NPC. mwpipe can support this as an optional second stage with its own
+HTTP endpoint in `voices.toml`. The stage takes audio and a voice name, and returns audio. Tamriel Rebuilt Voices uses
+edge-tts, a Microsoft online service with no official API. mwpipe does not support it.
 
 ### More servers
 
@@ -357,22 +297,11 @@ LocalAI's own distributed modes do not replace this: P2P model split is only for
 mode needs PostgreSQL and authentication, and the voice profiles are files of one instance, which other nodes
 do not get.
 
-## Docker
-
-- `compose.yaml` gets an optional `tts` profile with a LocalAI service as an example.
-  Without the profile, the user sets `endpoint` to a service on the host or on a different machine.
-- GPU access is a part of the TTS service only. The mwpipe container needs no GPU.
-- The mwpipe image needs no audio tools. mwpipe decodes the MP3 clips of the game itself.
-- `compose.yaml` passes `VOICE_CLONING_CONSENT`, and mounts `TTS_REFERENCE_DIR` (default `./references`) at
-  `/references` for the method `directory`. `mwpipe.sh` makes that folder, so that it belongs to the user.
-- `compose.yaml` mounts `VOICE_PREVIEW_DIR` (default `./voice-preview`) at `/voice-preview` in the same way, for the
-  files and the `index.html` of `voices preview` (ADR-0017).
-
 ## Cache
 
-- Key: SHA-256 of the TTS model, voice and prepared text, and of `language` in `[tts]` if it is set.
-  For the voice `original`, the voice part is the SHA-256 of the reference clip and its words, thus the method does not change the key, and a new clip
-  makes the lines again. A later conversion stage adds its voice.
+- Key: SHA-256 of the TTS model, voice and prepared text, and of `language` in `[tts]` if it is set. For the voice
+  `original`, the voice part is the SHA-256 of the reference clip and its words. Thus the method does not change the key,
+  and a new clip makes the lines again.
 - Location: `<cache>/voices/<key>.mp3`. The cache is safe to delete.
 - A manifest in `<state>/voices.json` connects each output path to its key.
   When the step runs again, it removes the output files that are no longer in the manifest.
@@ -388,8 +317,6 @@ do not get.
 - The step never writes a partial MP3 file: it writes to a temporary file and renames it.
 
 ## Later: lines from the OpenMW log
-
-Not in the first version.
 
 When VoV finds no file for a line, it writes this line to `openmw.log`:
 

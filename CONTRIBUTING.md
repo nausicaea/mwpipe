@@ -1,6 +1,11 @@
 # Contributing
 
-mwpipe is a Rust program. It runs in Docker.
+mwpipe is a Rust program. It runs in Docker. Start here:
+
+1. Install mwpipe as a user ([README](README.md#quick-start)), or do only the tests: they need no game and no account.
+2. [Prepare the development environment](#procedure-prepare-the-development-environment).
+3. Find the code for your change in [docs/architecture.md](docs/architecture.md).
+4. Read the [rules](#rules), and [do the checks](#procedure-do-the-checks-before-a-pull-request).
 
 ## Procedure: prepare the development environment
 
@@ -22,7 +27,7 @@ mwpipe is a Rust program. It runs in Docker.
    cargo run -- --help
    ```
 
-2. Build the image and start mwpipe in Docker (see [README.md](README.md) for the setup):
+2. Build the image and start mwpipe in Docker (first make `.env`, see the [README](README.md#quick-start)):
 
    ```bash
    ./mwpipe.sh --help
@@ -71,17 +76,43 @@ compiled dependencies in a BuildKit cache. `docker builder prune` deletes this c
 
 CI does the same checks. It also builds the image. A pull request does not publish the image.
 
-## Dependency updates
+## Rules
 
-The external versions are in annotated `ARG` lines in the `Dockerfile`. Renovate updates them, the Rust
-version and the crates (`renovate.json5`). `tes3cmd` is pinned to a commit. The Alpine packages are not
-pinned: the digest of the base image changes them.
+Compatibility:
 
-When Renovate changes the version of GOCoverify, Lumenaire or 7-Zip, the `renovate-hashes` workflow adds a
-commit with the new SHA-256 values. It changes only the values of the tool whose version changed. If the zip
-of an unchanged version changes, the build stops. To get the values by hand, run
-`docker/fetch-gitlab-tool.sh --print-sha256 NAME VERSION`. The same workflow sets the date and the hashes of
-the mlox rules in `data/mlox-rules.txt` (ADR-0010).
+- Do not change the command-line interface, the JSON files in the state and cache directories, or the
+  Docker usage without a reason in the pull request. Users run mwpipe again on old state.
+- Do not change `spec_hash` without a reason in the pull request. A change makes mwpipe install all mods again.
+- Use the formats of `serde` and `serde_json` for the state files.
+
+Security (the design is in [SECURITY.md](SECURITY.md)):
+
+- Treat archives, `collection.json` and the Nexus answers as untrusted. Keep each path inside its folder
+  (`util::safe_join`, `util::is_inside`) and keep the size limits.
+- Send the API key only to `api.nexusmods.com`. Do not log the key. Do not add a flag that takes the key.
+- Do not add real API keys or personal data to the repository. Use synthetic test data.
+- Pin each external tool in the `Dockerfile` by commit or by SHA-256.
+
+Code and tests:
+
+- Add tests for each change. Add a test for each security control.
+- Tests do not use the network. Use `FakeClient` or a fake `Http`.
+- Write a test that checks one function with several inputs as an rstest table: `#[rstest]` with `#[case]`
+  (or `#[values]`). Use the fixture `testutil::dir` for a temporary directory.
+- Add a rule to `tests/architecture.rs` when you add a module boundary.
+- Keep the dependencies few. Give a reason in the pull request for each new crate.
+- Write the scripts in `scripts/` in Python 3.9 or later with the standard library only. macOS has Python 3.9
+  with the Xcode Command Line Tools. `tests/scripts.rs` checks the syntax for Python 3.9.
+
+Documentation:
+
+- Write the documentation, the `--help` text and the log messages in ASD-STE100 (see
+  [docs/writing-style.md](docs/writing-style.md)).
+- Update the user documentation when you change the behaviour that a user sees. Write each fact in one place, and
+  link to it from other places.
+- Write an ADR for each important decision (see [docs/adr](docs/adr/README.md)).
+
+A contribution is in the public domain, as the rest of the project ([UNLICENSE](UNLICENSE)).
 
 ## Commit messages
 
@@ -93,7 +124,21 @@ Use [Conventional Commits](https://www.conventionalcommits.org/). Examples:
 
 You can use `pipx run --spec commitizen cz commit` to write the message.
 
-## Procedure: make a release
+## For the maintainer
+
+### Dependency updates
+
+The external versions are in annotated `ARG` lines in the `Dockerfile`. Renovate updates them, the Rust
+version and the crates (`renovate.json5`). `tes3cmd` is pinned to a commit. The Alpine packages are not
+pinned: the digest of the base image changes them.
+
+When Renovate changes the version of GOCoverify, Lumenaire or 7-Zip, the `renovate-hashes` workflow adds a
+commit with the new SHA-256 values. It changes only the values of the tool whose version changed. If the zip
+of an unchanged version changes, the build stops. To get the values by hand, run
+`docker/fetch-gitlab-tool.sh --print-sha256 NAME VERSION`. The same workflow sets the date and the hashes of
+the mlox rules in `data/mlox-rules.txt` (ADR-0010).
+
+### Procedure: make a release
 
 1. Make sure that CI passes on `main`.
 2. Increase the version in `Cargo.toml` and `Cargo.lock`, set the same version as the image tag in
@@ -109,14 +154,7 @@ You can use `pipx run --spec commitizen cz commit` to write the message.
    git push --follow-tags
    ```
 
-4. The workflow `docker.yml` builds the image for the `vX.Y.Z` tag. It pushes the image to
-   `ghcr.io/nausicaea/mwpipe`, adds a provenance attestation and signs the image with cosign.
+4. The workflow `docker.yml` builds the image for the `vX.Y.Z` tag (linux/amd64 and linux/arm64). It pushes the image
+   to `ghcr.io/nausicaea/mwpipe`, adds a provenance attestation and signs the image with cosign.
 
-## Rules
-
-- Add tests for each change. Add a test for each security control.
-- Do not add real API keys or personal data to the repository. Use synthetic test data.
-- Pin each external tool in the `Dockerfile` by commit or by SHA-256.
-- Write the documentation in ASD-STE100 (see [docs/writing-style.md](docs/writing-style.md)).
-- Write an ADR for each important decision (see [docs/adr](docs/adr/README.md)).
-- A contribution is in the public domain, as the rest of the project ([UNLICENSE](UNLICENSE)).
+Each push to `main` also publishes an image with an attestation, but without a signature.

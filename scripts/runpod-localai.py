@@ -7,7 +7,7 @@ Usage: scripts/runpod-localai.py [OPTIONS] GPU
 GPU is the RunPod GPU type, for example "NVIDIA RTX A4000" (the ids of GET /v2/catalog/gpus). The script:
 
 1. makes a pod from the template (or, with --wait, waits until a GPU is free), or uses the pod of --pod;
-2. waits until LocalAI accepts connections (the guard made the admin account, see docs/voices-guide.md);
+2. waits until LocalAI accepts connections (the guard made the admin account, see docs/voices-rented-gpu.md);
 3. signs in as the admin, removes the account `mwpipe` of an earlier run (with its API keys), makes an invite and
    the account `mwpipe` (role user), and makes an API key for it;
 4. checks that the key gives the models, writes the key to secrets/tts_api_key (line NAME=key) and, if
@@ -303,7 +303,7 @@ def parse_args():
     parser = argparse.ArgumentParser(
         prog="runpod-localai.py",
         description="Make a LocalAI pod on RunPod for the voices step, and make the key of mwpipe for it.",
-        epilog="See the start of scripts/runpod-localai.py and docs/voices-guide.md.",
+        epilog="See the start of scripts/runpod-localai.py and docs/voices-rented-gpu.md.",
     )
     parser.add_argument("gpu", nargs="?", metavar="GPU", help='the RunPod GPU type, for example "NVIDIA RTX A4000"')
     parser.add_argument("--template", default=os.environ.get("RUNPOD_TEMPLATE_ID"),

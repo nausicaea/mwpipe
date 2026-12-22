@@ -118,7 +118,7 @@ pub struct Settings {
     pub state_dir: PathBuf,         // collections, install manifest, cfg backups, builds
     pub config_dir: PathBuf,        // overrides.json, lumenaire.toml
     pub downloads_dir: PathBuf,     // archive cache (default: <cache>/downloads); drop manual downloads here
-    pub overrides_file: PathBuf,    // optional per-mod tweaks, see README
+    pub overrides_file: PathBuf,    // optional per-mod tweaks, see docs/user-guide.md
     pub voice_preview_dir: PathBuf, // the files and index.html of `voices preview`
     pub dry_run: bool,
     pub extract_limit: u64, // bytes: the maximum extracted size of one archive

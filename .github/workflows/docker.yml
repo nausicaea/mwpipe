@@ -181,7 +181,7 @@ jobs:
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
       # Release tags only: sign the manifest list with a keyless Sigstore signature. The certificate
-      # identity is this workflow at the tag ref; the README shows how to verify it.
+      # identity is this workflow at the tag ref; SECURITY.md shows how to verify it.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: startsWith(github.ref, 'refs/tags/v')
       - name: Sign the image
