@@ -300,6 +300,7 @@ A new file `config/voices.toml`, mounted read-only, as `lumenaire.toml`:
 [tts]
 endpoint = "http://localai:8080/v1"
 model = "omnivoice-cpp-hq"
+# language = "en"                 # optional: the language of the lines, for the TTS model
 concurrency = 1
 
 [[tts.servers]]                   # optional: more servers with the same model
@@ -369,8 +370,8 @@ do not get.
 
 ## Cache
 
-- Key: SHA-256 of the TTS model, voice and prepared text. For the voice `original`, the voice part is the
-  SHA-256 of the reference clip and its words, thus the method does not change the key, and a new clip
+- Key: SHA-256 of the TTS model, voice and prepared text, and of `language` in `[tts]` if it is set.
+  For the voice `original`, the voice part is the SHA-256 of the reference clip and its words, thus the method does not change the key, and a new clip
   makes the lines again. A later conversion stage adds its voice.
 - Location: `<cache>/voices/<key>.mp3`. The cache is safe to delete.
 - A manifest in `<state>/voices.json` connects each output path to its key.

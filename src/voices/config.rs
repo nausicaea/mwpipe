@@ -24,6 +24,10 @@ pub struct TtsConfig {
     pub name: Option<String>,
     #[serde(default = "default_model")]
     pub model: String,
+    /// The language of the lines for the TTS model, for example "en". `None`: the requests have no language, and the
+    /// model finds it from the text. After `parse`: without white space at the ends, and never empty.
+    #[serde(default)]
+    pub language: Option<String>,
     /// The number of requests at the same time. LocalAI makes the requests for one model one after the other,
     /// thus more than 1 does not make the step faster there.
     #[serde(default = "default_concurrency")]
@@ -318,6 +322,7 @@ impl VoiceConfig {
         tts.endpoint = first.endpoint.clone();
         tts.concurrency = first.concurrency;
         tts.servers = vec![first];
+        tts.language = tts.language.take().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
         for (i, entry) in tts.more.iter().enumerate() {
             let table = format!("[[tts.servers]] number {}", i + 1);
             let added = server(&entry.endpoint, entry.name.as_deref(), entry.concurrency, &table)?;
@@ -448,6 +453,16 @@ mod tests {
     fn plugins_are_lower_case_names(#[case] value: &str, #[case] expected: Option<&[&str]>) {
         let cfg = VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://x\"\n[lines]\nplugins = {value}\n"));
         assert_eq!(cfg.ok().map(|c| c.lines.plugins), expected.map(|e| e.iter().map(|p| p.to_string()).collect()));
+    }
+
+    #[rstest]
+    #[case::not_set("", None)]
+    #[case::empty("language = \" \"", None)]
+    #[case::code("language = \" en \"", Some("en"))]
+    #[case::name("language = \"English\"", Some("English"))]
+    fn language(#[case] line: &str, #[case] expected: Option<&str>) {
+        let cfg = VoiceConfig::parse(&format!("[tts]\nendpoint = \"http://x\"\n{line}\n")).unwrap();
+        assert_eq!(cfg.tts.language.as_deref(), expected);
     }
 
     #[test]
