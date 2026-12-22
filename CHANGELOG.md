@@ -1,3 +1,44 @@
+## v1.19.0 (2026-12-22)
+
+### BREAKING CHANGE
+
+- The reference clip is part of the cache key of a cloned
+voice. If voices.toml does not set reference_seconds, the voices step
+makes all files of the voice "original" again. Set reference_seconds = 12
+to keep the old files. If voices.toml does not set unique_min_seconds,
+more characters get a voice of their own; set unique_min_seconds = 10 to
+keep the old characters.
+
+### Feat
+
+- **voices**: add the setting language for the TTS server (#129)
+- **voices**: add two values for %PCName and correct "a" and "an" (#128)
+- **voices**: remove stage directions from the spoken text (#127)
+- **voices**: add text overrides in voices.toml (#126)
+- **voices**: add the pronunciation dictionary, global and for each speaker (#125)
+- **voices**: add the command voices preview (#124)
+- **voices**: report the lines whose text a mod changed (#122)
+- write the reports on stdout (tables or --json) and the log on stderr (#121)
+- **voices**: make reference_seconds = 6 the default (#119)
+- **voices**: normalize the peak and encode the MP3 file one time with LAME (#115)
+
+### Fix
+
+- **image**: obey the licences of the contents, and publish their source code (#146)
+- limit the size of an API answer, and correct two texts (#134)
+- **voices**: give a warning about the files that VoV cannot find (#135)
+- **bsa**: limit the length of the file names (#133)
+
+### Refactor
+
+- **voices**: divide read_load_order into one method for each record group (#136)
+- **voices**: use an enum for the voice targets (#141)
+- **voices**: use named structs, not tuples (#140)
+- **voices**: divide pipeline/voices.rs into the step, the generation and the commands (#139)
+- **voices**: divide generate.rs into four files (#138)
+- remove repeated code for files, paths and settings (#137)
+- **report**: give &mut Reports to the steps, without RefCell (#123)
+
 ## v1.18.0 (2026-12-18)
 
 ### BREAKING CHANGE
