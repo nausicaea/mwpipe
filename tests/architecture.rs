@@ -43,18 +43,41 @@ fn rust_files(folder: &Path) -> Vec<PathBuf> {
 /// The top-level modules that the source text uses with `crate::name` or `crate::{name, ...}`.
 fn used_modules(text: &str) -> BTreeSet<String> {
     let path = Regex::new(r"crate::([a-z_][a-z0-9_]*)").unwrap();
-    let group = Regex::new(r"crate::\{([^}]*)\}").unwrap();
     let mut used: BTreeSet<String> = path.captures_iter(text).map(|c| c[1].to_string()).collect();
-    for c in group.captures_iter(text) {
-        used.extend(c[1].split(',').filter_map(|item| item.trim().split("::").next()).map(str::to_string));
+    for (start, prefix) in text.match_indices("crate::{") {
+        used.extend(group_items(&text[start + prefix.len()..]).iter().filter_map(|item| {
+            let name = item.trim().split("::").next()?;
+            (!name.is_empty()).then(|| name.to_string())
+        }));
     }
-    used.retain(|name| !name.is_empty());
     used
+}
+
+/// The items of a `{...}` group. `text` starts after its `{`. An item can contain a group.
+fn group_items(text: &str) -> Vec<String> {
+    let mut items = vec![String::new()];
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '}' if depth == 0 => return items,
+            ',' if depth == 0 => {
+                items.push(String::new());
+                continue;
+            }
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        items.last_mut().expect("an item").push(c);
+    }
+    panic!("a group of `crate::{{` has no end");
 }
 
 #[rstest]
 #[case::path("use crate::nexus::Nexus;", &["nexus"])]
 #[case::group("use crate::{json::Id, util};", &["json", "util"])]
+#[case::nested_group("use crate::{json::{Id, flag}, nexus::Nexus};", &["json", "nexus"])]
+#[case::two_levels("use crate::{\n    util::{a::{B, C}, d},\n    tools,\n};", &["tools", "util"])]
 #[case::inline("let x = crate::publish::V3Manifest::default();", &["publish"])]
 fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
     let expected: BTreeSet<String> = expected.iter().map(std::string::ToString::to_string).collect();
@@ -73,7 +96,7 @@ fn finds_used_modules(#[case] text: &str, #[case] expected: &[&str]) {
 #[case::downloads("downloads", &["pipeline", "publish", "modlist", "install", "nexus"])]
 #[case::mlox("mlox", &["pipeline", "publish", "modlist", "install", "tools", "downloads"])]
 #[case::bsa("bsa", &["pipeline", "publish", "modlist", "install", "nexus", "downloads", "tools", "textures", "voices"])]
-#[case::tes3("tes3", &["pipeline", "publish", "modlist", "install", "nexus", "downloads", "tools"])]
+#[case::tes3("tes3", &["pipeline", "publish", "modlist", "install", "nexus", "downloads", "tools", "textures", "voices"])]
 #[case::openmw_steps("pipeline/openmw", &["nexus", "downloads", "archives", "install"])]
 #[case::voices("voices", &["pipeline", "publish", "modlist", "install", "downloads", "archives"])]
 #[case::voices_step("pipeline/voices", &["nexus", "downloads", "archives", "install"])]
