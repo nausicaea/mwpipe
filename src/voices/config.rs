@@ -12,6 +12,7 @@ use crate::util::{Context, Result};
 use super::english::DEFAULT_MACROS;
 use super::norm;
 use super::pronunciation::Pronunciation;
+use super::target::Target;
 
 /// `[tts]`: the TTS service. `endpoint`, `name` and `concurrency` are the first server; `[[tts.servers]]` adds
 /// more servers with the same model.
@@ -379,16 +380,14 @@ impl VoiceConfig {
     /// The voice of a target directory (the parts below Sound/Vo/AIV, without the file name): the actor, then
     /// "race/sex", then the race alone (both sexes), then `default`.
     pub fn voice_for(&self, dir: &[String]) -> Option<&String> {
-        match dir {
-            [only] if only == "creature" => self.voices.get("creature").or_else(|| self.voices.get("default")),
-            [first, actor, ..] if first == "creature" => self.actors.get(actor).or_else(|| self.voices.get("creature")),
-            [race, sex, rest @ ..] => rest
-                .first()
-                .and_then(|actor| self.actors.get(actor))
-                .or_else(|| self.voices.get(&format!("{race}/{sex}")))
-                .or_else(|| self.voices.get(race))
-                .or_else(|| self.voices.get("default")),
-            _ => None,
+        let target = Target::of(dir)?;
+        let actor = target.actor().and_then(|actor| self.actors.get(actor));
+        let group = || self.voices.get(&target.group());
+        let default = || self.voices.get("default");
+        match target {
+            Target::Creature(None) => group().or_else(default),
+            Target::Creature(Some(_)) => actor.or_else(group), // the default is not for one creature
+            Target::Npc { race, .. } => actor.or_else(group).or_else(|| self.voices.get(race)).or_else(default),
         }
     }
 }

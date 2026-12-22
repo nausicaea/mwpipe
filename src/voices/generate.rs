@@ -17,6 +17,7 @@ use super::cache::{Job, cached, pending};
 use super::cloning::Speaker;
 use super::config::{Server, VoiceConfig};
 use super::estimate::{Rate, Sample};
+use super::target::Target;
 use super::tts::Tts;
 
 /// The voices of the speech requests: job voice -> speaker. A voice that is not in the map is a voice name of
@@ -251,11 +252,12 @@ pub fn select<'a>(jobs: &'a IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path)
 
 /// The entry of voices.toml that selects the voice of a target: an actor ID, "creature" or "race/sex".
 fn config_entry(path: &[String]) -> String {
-    match path {
-        [first, actor, _] if first == "creature" => format!("creature or {actor}"),
-        [race, sex, actor, _] => format!("{actor} ({race}/{sex})"),
-        [race, sex, _] => format!("{race}/{sex}"),
-        _ => path.join("/"),
+    let target = path.split_last().and_then(|(_, dir)| Target::of(dir));
+    match target.map(|target| (target, target.group(), target.actor())) {
+        Some((Target::Creature(_), group, Some(actor))) => format!("{group} or {actor}"),
+        Some((Target::Npc { .. }, group, Some(actor))) => format!("{actor} ({group})"),
+        Some((_, group, None)) => group,
+        None => path.join("/"),
     }
 }
 
@@ -518,6 +520,7 @@ mod tests {
     #[case::race_sex(&["nord", "m", "1"], "nord/m")]
     #[case::actor(&["nord", "m", "fargoth", "1"], "fargoth (nord/m)")]
     #[case::creature(&["creature", "mudcrab", "1"], "creature or mudcrab")]
+    #[case::rank(&["nord", "m", "hlaalu", "2", "1"], "hlaalu (nord/m)")]
     fn config_entry_names_the_setting(#[case] path: &[&str], #[case] expected: &str) {
         let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
         assert_eq!(config_entry(&path), expected);

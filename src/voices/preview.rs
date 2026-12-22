@@ -14,6 +14,7 @@ use crate::util::{Align, Context, Reports, Result, Table, ext_lower, file_name, 
 use super::cache::{Job, cached};
 use super::jobs::speaker;
 use super::records::{Info, LoadOrder};
+use super::target::Target;
 use super::{Dir, Plan};
 
 /// The page of the folder.
@@ -68,11 +69,7 @@ impl Filter {
 
 /// Return true if the target is in a directory of the actor: `creature/<actor>/...` or `<race>/<sex>/<actor>/...`.
 fn is_actor_file(target: &[String], actor: &str) -> bool {
-    match &target[..target.len() - 1] {
-        [first, name, ..] if first == "creature" => name == actor,
-        [_, _, name, ..] => name == actor,
-        _ => false,
-    }
+    Target::of(&target[..target.len() - 1]).and_then(|t| t.actor()).is_some_and(|name| name == actor)
 }
 
 /// One file of the preview (`voices.preview` in the JSON of `--json`).
@@ -106,9 +103,9 @@ fn speaker_name(info: &Info, target: &[String], order: &LoadOrder) -> String {
     if let Some(npc) = speaker(info, directory, order) {
         return if npc.name.is_empty() { npc.actor.clone() } else { format!("{} ({})", npc.name, npc.actor) };
     }
-    match directory {
-        [first, actor, ..] if first == "creature" => actor.clone(),
-        [race, sex, ..] => {
+    match Target::of(directory) {
+        Some(Target::Creature(Some(actor))) => actor.clone(),
+        Some(Target::Npc { race, sex, .. }) => {
             let race = order.names.races.get(race).unwrap_or(race);
             format!("{race}, {}", if sex == "f" { "female" } else { "male" })
         }

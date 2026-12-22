@@ -9,6 +9,7 @@ use crate::bail;
 use crate::util::{Error, Result};
 
 use super::norm;
+use super::target::Target;
 
 /// The table for all speakers. A race or an actor with this ID cannot have a table.
 const GLOBAL: &str = "global";
@@ -100,15 +101,12 @@ impl TryFrom<BTreeMap<String, Entries>> for Pronunciation {
 /// `VoiceConfig::voice_for` finds its voice. The most specific table is last: the race, "race/sex" and the actor, or
 /// "creature" and the actor.
 fn speaker_keys(dir: &[String]) -> Vec<String> {
-    match dir {
-        [first, rest @ ..] if first == "creature" => {
-            std::iter::once(first.clone()).chain(rest.first().cloned()).collect()
-        }
-        [race, sex, rest @ ..] => {
-            [race.clone(), format!("{race}/{sex}")].into_iter().chain(rest.first().cloned()).collect()
-        }
-        _ => Vec::new(),
-    }
+    let Some(target) = Target::of(dir) else { return Vec::new() };
+    let race = match target {
+        Target::Npc { race, .. } => Some(race.clone()),
+        Target::Creature(_) => None,
+    };
+    race.into_iter().chain([target.group()]).chain(target.actor().cloned()).collect()
 }
 
 impl Pronunciation {

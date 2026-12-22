@@ -60,9 +60,14 @@ pub struct Clip {
     pub text: String,
 }
 
-/// The name of a reference: the actor ID, or "race/sex".
+/// The name of the reference for a race and sex: "race/sex". The name for one actor is the actor ID.
 pub fn group_name(race: &str, sex: &str) -> String {
     format!("{race}/{sex}")
+}
+
+/// Return true if the reference name is a race and sex, not an actor ID.
+pub fn is_group(name: &str) -> bool {
+    name.contains('/')
 }
 
 /// A name for files and server profiles: lower case, only letters, digits, `_` and `-`.

@@ -53,7 +53,7 @@ pub(super) fn references(
     let sounds = Sounds::new(data_dirs, archives);
     let all = cloning::find_clips(order);
     let mut clips = all.clone();
-    clips.retain(|name, _| name.contains('/') || order.in_world(name));
+    clips.retain(|name, _| cloning::is_group(name) || order.in_world(name));
     let copies = cloning::merge_copies(order, &mut clips);
     if !copies.is_empty() {
         log::info!("voices: {} actor IDs are copies of other characters and share their voices", copies.len());
@@ -168,7 +168,7 @@ impl<'a> ReferenceRules<'a> {
     where
         'a: 'c,
     {
-        let is_group = name.contains('/');
+        let is_group = cloning::is_group(name);
         let hand = self.picked.get(name);
         let explicit = !is_group
             && (hand.is_some()
@@ -187,7 +187,7 @@ impl<'a> ReferenceRules<'a> {
     /// Decide what to do with the reference that `cloning::build` made for `name`. Stop if the hand-picked
     /// clips give too little audio.
     fn accept(&self, name: &str, want: &Want, built: Option<Reference>) -> Result<Outcome> {
-        let is_group = name.contains('/');
+        let is_group = cloning::is_group(name);
         Ok(match built {
             Some(reference) if want.hand_picked => {
                 let texts: Vec<&str> = want.clips.iter().map(|c| c.text.as_str()).collect();
@@ -233,7 +233,7 @@ fn add_unique_actors(
     copies: &BTreeMap<String, String>,
 ) -> usize {
     let mut unique = 0;
-    for name in found.keys().filter(|n| !n.contains('/')) {
+    for name in found.keys().filter(|n| !cloning::is_group(n)) {
         let ids = std::iter::once(name).chain(copies.iter().filter(|(_, f)| *f == name).map(|(c, _)| c));
         for id in ids {
             if !vcfg.actors.contains_key(id) {
@@ -326,7 +326,7 @@ fn picked_clips(
 ) -> Result<BTreeMap<String, Vec<Clip>>> {
     let mut picked = BTreeMap::new();
     for (name, files) in &vcfg.cloning.references {
-        if !name.contains('/') && !order.npcs.contains_key(name) && !order.creatures.contains(name) {
+        if !cloning::is_group(name) && !order.npcs.contains_key(name) && !order.creatures.contains(name) {
             bail!(
                 "\"{name}\" in [cloning.references] is not a race and sex (for example \"dark elf/m\") or the ID of \
                  an NPC or creature"

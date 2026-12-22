@@ -16,7 +16,7 @@ use crate::voices::estimate::Rate;
 use crate::voices::output::{apply, output_dirs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::tts::{HttpTts, Keys, Tts};
-use crate::voices::{self, PlanJobs, VOV_CONTENT, VOV_SCRIPT};
+use crate::voices::{self, CREATURE, PlanJobs, VOV_CONTENT, VOV_SCRIPT};
 
 use super::Workspace;
 use super::plugins::{archive_files, plugins_by_name};
@@ -196,7 +196,7 @@ impl Scan {
         let PlanJobs { jobs, mut missing, skipped, removed } =
             voices::make_jobs(&self.plan, &self.order, &self.vcfg, &self.cloned);
         report_skipped(reports, &skipped);
-        if let Some(creature) = missing.remove("creature") {
+        if let Some(creature) = missing.remove(CREATURE) {
             log::info!(
                 "voices: {} creature lines skipped (set 'creature' in [voices], or the creature in [actors])",
                 creature.len()
