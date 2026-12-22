@@ -4,6 +4,7 @@
 //! to a tool if the tool has a flag for it. To set the location of a tool outside the container, use environment
 //! variables (PLOX_BIN, DELTA_PLUGIN_BIN, ...).
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -80,8 +81,17 @@ fn path(p: &Path) -> String {
 }
 
 /// Extra flags from an environment variable, for example LUMENAIRE_ARGS="--negative-lights preserve".
-fn extra(var: &str) -> Vec<String> {
-    std::env::var(var).ok().and_then(|v| shlex::split(&v)).unwrap_or_default()
+fn extra(var: &str) -> Result<Vec<String>> {
+    split_flags(var, &std::env::var_os(var).unwrap_or_default())
+}
+
+/// Split the value of the variable `var` into flags, as a shell does. An incorrect value is an error, because
+/// the tool must not run without the flags of the user.
+fn split_flags(var: &str, value: &OsStr) -> Result<Vec<String>> {
+    match value.to_str().and_then(shlex::split) {
+        Some(flags) => Ok(flags),
+        None => bail!("{var}: cannot split the value into flags. Examine the quotation marks: {}", value.display()),
+    }
 }
 
 /// Sort the load order with plox and the pinned mlox rules of `source` (ADR-0010).
@@ -127,7 +137,7 @@ pub fn delta_merge(runner: &dyn Runner, cfg: &Path, out_dir: &Path, skip: &[Stri
 /// Change static grass to OpenMW groundcover. Write both plugins and a meshes/ folder to out_dir.
 pub fn gocoverify(runner: &dyn Runner, cfg: &Path, out_dir: &Path, dry_run: bool) -> Result<()> {
     let mut cmd = vec![bin("gocoverify"), "--openmw-config".into(), path(cfg), "--output-dir".into(), path(out_dir)];
-    cmd.extend(extra("GOCOVERIFY_ARGS"));
+    cmd.extend(extra("GOCOVERIFY_ARGS")?);
     runner.run(&cmd, cfg, out_dir, dry_run)
 }
 
@@ -152,7 +162,7 @@ pub fn lumenaire(
     if enlightened_flames {
         cmd.push("--enlightened-flames".into());
     }
-    cmd.extend(extra("LUMENAIRE_ARGS"));
+    cmd.extend(extra("LUMENAIRE_ARGS")?);
     runner.run(&cmd, cfg, out_dir, dry_run)
 }
 
@@ -282,6 +292,22 @@ pub(crate) mod tests {
         } else {
             assert!(calls.is_empty());
             assert!(logs.iter().any(|(level, line)| *level == log::Level::Warn && line.contains(name)));
+        }
+    }
+
+    #[rstest]
+    #[case::empty("", Some(vec![]))]
+    #[case::flags("--negative-lights preserve", Some(vec!["--negative-lights", "preserve"]))]
+    #[case::quotes("--name 'a b'", Some(vec!["--name", "a b"]))]
+    #[case::open_quote("--name 'a b", None)]
+    fn additional_flags_are_split_or_refused(#[case] value: &str, #[case] expected: Option<Vec<&str>>) {
+        let result = split_flags("LUMENAIRE_ARGS", OsStr::new(value));
+        match expected {
+            Some(flags) => assert_eq!(result.unwrap(), flags),
+            None => {
+                let err = result.unwrap_err().to_string();
+                assert!(err.starts_with("LUMENAIRE_ARGS: ") && err.ends_with(value), "{err}");
+            }
         }
     }
 
