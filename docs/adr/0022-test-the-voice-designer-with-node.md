@@ -24,21 +24,30 @@ For the tests:
 2. A real browser (Playwright). It needs npm packages and a browser in CI.
 3. A JavaScript engine as a Rust crate (for example `boa_engine`). It adds many crates.
 
+For the installation of Node.js:
+
+1. Each contributor installs it.
+2. The test runs it in a container.
+3. The test is optional on the computer of a contributor (`#[ignore]`), and only CI does it.
+
 ## Decision
 
-We keep the script in the HTML file, and we test it with Node.js.
+We keep the script in the HTML file, and we test it with Node.js in a container.
 
 - One file is easy to copy and to open. A separate file is not necessary for the tests: the test takes the text of the
   `<script>` element and runs it in a context of its own.
 - `tests/voice-designer.test.js` contains the tests. `tests/scripts.rs` starts them, thus `cargo test` and CI
   include them.
-- The tests use no packages and no network.
+- `docker/node/Dockerfile` pins the image of Node.js by digest, and Renovate updates it. Contributors already need Docker
+  for the image of mwpipe, thus they install no more programs.
+- The tests use no packages. The container has no network, and it can only read `scripts/` and `tests/`.
 
 ## Consequences
 
 - Good: The audio functions, the requests and the messages of the page have tests.
 - Good: No package manager, no lock file and no build step.
-- Bad: `cargo test` needs Node.js. The test fails if Node.js is not installed. The runner image of CI has it.
+- Good: Each contributor and CI use the same version of Node.js.
+- Bad: `cargo test` needs Docker. The test fails if Docker does not run. The first run pulls the image from the network.
 - Bad: The tests do not check the layout or the behaviour of a real browser. Do this by hand after a change of the page.
 - Bad: The Content Security Policy of the page has the SHA-256 of the script. Each change of the script needs a new hash.
   A test compares the hash and gives the new value.

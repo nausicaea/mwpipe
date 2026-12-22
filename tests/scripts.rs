@@ -1359,13 +1359,23 @@ fn third_party_stops_if_a_crate_has_no_licence() {
 // -- container hardening (the README promises these limits, so a change to them must break a test) --
 
 /// `cz bump` sets the image tag in compose.yaml (version_files in .cz.toml). Thus the tag is the version of mwpipe.
-/// The page has no build step: tests/voice-designer.test.js runs its script in Node.js (ADR-0022).
+/// The page has no build step: tests/voice-designer.test.js runs its script in Node.js, in a container without a
+/// network (ADR-0022). Only the first run uses the network, to pull the image.
 #[test]
 fn voice_designer_page() {
-    let test = root("tests/voice-designer.test.js");
-    let output = Command::new("node").arg("--test").arg(test).output().expect("install Node.js 22 or later");
+    let dockerfile = read("docker/node/Dockerfile");
+    let image = dockerfile.lines().find_map(|line| line.strip_prefix("FROM ")).unwrap();
+    let mut docker = Command::new("docker");
+    // label=disable: with SELinux, a container cannot read the files of the repository without it
+    docker.args(["run", "--rm", "--network=none", "--read-only", "--security-opt=label=disable"]);
+    for dir in ["scripts", "tests"] {
+        docker.arg(format!("--mount=type=bind,source={},target=/mwpipe/{dir},readonly", root(dir).display()));
+    }
+    docker.args([image, "node", "--test", "--test-reporter=tap", "/mwpipe/tests/voice-designer.test.js"]);
+    let output = docker.output().expect("this test needs the command docker (see CONTRIBUTING.md)");
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{text}{}", stderr(&output));
+    assert!(output.status.success(), "the test in the container {image} failed:\n{text}{}", stderr(&output));
+    assert!(Regex::new(r"(?m)^# pass [1-9]").unwrap().is_match(&text), "the container did no tests:\n{text}");
 }
 
 #[test]
@@ -1410,10 +1420,12 @@ fn image_runs_as_a_normal_user() {
     assert!(dockerfile.lines().any(|l| l.starts_with("RUN adduser -D -u 1000 modder")));
 }
 
-#[test]
-fn base_images_are_pinned_by_digest() {
+#[rstest]
+#[case::program("Dockerfile")]
+#[case::node("docker/node/Dockerfile")]
+fn base_images_are_pinned_by_digest(#[case] path: &str) {
     let digest = Regex::new(r"@sha256:[0-9a-f]{64}").unwrap();
-    let dockerfile = read("Dockerfile");
+    let dockerfile = read(path);
     let mut stages = vec!["scratch"]; // a FROM line can also name an earlier stage
     for line in dockerfile.lines().filter(|l| l.starts_with("FROM ")) {
         let words: Vec<&str> = line.split_whitespace().collect();
