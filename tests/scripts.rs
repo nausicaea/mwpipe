@@ -621,8 +621,9 @@ fn python_scripts_are_valid_for_python_3_9() {
         let check = "import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, 9))";
         let output = Command::new("python3").args(["-B", "-c", check]).arg(root(script)).output().unwrap();
         assert!(output.status.success(), "{script}: {}", stderr(&output));
+        // Only the bit of the owner: Git keeps one executable bit, and the umask can remove the bits of the others.
         let mode = fs::metadata(root(script)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o111, 0o111, "{script} is not executable");
+        assert_ne!(mode & 0o100, 0, "{script} is not executable (mode {mode:o})");
     }
 }
 
