@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::bail;
 use crate::util::{Context, Result};
 
 /// The largest file that `read` reads from an archive.
@@ -27,21 +28,26 @@ pub struct Entry {
     pub start: u64,
 }
 
-/// The files in a BSA. Return [] if the file is not a BSA or the code cannot read it, also if one name is not correct.
+/// The files in a BSA. If the file is not a BSA, or a part of its table is not correct, give a warning and return [].
 pub fn entries(path: &Path) -> Vec<Entry> {
-    let read = || -> std::io::Result<Vec<Entry>> {
-        let mut f = fs::File::open(path)?;
+    let read = || -> Result<Vec<Entry>> {
+        let mut f = fs::File::open(path).ctx(path)?;
         let mut head = [0u8; 12];
-        f.read_exact(&mut head)?;
+        if f.read_exact(&mut head).is_err() {
+            bail!("it has no complete header");
+        }
         let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         let (magic, hash_offset, count) = (word(&head, 0), word(&head, 4) as u64, word(&head, 8) as u64);
-        if magic != 0x100 || 12 * count > hash_offset {
-            return Ok(Vec::new());
+        if magic != 0x100 {
+            bail!("it is not a BSA of Morrowind");
+        }
+        if 12 * count > hash_offset {
+            bail!("its table is too small for {count} files");
         }
         let mut table = Vec::new();
-        (&mut f).take(hash_offset).read_to_end(&mut table)?;
+        (&mut f).take(hash_offset).read_to_end(&mut table).ctx(path)?;
         if (table.len() as u64) < hash_offset {
-            return Ok(Vec::new());
+            bail!("its table is not complete");
         }
         let names = &table[12 * count as usize..];
         let data_start = 12 + hash_offset + 8 * count;
@@ -49,17 +55,24 @@ pub fn entries(path: &Path) -> Vec<Entry> {
         for i in 0..count as usize {
             let (size, offset) = (word(&table, 8 * i), word(&table, 8 * i + 4) as u64);
             let name_at = word(&table, 8 * count as usize + 4 * i) as usize;
-            let Some(rest) = names.get(name_at..) else { return Ok(Vec::new()) };
-            let Some(end) = rest.iter().take(MAX_NAME + 1).position(|&b| b == 0) else { return Ok(Vec::new()) };
+            let Some(rest) = names.get(name_at..) else {
+                bail!("the name of file {} is not in its table", i + 1);
+            };
+            let Some(end) = rest.iter().take(MAX_NAME + 1).position(|&b| b == 0) else {
+                bail!("the name of file {} has no end or is longer than {MAX_NAME} bytes", i + 1);
+            };
             let name: String = rest[..end].iter().map(|&b| b as char).collect();
             found.push(Entry { name, size, start: data_start + offset });
         }
         Ok(found)
     };
-    read().unwrap_or_default()
+    read().unwrap_or_else(|err| {
+        log::warn!("mwpipe cannot read the archive {}, thus it ignores all files in it: {err}", path.display());
+        Vec::new()
+    })
 }
 
-/// The file names in a BSA. Return [] if the file is not a BSA or the code cannot read it.
+/// The file names in a BSA. See `entries` for a file that is not correct.
 pub fn names(path: &Path) -> Vec<String> {
     entries(path).into_iter().map(|e| e.name).collect()
 }
@@ -67,14 +80,14 @@ pub fn names(path: &Path) -> Vec<String> {
 /// The contents of one file of a BSA.
 pub fn read(path: &Path, entry: &Entry) -> Result<Vec<u8>> {
     if entry.size as u64 > MAX_FILE {
-        crate::bail!("{} in {} is larger than {} MiB", entry.name, path.display(), MAX_FILE >> 20);
+        bail!("{} in {} is larger than {} MiB", entry.name, path.display(), MAX_FILE >> 20);
     }
     let mut f = fs::File::open(path).ctx(path)?;
     f.seek(SeekFrom::Start(entry.start)).ctx(path)?;
     let mut data = Vec::with_capacity(entry.size as usize);
     f.take(entry.size as u64).read_to_end(&mut data).ctx(path)?;
     if data.len() != entry.size as usize {
-        crate::bail!("{} in {} is not complete", entry.name, path.display());
+        bail!("{} in {} is not complete", entry.name, path.display());
     }
     Ok(data)
 }
@@ -83,6 +96,7 @@ pub fn read(path: &Path, entry: &Entry) -> Result<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
     use crate::testutil::{dir, touch};
+    use crate::util::capture_logs;
     use rstest::rstest;
     use tempfile::TempDir;
 
@@ -132,11 +146,19 @@ pub(crate) mod tests {
     }
 
     #[rstest]
-    #[case::junk(b"x".to_vec())]
-    #[case::wrong_version([u32::to_le_bytes(0x200), u32::to_le_bytes(0), u32::to_le_bytes(0)].concat())]
-    #[case::short_table([u32::to_le_bytes(0x100), u32::to_le_bytes(100), u32::to_le_bytes(2)].concat())]
-    fn other_files_have_no_entries(dir: TempDir, #[case] data: Vec<u8>) {
-        assert!(entries(&touch(&dir.path().join("x.bsa"), &data)).is_empty());
+    #[case::junk(b"x".to_vec(), "no complete header")]
+    #[case::wrong_version([u32::to_le_bytes(0x200), u32::to_le_bytes(0), u32::to_le_bytes(0)].concat(), "not a BSA of Morrowind")]
+    #[case::too_many_files([u32::to_le_bytes(0x100), u32::to_le_bytes(12), u32::to_le_bytes(2)].concat(), "too small for 2 files")]
+    #[case::short_table([u32::to_le_bytes(0x100), u32::to_le_bytes(100), u32::to_le_bytes(2)].concat(), "table is not complete")]
+    #[case::name_outside([&bsa(&["a"])[..20], &u32::to_le_bytes(9), &bsa(&["a"])[24..]].concat(), "name of file 1 is not in its table")]
+    fn an_incorrect_archive_gives_a_warning(dir: TempDir, #[case] data: Vec<u8>, #[case] expected: &str) {
+        let path = touch(&dir.path().join("x.bsa"), &data);
+        let (found, logs) = capture_logs(|| entries(&path));
+        assert!(found.is_empty());
+        assert!(
+            matches!(&logs[..], [(log::Level::Warn, m)] if m.contains("x.bsa") && m.contains(expected)),
+            "{logs:?}"
+        );
     }
 
     /// The names can overlap: without a limit, each name has the full table.
@@ -155,7 +177,10 @@ pub(crate) mod tests {
             data[12 + 12 + length] = b'a'; // the header, the tables of one file, then the name
             data[4..8].copy_from_slice(&u32::to_le_bytes(12 + length as u32 + 1));
         }
-        assert_eq!(entries(&touch(&dir.path().join("a.bsa"), &data)).len(), expected);
+        let path = touch(&dir.path().join("a.bsa"), &data);
+        let (found, logs) = capture_logs(|| entries(&path));
+        assert_eq!(found.len(), expected);
+        assert_eq!(logs.iter().any(|(_, m)| m.contains("longer than 260 bytes")), expected == 0, "{logs:?}");
     }
 
     #[rstest]
