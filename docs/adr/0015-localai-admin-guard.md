@@ -1,6 +1,6 @@
 # ADR-0015: Make the admin account of a rented LocalAI before LocalAI accepts connections
 
-- Status: Accepted
+- Status: Accepted (the publication of the image is superseded by ADR-0021)
 - Date: 2026-12-17
 
 ## Context

@@ -1,6 +1,8 @@
 name: localai-image
 
 # The LocalAI image for a rented GPU (docker/localai, ADR-0015 and ADR-0016). The tests of its guard script run in docker.yml.
+# The image is private (ADR-0021): it contains software that mwpipe must not give to other persons. Only its Dockerfile
+# is public.
 # Pull requests do not build it: the base image and the backend are large. Test a new image on a pod.
 on:
   push:
@@ -39,6 +41,17 @@ jobs:
           tag=$(sed -nE 's|^FROM docker\.io/localai/localai:([^@]+)@sha256:[0-9a-f]{64}$|\1|p' docker/localai/Dockerfile)
           if [ -z "$tag" ]; then echo "No pinned FROM line in docker/localai/Dockerfile" >&2; exit 1; fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+      - name: Stop if the package is public
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          # ghcr.io gives a token without an account only for a public package.
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE#ghcr.io/}:pull")
+          case "$status" in
+            401|403|404) ;;
+            200) echo "::error::${IMAGE} is public. Delete the package on GitHub; the next run makes a private one (ADR-0021)."; exit 1 ;;
+            *) echo "::error::ghcr.io answered ${status}, thus the visibility of ${IMAGE} is not known."; exit 1 ;;
+          esac
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
