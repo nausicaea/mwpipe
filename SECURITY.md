@@ -61,6 +61,8 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
 - The optional TTS server of `compose.yaml` has no key, and it cannot use one. Thus `compose.yaml` does not publish its
   port. The other containers of the project, and programs on a Linux host, can reach it. The images are pinned by
   digest, and `docker/tts/start.sh` starts the server only if the model has the pinned SHA-256.
+- On a rented GPU, `docker/tts/gate.py` is the only program that accepts requests for audio.cpp from the network. It needs
+  a random key for each request and permits only three routes ([ADR-0024](docs/adr/0024-audio-cpp-on-a-rented-gpu.md)).
 - `scripts/voice-designer.html` puts names, texts and server answers into the page only as text. Its Content Security
   Policy permits no file from the network. The page sends its token only to the server that the user enters, and
   removes a used token if the user enters a different server. The browser keeps the token only if the user selects this.

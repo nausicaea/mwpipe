@@ -43,9 +43,14 @@ impl TtsStart {
 
     /// Run start.sh. The result has its output and the log of curl and the server.
     fn run(&self, backend: &str) -> (Output, String) {
+        self.run_with(backend, &[])
+    }
+
+    fn run_with(&self, backend: &str, more: &[(&str, &str)]) -> (Output, String) {
         let path = |name: &str| self.dir.path().join(name).to_str().unwrap().to_string();
         let (models, devices, server) = (path("models"), path("dri"), path("server"));
-        let env = [("TTS_MODELS_DIR", &*models), ("TTS_DEVICES_DIR", &*devices), ("TTS_SERVER", &*server)];
+        let env =
+            [&[("TTS_MODELS_DIR", &*models), ("TTS_DEVICES_DIR", &*devices), ("TTS_SERVER", &*server)], more].concat();
         let output = sh(&root("docker/tts/start.sh"), &[backend], &self.dir.path().join("bin"), &env, None);
         (output, fs::read_to_string(self.dir.path().join("log")).unwrap_or_default())
     }
@@ -90,4 +95,13 @@ fn tts_start_with_vulkan_needs_a_usable_gpu(#[case] device: bool) {
     assert_eq!(output.status.success(), device);
     assert_eq!(log.contains("--backend vulkan"), device, "{log}");
     assert_eq!(stderr(&output).contains("RENDER_GID"), !device);
+}
+
+/// The gate of a rented GPU starts the server on a local address (`docker/tts/gate.py`).
+#[test]
+fn tts_start_uses_the_address_of_the_gate() {
+    let start = TtsStart::new("good");
+    assert!(start.run_with("cuda", &[]).1.contains("--host 0.0.0.0 --port 8080 "));
+    let (_, log) = start.run_with("cuda", &[("TTS_HOST", "127.0.0.1"), ("TTS_PORT", "8081")]);
+    assert!(log.lines().last().unwrap().contains("--host 127.0.0.1 --port 8081 "), "{log}");
 }

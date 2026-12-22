@@ -25,98 +25,20 @@ from __future__ import annotations
 import argparse
 import datetime
 import getpass
-import json
 import logging
 import os
 import re
 import secrets
 import sys
 import time
-import urllib.error
-import urllib.request
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from runpod_common import (INTERVAL, TIMEOUT, Answer, RunPod, Stop, add_pod_options, check_pod_options, deploy,
+                           request, runpod_key, write_endpoint, write_key)
+
 USER_EMAIL = "mwpipe@mwpipe.invalid"
-# The proxy of RunPod (Cloudflare, error 1010) refuses the default User-Agent of urllib with HTTP 403.
-USER_AGENT = "mwpipe-runpod-localai"
-# The settings below are for tests.
-API = os.environ.get("RUNPOD_API_URL", "https://api.runpod.io")
+# For tests.
 LOCALAI_URL = os.environ.get("LOCALAI_URL", "https://{pod}-8080.proxy.runpod.net")
-INTERVAL = float(os.environ.get("RUNPOD_LOCALAI_INTERVAL", "20"))  # seconds between two checks
-RETRY = float(os.environ.get("RUNPOD_LOCALAI_RETRY", "300"))  # seconds between two tries for a Community GPU
-TIMEOUT = float(os.environ.get("RUNPOD_LOCALAI_TIMEOUT", "3600"))  # seconds until LocalAI must accept connections
-KEY_FILE = Path(os.environ.get("TTS_KEY_FILE", ROOT / "secrets" / "tts_api_key"))
-CONFIG = Path(os.environ.get("VOICES_CONFIG", ROOT / "config" / "voices.toml"))
-ENDPOINT = re.compile(r'^\s*endpoint\s*=\s*"https://[a-z0-9]*-8080\.proxy\.runpod\.net/v1"', re.MULTILINE)
 LOG = logging.getLogger("runpod-localai")
-CAPACITY = re.compile(r"no longer any instances|not available|no available|capacity|could not be placed", re.I)
-
-
-class Stop(Exception):
-    """An error that stops the script with its message."""
-
-
-class Answer:
-    """The HTTP status (0: no answer), the JSON body (or None) and the headers of an answer."""
-
-    def __init__(self, status: int, body: bytes, headers):
-        self.status = status
-        self.headers = headers
-        try:
-            self.json = json.loads(body) if body else None
-        except ValueError:
-            self.json = None
-
-    def get(self, *path, default=None):
-        value = self.json
-        for key in path:
-            if isinstance(value, dict):
-                value = value.get(key)
-            elif isinstance(value, list) and isinstance(key, int) and key < len(value):
-                value = value[key]
-            else:
-                return default
-        return default if value is None else value
-
-    def reason(self) -> str:
-        """The error text of the answer (RunPod: problem+json; LocalAI: "error")."""
-        if not isinstance(self.json, dict):
-            return ""
-        texts = [self.json[k] for k in ("detail", "error", "message", "title") if isinstance(self.json.get(k), str)]
-        texts = texts[:1] + [e for e in self.json.get("errors") or [] if isinstance(e, str)]
-        return "; ".join(texts)[:300]
-
-    def cookies(self) -> list[str]:
-        """The "name=value" parts of the Set-Cookie headers."""
-        get_all = getattr(self.headers, "get_all", None)
-        return [c.split(";", 1)[0].strip() for c in (get_all("Set-Cookie") or [] if get_all else [])]
-
-
-def request(method: str, url: str, body=None, headers: dict | None = None) -> Answer:
-    """Send an HTTP request with an optional JSON body, and return the answer. A network error gives status 0."""
-    data = None if body is None else json.dumps(body).encode()
-    all_headers = {"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
-    if data is not None:
-        all_headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, method=method, headers=all_headers)
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return Answer(resp.status, resp.read(), resp.headers)
-    except urllib.error.HTTPError as err:
-        return Answer(err.code, err.read(), err.headers)
-    except (urllib.error.URLError, OSError):
-        return Answer(0, b"", {})
-
-
-class RunPod:
-    """The RunPod API v2. Only these requests get the RunPod key."""
-
-    def __init__(self, key: str):
-        self._headers = {"Authorization": f"Bearer {key}"}
-
-    def __call__(self, method: str, path: str, body=None) -> Answer:
-        return request(method, API + path, body, self._headers)
 
 
 class Session:
@@ -135,29 +57,6 @@ class Session:
         return answer
 
 
-
-def retry_later(answer: Answer) -> bool:
-    """True if no GPU is free (400 with that reason) or RunPod had a short failure."""
-    if answer.status == 400:
-        return bool(CAPACITY.search(answer.reason()))
-    return answer.status in (0, 429) or answer.status >= 500
-
-
-def wait_for_queue(runpod: RunPod, queued: str) -> str:
-    """Wait until RunPod deploys the queued pod, and return the ID of the pod."""
-    LOG.info(f"no GPU is free: the pod waits in the queue of RunPod (queued pod {queued})")
-    while True:
-        answer = runpod("GET", f"/v2/queued-pods/{queued}")
-        if answer.status != 200:
-            raise Stop(f"cannot read the queued pod {queued} (HTTP {answer.status}): {answer.reason()}")
-        status = answer.get("status")
-        if status == "DEPLOYED" and answer.get("podId"):
-            return answer.get("podId")
-        if status != "QUEUED":
-            raise Stop(f"the queued pod {queued} is {status}: {answer.get('failureReason', default='')}")
-        time.sleep(INTERVAL)
-
-
 def make_pod(args, runpod: RunPod) -> str:
     """Make a pod from the template and return its ID. Wait in the queue or try again if --wait says so."""
     mounts: dict = {"persistent": {"size": args.volume, "path": "/data"}}
@@ -169,38 +68,13 @@ def make_pod(args, runpod: RunPod) -> str:
                        f"{answer.reason()}")
         centers = [answer.get("dataCenter")]
         mounts = {"network": [{"volumeId": args.network_volume, "path": "/data"}]}
-    now = datetime.datetime.now(datetime.timezone.utc)
-    body: dict = {
-        "name": f"localai-{now:%Y%m%d-%H%M}",
+    body = {
         "templateId": args.template,
         "gpu": {"id": args.gpu, "count": 1},
-        "cloud": args.cloud,
         "dataCenterIds": centers,
         "mounts": mounts,
     }
-    if args.wait and args.cloud == "SECURE":
-        body["queue"] = {}
-    else:
-        body["restarts"] = {"policy": "ON_FAILURE", "max": 2}
-    if args.stop_after is not None:
-        stop = now + datetime.timedelta(hours=args.stop_after)
-        body["stopAt"] = stop.strftime("%Y-%m-%dT%H:%M:%SZ")
-    while True:
-        answer = runpod("POST", "/v2/pods", body)
-        if answer.status == 201 and answer.get("id"):
-            pod = answer.get("id")
-            LOG.info(f"made the pod {pod} ({args.gpu}, {args.cloud}, {answer.get('dataCenterId', default='?')})")
-            return pod
-        if answer.status == 202 and answer.get("id"):
-            pod = wait_for_queue(runpod, answer.get("id"))
-            LOG.info(f"RunPod made the pod {pod}")
-            return pod
-        if args.wait and args.cloud == "COMMUNITY" and retry_later(answer):
-            LOG.info(f"no {args.gpu} is free on Community Cloud: next try in {RETRY:g} seconds")
-            time.sleep(RETRY)
-            continue
-        raise Stop(f"RunPod did not make the pod (HTTP {answer.status}): {answer.reason()}")
-
+    return deploy(runpod, "localai", body, args)
 
 
 def wait_for_localai(base: str, pod: str) -> None:
@@ -223,7 +97,6 @@ def wait_for_localai(base: str, pod: str) -> None:
         if time.monotonic() - start >= TIMEOUT:
             raise Stop(f"LocalAI did not start in {TIMEOUT:g} seconds: look at the log of the pod {pod}")
         time.sleep(INTERVAL)
-
 
 
 def make_key(base: str, email: str, password: str) -> str:
@@ -263,41 +136,6 @@ def make_key(base: str, email: str, password: str) -> str:
     return answer.get("key")
 
 
-
-def write_key(name: str, key: str) -> None:
-    """Write the line NAME=key to the key file (mode 600). The other lines stay."""
-    KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    old = KEY_FILE.read_text().splitlines() if KEY_FILE.exists() else []
-    lines = [line for line in old if line.split("=", 1)[0].strip() != name or "=" not in line]
-    lines.append(f"{name}={key}")
-    fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as file:
-        file.write("\n".join(lines) + "\n")
-    os.chmod(KEY_FILE, 0o600)
-    LOG.info(f"wrote the key of {name} to {KEY_FILE}")
-
-
-def write_endpoint(name: str, endpoint: str) -> None:
-    """Write the endpoint to voices.toml if it has exactly one endpoint on proxy.runpod.net, else log it."""
-    text = CONFIG.read_text() if CONFIG.is_file() else ""
-    if len(ENDPOINT.findall(text)) == 1:
-        CONFIG.write_text(ENDPOINT.sub(lambda _: f'endpoint = "{endpoint}"', text))
-        LOG.info(f"wrote the endpoint {endpoint} to {CONFIG}")
-    else:
-        LOG.info(f'set the endpoint of the server {name} in {CONFIG}: endpoint = "{endpoint}"')
-    if not re.search(rf'^\s*name\s*=\s*"{re.escape(name)}"', text, re.MULTILINE):
-        LOG.info(f'the server needs name = "{name}" in voices.toml ([tts] or [[tts.servers]])')
-
-
-
-def hours(text: str) -> float:
-    """A number of hours more than 0 (argparse type)."""
-    value = float(text)
-    if not value > 0:
-        raise ValueError(text)
-    return value
-
-
 def parse_args():
     """Parse and check the arguments. An error stops the script with exit code 2 before any request."""
     parser = argparse.ArgumentParser(
@@ -308,27 +146,16 @@ def parse_args():
     parser.add_argument("gpu", nargs="?", metavar="GPU", help='the RunPod GPU type, for example "NVIDIA RTX A4000"')
     parser.add_argument("--template", default=os.environ.get("RUNPOD_TEMPLATE_ID"),
                         help="the pod template (or RUNPOD_TEMPLATE_ID). Needed for a new pod")
-    parser.add_argument("--cloud", choices=("COMMUNITY", "SECURE"), default="COMMUNITY",
-                        help="the cloud type (default COMMUNITY)")
     parser.add_argument("--volume", type=int, default=20, metavar="GB",
                         help="the size of the pod volume at /data in GB (default 20). Not with --network-volume")
     parser.add_argument("--network-volume", metavar="ID",
                         help="use this network volume at /data (Secure Cloud): the pod goes to its data center")
-    parser.add_argument("--wait", action="store_true",
-                        help="if no GPU is free: on Secure Cloud, wait in the queue of RunPod; on Community Cloud, "
-                             "try again each 5 minutes")
-    parser.add_argument("--stop-after", type=hours, metavar="HOURS",
-                        help="stop the pod automatically after this number of hours (for example 1.5). Not with "
-                             "--wait on Secure Cloud")
-    parser.add_argument("--name", default="runpod",
-                        help="the name of the server in the key file and in voices.toml (default runpod)")
+    add_pod_options(parser)
     parser.add_argument("--pod", metavar="ID", help="make no pod: set up LocalAI on this pod")
     args = parser.parse_args()
 
     if args.volume < 10:
         parser.error("--volume must be 10 GB or more")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.name):
-        parser.error("--name may have only letters, digits, '.', '_' and '-'")
     if args.pod is not None:
         if not re.fullmatch(r"[a-z0-9]+", args.pod):
             parser.error("--pod must be the ID of a pod")
@@ -341,21 +168,8 @@ def parse_args():
             parser.error("a new pod needs --template (or RUNPOD_TEMPLATE_ID)")
         if args.network_volume and args.cloud != "SECURE":
             parser.error("a network volume needs --cloud SECURE")
-        if args.wait and args.cloud == "SECURE" and args.stop_after is not None:
-            parser.error("the queue of RunPod does not take --stop-after. Stop the pod yourself, or use "
-                         "--stop-after without --wait")
+    check_pod_options(parser, args)
     return args
-
-
-def runpod_key() -> str:
-    """The RunPod API key from RUNPOD_API_KEY or secrets/runpod_api_key."""
-    key = os.environ.pop("RUNPOD_API_KEY", "").strip()
-    file = ROOT / "secrets" / "runpod_api_key"
-    if not key and file.is_file():
-        key = file.read_text().strip()
-    if not key:
-        raise Stop("no RunPod API key: set RUNPOD_API_KEY, or put the key in secrets/runpod_api_key")
-    return key
 
 
 def admin_account() -> tuple[str, str]:

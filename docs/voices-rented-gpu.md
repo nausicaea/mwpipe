@@ -1,6 +1,63 @@
-# LocalAI on a rented GPU
+# A TTS server on a rented GPU
 
-This page is a part of the [voices guide](voices-guide.md). To use a pod, do these steps:
+This page is a part of the [voices guide](voices-guide.md). There are two servers for a pod on RunPod:
+
+| Server | Use | Preparation |
+| --- | --- | --- |
+| [audio.cpp](#audiocpp-on-a-rented-gpu) | The voices step with OmniVoice (recommended) | None: one script makes the pod |
+| [LocalAI](#localai-on-a-rented-gpu) | Other models, for example for the [designed voices](voices-cloning.md#designed-voices) | An image in a private registry, two secrets and a template |
+
+## audio.cpp on a rented GPU
+
+`scripts/runpod-audio-cpp.py` makes a pod with the same server and the same model as the
+[TTS server of `compose.yaml`](voices-guide.md#the-tts-server-of-composeyaml). It runs on your computer and needs Python 3.9
+or later, and no other packages.
+
+1. Make a RunPod API key with read and write access, and put it in `secrets/runpod_api_key`. Alternatively, set
+   `RUNPOD_API_KEY`.
+2. Run the script with the GPU type:
+
+   ```sh
+   scripts/runpod-audio-cpp.py --stop-after 8 "NVIDIA RTX A4000"
+   scripts/runpod-audio-cpp.py --cloud SECURE --wait "NVIDIA GeForce RTX 4090"
+   ```
+
+3. Set the endpoint that the script shows in `config/voices.toml`, and the name of its key. Keep `model` and `[cloning]` of
+   the example:
+
+   ```toml
+   [tts]
+   endpoint = "https://<pod-id>-8080.proxy.runpod.net/v1"
+   name = "runpod"
+   ```
+
+   For the next pod, the script changes this endpoint for you.
+4. Run the voices step. Then delete the pod in the RunPod console. RunPod charges for a pod while it runs.
+
+To use the pod and the TTS server of `compose.yaml` at the same time, give the pod as a
+[second server](voices-guide.md#more-tts-servers) in `[[tts.servers]]`.
+
+Each pod downloads the image and the model again, and gets a new key. The options `--cloud`, `--wait`, `--stop-after` and
+`--name` are the same as for LocalAI (see [below](#procedure-make-the-pod-and-the-key-with-the-script)).
+
+### How the pod protects audio.cpp
+
+audio.cpp has no key, and a pod has a public URL. Thus audio.cpp listens only on `127.0.0.1` in the pod. A small program
+before it, [`docker/tts/gate.py`](../docker/tts/gate.py), accepts the requests from the network:
+
+- It answers HTTP 401 to each request without the key. The script makes a new random key for each pod. The pod gets only
+  the SHA-256 of the key. If this value is missing, the pod does not start.
+- With the key, it permits only the requests that mwpipe and the script need. The functions of audio.cpp that change
+  models or read files of the server are not available.
+- Before the script writes the key to `secrets/tts_api_key`, it makes sure that the pod refuses a request without the key.
+  If the pod does not refuse it, the script deletes the pod.
+
+RunPod and its proxy can read the requests: the key, the clips and the texts. On Community Cloud, the owner of the host can
+also read them.
+
+## LocalAI on a rented GPU
+
+To use a pod with LocalAI, do these steps:
 
 1. [Build the image](#procedure-build-the-image) one time.
 2. [Prepare the RunPod template](#procedure-prepare-the-runpod-template) one time.
