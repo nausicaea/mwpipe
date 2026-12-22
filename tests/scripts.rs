@@ -1359,6 +1359,15 @@ fn third_party_stops_if_a_crate_has_no_licence() {
 // -- container hardening (the README promises these limits, so a change to them must break a test) --
 
 /// `cz bump` sets the image tag in compose.yaml (version_files in .cz.toml). Thus the tag is the version of mwpipe.
+/// The page has no build step: tests/voice-designer.test.js runs its script in Node.js (ADR-0022).
+#[test]
+fn voice_designer_page() {
+    let test = root("tests/voice-designer.test.js");
+    let output = Command::new("node").arg("--test").arg(test).output().expect("install Node.js 22 or later");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}{}", stderr(&output));
+}
+
 #[test]
 fn compose_uses_the_image_of_the_current_version() {
     let cargo = read("Cargo.toml");

@@ -13,7 +13,8 @@ mwpipe is a Rust program. It runs in Docker. Start here:
    installs it automatically at the first `cargo` command.
 2. Install Docker (or Podman) with Compose. You need it to build the image and to test the complete
    pipeline.
-3. Install the Git hooks. They check the commit messages:
+3. Install Python 3.9 or later and Node.js 22 or later. The tests of the scripts use them, without packages.
+4. Install the Git hooks. They check the commit messages:
 
    ```bash
    pipx run pre-commit install --hook-type commit-msg --hook-type pre-push
@@ -109,6 +110,8 @@ Code and tests:
 - Keep the dependencies few. Give a reason in the pull request for each new crate.
 - Write the scripts in `scripts/` in Python 3.9 or later with the standard library only. macOS has Python 3.9
   with the Xcode Command Line Tools. `tests/scripts.rs` checks the syntax for Python 3.9.
+- Keep the voice designer in one HTML file without packages. Test its functions in `tests/voice-designer.test.js`
+  ([ADR-0022](docs/adr/0022-test-the-voice-designer-with-node.md)).
 
 Licences (the reasons are in [ADR-0021](docs/adr/0021-third-party-licences.md)):
 

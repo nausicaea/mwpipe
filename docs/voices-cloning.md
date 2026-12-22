@@ -155,4 +155,5 @@ if a file name is not a race and sex or an actor ID of the load order, if the `.
   The page saves the profile without a language, as mwpipe does. "Test" sends no language: if you set
   [`language`](voices-guide.md#language) in `voices.toml`, the lines of mwpipe can sound different.
 
-The page removes the silence at the start and at the end of each sample.
+The page removes the silence at the start and at the end of each sample. It refuses an answer of the server that is not
+a WAV file, that is damaged, or that contains only silence. It waits at most 10 minutes for a sample.
