@@ -13,6 +13,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,15 +71,26 @@ class Answer:
         return [c.split(";", 1)[0].strip() for c in (get_all("Set-Cookie") or [] if get_all else [])]
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Gives the redirect as an answer. urllib would send the keys in the headers to the new address."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def request(method: str, url: str, body=None, headers: dict | None = None) -> Answer:
-    """Send an HTTP request with an optional JSON body, and return the answer. A network error gives status 0."""
+    """Send an HTTP request with an optional JSON body, and return the answer. A network error gives status 0. The
+    function does not follow redirects."""
     data = None if body is None else json.dumps(body).encode()
     all_headers = {"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
     if data is not None:
         all_headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=all_headers)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with OPENER.open(req, timeout=60) as resp:
             return Answer(resp.status, resp.read(), resp.headers)
     except urllib.error.HTTPError as err:
         return Answer(err.code, err.read(), err.headers)
@@ -92,8 +104,8 @@ class RunPod:
     def __init__(self, key: str):
         self._headers = {"Authorization": f"Bearer {key}"}
 
-    def __call__(self, method: str, path: str, body=None) -> Answer:
-        return request(method, API + path, body, self._headers)
+    def __call__(self, method: str, path: str, body=None, headers: dict | None = None) -> Answer:
+        return request(method, API + path, body, {**self._headers, **(headers or {})})
 
 
 def retry_later(answer: Answer) -> bool:
@@ -120,18 +132,24 @@ def wait_for_queue(runpod: RunPod, queued: str) -> str:
 
 def deploy(runpod: RunPod, name: str, body: dict, args) -> str:
     """Make a pod with this request body and the options of add_pod_options, and return its ID. Wait in the queue or
-    try again if --wait says so."""
+    try again if --wait says so.
+
+    If the answer of RunPod is lost, the pod can exist. The Idempotency-Key makes sure that a second request gives the
+    same pod. RunPod does not accept this key with its queue."""
     now = datetime.datetime.now(datetime.timezone.utc)
     body = {"name": f"{name}-{now:%Y%m%d-%H%M}", "cloud": args.cloud, **body}
     if args.wait and args.cloud == "SECURE":
         body["queue"] = {}
+        headers = {}
     else:
+        headers = {"Idempotency-Key": str(uuid.uuid4())}
         body["restarts"] = {"policy": "ON_FAILURE", "max": 2}
     if args.stop_after is not None:
         stop = now + datetime.timedelta(hours=args.stop_after)
         body["stopAt"] = stop.strftime("%Y-%m-%dT%H:%M:%SZ")
+    lost = 0
     while True:
-        answer = runpod("POST", "/v2/pods", body)
+        answer = runpod("POST", "/v2/pods", body, headers)
         if answer.status == 201 and answer.get("id"):
             pod = answer.get("id")
             LOG.info(f"made the pod {pod} ({args.gpu}, {args.cloud}, {answer.get('dataCenterId', default='?')})")
@@ -144,6 +162,13 @@ def deploy(runpod: RunPod, name: str, body: dict, args) -> str:
             LOG.info(f"no {args.gpu} is free on Community Cloud: next try in {RETRY:g} seconds")
             time.sleep(RETRY)
             continue
+        if answer.status == 0 and headers and lost < 3:
+            lost += 1
+            LOG.info("RunPod did not answer: the script sends the same request again")
+            time.sleep(INTERVAL)
+            continue
+        if answer.status == 0:
+            raise Stop("RunPod did not answer. Look in the RunPod console: if there is a new pod, delete it")
         raise Stop(f"RunPod did not make the pod (HTTP {answer.status}): {answer.reason()}")
 
 

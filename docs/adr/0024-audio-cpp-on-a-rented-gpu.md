@@ -36,6 +36,9 @@ We use option 4. `scripts/runpod-audio-cpp.py` makes the pod from the pinned ima
 - The gate checks the key before it does all other things. It gets only the SHA-256 of a random key of 256 bits.
 - The gate permits only `GET /health`, `GET /v1/models` and `POST /v1/audio/speech`. It makes a new request for audio.cpp. Thus
   no header of the client comes to audio.cpp.
+- audio.cpp can also read a clip from a file in the pod (`voice_ref` with a path). The gate permits only a clip in the
+  request. It permits a fixed list of fields and makes a new JSON body from them.
+- The scripts do not follow a redirect, because it could send a key to a different server.
 - Without a correct SHA-256, the gate does not start. The script deletes a pod that does not refuse a request without the key.
 - The LocalAI pod stays, for its other models. The two scripts share `scripts/runpod_common.py`.
 
@@ -46,8 +49,8 @@ We use option 4. `scripts/runpod-audio-cpp.py` makes the pod from the pinned ima
   same time.
 - Good: The tests start the real gate and check each rule.
 - Bad: mwpipe has its own code for access control. The Python documentation says that `http.server` does only basic
-  security checks. The gate is small, and the proxy of RunPod is before it. But a person without the key can possibly
-  stop the service with many connections.
+  security checks. The gate is small, and the proxy of RunPod is before it. The gate limits the time and the
+  number of the connections, but a person without the key can still stop the service.
 - Bad: Each pod downloads the image (2.9 GB) and the model (1.6 GB) again.
 - Bad: The host must have a driver for CUDA 12.9 or later. When Renovate changes the image, `MIN_CUDA` in the script can need
   a change.

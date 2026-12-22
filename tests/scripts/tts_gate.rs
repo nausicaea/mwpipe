@@ -28,6 +28,8 @@ impl Gate {
             .args(["-I", root("docker/tts/gate.py").to_str().unwrap(), "cat"])
             .env("GATE_PORT", port.to_string())
             .env("GATE_SERVER_PORT", server.url.rsplit(':').next().unwrap())
+            .env("GATE_HEADER_TIME", "1")
+            .env("GATE_MAX_CONNECTIONS", "20")
             .env("MWPIPE_TTS_KEY_SHA256", sha256_hex(KEY.as_bytes()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -49,6 +51,9 @@ impl Gate {
         stream.write_all(request.as_bytes()).unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
+        if answer.is_empty() {
+            return (0, answer);
+        }
         let status = answer.split(' ').nth(1).unwrap_or_else(|| panic!("{answer}")).parse().unwrap();
         (status, answer.split_once("\r\n\r\n").unwrap().1.to_string())
     }
@@ -71,12 +76,95 @@ fn a_request_with_the_key_goes_to_the_server_without_the_key() {
     assert_eq!(gate.server.requests(), ["POST /v1/audio/speech {}"], "no key and no cookie");
 }
 
+const CLIP: &str = r#""voice_ref":{"type":"base64","data":"UklG"}"#;
+
+/// The body of a speech request: audio.cpp gets a new body with the permitted fields.
+#[rstest]
+#[case::fields_of_mwpipe(&format!(r#"{{"model":"omnivoice","input":"é","voice":"v","response_format":"wav","language":"en","reference_text":"t",{CLIP}}}"#), 200)]
+#[case::numbers(r#"{"input":"a","speed":1.5,"seed":7}"#, 200)]
+#[case::path(r#"{"input":"a","voice_ref":"/etc/passwd"}"#, 400)]
+#[case::path_object(r#"{"input":"a","voice_ref":{"type":"path","path":"/etc/passwd"}}"#, 400)]
+#[case::path_and_data(r#"{"voice_ref":{"type":"base64","data":"UklG","path":"/etc/passwd"}}"#, 400)]
+#[case::path_as_escape(r#"{"voice\u005fref":"/etc/passwd"}"#, 400)]
+#[case::options(r#"{"input":"a","options":{"source_audio":"/etc/passwd"}}"#, 400)]
+#[case::list(r#"{"input":["a"]}"#, 400)]
+#[case::null(r#"{"input":null}"#, 400)]
+#[case::not_an_object("[]", 400)]
+#[case::not_json("{", 400)]
+#[case::infinite(r#"{"speed":1e999}"#, 400)]
+fn the_gate_checks_the_fields_of_a_speech_request(#[case] body: &str, #[case] status: u16) {
+    let gate = Gate::start();
+    let answer = gate.send(&speech(body));
+    assert_eq!(answer.0, status, "{}", answer.1);
+    let requests = gate.server.requests();
+    assert_eq!(requests.len(), usize::from(status == 200), "{requests:?}");
+    if status == 200 {
+        let sent = requests[0].strip_prefix("POST /v1/audio/speech ").unwrap();
+        let [sent, expected] = [sent, body].map(|text| serde_json::from_str::<serde_json::Value>(text).unwrap());
+        assert_eq!(sent, expected);
+    }
+}
+
+/// Two JSON parsers can select a different value. Thus audio.cpp gets only the value that the gate examined.
+#[test]
+fn a_field_that_occurs_two_times_is_sent_one_time() {
+    let gate = Gate::start();
+    assert_eq!(gate.send(&speech(&format!(r#"{{"voice_ref":"/etc/passwd",{CLIP}}}"#))).0, 200);
+    let requests = gate.server.requests();
+    assert!(!requests[0].contains("passwd") && requests[0].contains("UklG"), "{requests:?}");
+}
+
+#[test]
+fn a_very_deep_body_is_refused() {
+    let gate = Gate::start();
+    let body = "[".repeat(200_000);
+    assert_eq!(gate.send(&speech(&body)).0, 400);
+}
+
+fn speech(body: &str) -> String {
+    let length = body.len();
+    format!("POST /v1/audio/speech HTTP/1.1\r\nAuthorization: Bearer {KEY}\r\nContent-Length: {length}\r\n\r\n{body}")
+}
+
+/// A client without the key cannot keep its connection open with one byte after the other.
+#[rstest]
+#[case::headers("GET /health HTTP/1.1\r\nX: ")]
+#[case::body("POST /v1/audio/speech HTTP/1.1\r\nContent-Length: 1000\r\n\r\n")]
+fn a_slow_client_without_the_key_loses_its_connection(#[case] start: &str) {
+    let gate = Gate::start();
+    let mut stream = TcpStream::connect(("127.0.0.1", gate.port)).unwrap();
+    stream.write_all(start.as_bytes()).unwrap();
+    // the limit is 1 s in the tests: without it, these 5 s of data keep the connection open
+    let closed = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        stream.write_all(b"x").is_err()
+    });
+    assert!(closed);
+}
+
+/// The number of connections has a limit, and the places become free again.
+#[test]
+fn the_gate_limits_the_connections() {
+    let gate = Gate::start();
+    let request = format!("GET /health HTTP/1.1\r\nAuthorization: Bearer {KEY}\r\n\r\n");
+    let idle: Vec<_> = (0..20).map(|_| TcpStream::connect(("127.0.0.1", gate.port)).unwrap()).collect();
+    let mut stream = TcpStream::connect(("127.0.0.1", gate.port)).unwrap();
+    let mut answer = Vec::new();
+    // no answer: the connection closes, possibly with a reset
+    let _ = stream.read_to_end(&mut answer);
+    assert!(answer.is_empty());
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(gate.send(&request).0, 200, "the idle clients lost their connections");
+    drop(idle);
+}
+
 /// The security controls: these requests do not come to audio.cpp.
 #[rstest]
 #[case::no_key("GET /health", "", 401)]
 #[case::other_key("GET /health", "Authorization: Bearer other\r\n", 401)]
 #[case::empty_key("GET /health", "Authorization: Bearer \r\n", 401)]
 #[case::the_hash_is_not_the_key("GET /health", "Authorization: Bearer {hash}\r\n", 401)]
+#[case::http_0_9("GET /health\r\nAuthorization: Bearer {key}\r\nX:", "", 0)]
 #[case::other_scheme("GET /health", "Authorization: Basic {key}\r\n", 401)]
 #[case::two_keys("GET /health", "Authorization: Bearer {key}\r\nAuthorization: Bearer other\r\n", 401)]
 #[case::other_route_without_key("GET /secret", "", 401)]

@@ -6,6 +6,7 @@
 pub struct FakeHttp {
     pub url: String,
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub idempotency_keys: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl FakeHttp {
@@ -20,6 +21,8 @@ impl FakeHttp {
         }
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = requests.clone();
+        let idempotency_keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ids = idempotency_keys.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -41,6 +44,7 @@ impl FakeHttp {
                         "content-length" => length = value.trim().parse().unwrap_or(0),
                         "cookie" => cookie = format!("[{}] ", value.trim()),
                         "authorization" => auth = format!("[{}] ", value.trim()),
+                        "idempotency-key" => ids.lock().unwrap().push(value.trim().to_string()),
                         "user-agent" => agent = value.trim().to_string(),
                         _ => {}
                     }
@@ -56,6 +60,11 @@ impl FakeHttp {
                     Some(list) => list[0].clone(),
                     None => (404, r#"{"error":"not found"}"#.to_string()),
                 };
+                // status 0: close the connection without an answer
+                if code == 0 {
+                    continue;
+                }
+                let location = if code == 302 { format!("Location: {answer}\r\n") } else { String::new() };
                 let session = match path.rsplit_once("/api/auth/") {
                     Some((_, "login")) if code == 200 => "Set-Cookie: session=admin; Path=/; Secure; HttpOnly\r\n",
                     Some((_, "register")) if code == 201 => "Set-Cookie: session=user; Path=/; Secure; HttpOnly\r\n",
@@ -64,12 +73,12 @@ impl FakeHttp {
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n{session}\r\n{answer}",
+                     Connection: close\r\n{location}{session}\r\n{answer}",
                     answer.len()
                 );
             }
         });
-        FakeHttp { url, requests }
+        FakeHttp { url, requests, idempotency_keys }
     }
 
     pub fn requests(&self) -> Vec<String> {

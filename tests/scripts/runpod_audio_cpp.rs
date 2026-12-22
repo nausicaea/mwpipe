@@ -12,6 +12,11 @@ const MODELS: &str = "GET /abc123/v1/models";
 
 /// Run the script against the fake server. The answers in `instead` replace the default answers of the same route.
 fn runpod_audio_cpp(args: &[&str], instead: &[(&str, u16, &str)]) -> (Output, Vec<String>, tempfile::TempDir) {
+    let (output, server, dir) = run(args, instead);
+    (output, server.requests(), dir)
+}
+
+fn run(args: &[&str], instead: &[(&str, u16, &str)]) -> (Output, FakeHttp, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let defaults = [
         ("POST /runpod/v2/pods", 201, r#"{"id":"abc123"}"#),
@@ -36,7 +41,7 @@ fn runpod_audio_cpp(args: &[&str], instead: &[(&str, u16, &str)]) -> (Output, Ve
         ("RUNPOD_LOCALAI_TIMEOUT", "0"),
     ];
     let output = python("scripts/runpod-audio-cpp.py", args, &env);
-    (output, server.requests(), dir)
+    (output, server, dir)
 }
 
 #[test]
@@ -119,4 +124,48 @@ fn stops_on_errors(
     assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
     assert!(stderr(&output).contains(message), "{}", stderr(&output));
     assert_eq!(fs::read_to_string(dir.path().join("keys")).unwrap(), "other=x\nrunpod=OLDKEY\n");
+}
+
+const PODS: &str = "POST /runpod/v2/pods";
+
+/// The pod can exist although its answer is lost. The second request has the same Idempotency-Key, thus RunPod gives
+/// the same pod.
+#[rstest]
+#[case::lost_one_time(&["G"], &[(PODS, 0, ""), (PODS, 201, r#"{"id":"abc123"}"#)], 2, true)]
+#[case::always_lost(&["G"], &[(PODS, 0, "")], 4, false)]
+#[case::wait(&["--wait", "G"], &[(PODS, 0, ""), (PODS, 400, BUSY), (PODS, 201, r#"{"id":"abc123"}"#)], 3, true)]
+fn a_lost_answer_does_not_make_a_second_pod(
+    #[case] args: &[&str],
+    #[case] instead: &[(&str, u16, &str)],
+    #[case] count: usize,
+    #[case] success: bool,
+) {
+    let (output, server, _dir) = run(args, instead);
+    assert_eq!(output.status.success(), success, "{}", stderr(&output));
+    assert_eq!(stderr(&output).contains("Look in the RunPod console"), !success);
+    let requests = server.requests();
+    let pods: Vec<_> = requests.iter().filter(|r| r.starts_with("POST /runpod/v2/pods ")).collect();
+    let keys = server.idempotency_keys.lock().unwrap();
+    assert_eq!((pods.len(), keys.len()), (count, count));
+    assert!(pods.iter().all(|p| *p == pods[0]) && keys.iter().all(|k| *k == keys[0]), "{pods:?} {keys:?}");
+}
+
+/// RunPod does not accept an Idempotency-Key with its queue. Thus the script does not send the request again.
+#[test]
+fn the_queue_has_no_second_request() {
+    let (output, server, _dir) = run(&["--cloud", "SECURE", "--wait", "G"], &[(PODS, 0, "")]);
+    assert!(stderr(&output).contains("Look in the RunPod console"), "{}", stderr(&output));
+    assert_eq!(server.requests().len(), 1);
+    assert!(server.idempotency_keys.lock().unwrap().is_empty());
+}
+
+/// A security control: a redirect does not send the key to a different server.
+#[rstest]
+#[case::runpod(PODS)]
+#[case::pod("GET /abc123/health")]
+fn a_redirect_does_not_get_the_key(#[case] route: &str) {
+    let other = FakeHttp::start(vec![("GET /x".into(), 200, "{}".into())]);
+    let (output, _, _dir) = runpod_audio_cpp(&["G"], &[(route, 302, &format!("{}/x", other.url))]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(other.requests().is_empty(), "{:?}", other.requests());
 }

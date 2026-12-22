@@ -48,7 +48,8 @@ before it, [`docker/tts/gate.py`](../docker/tts/gate.py), accepts the requests f
 - It answers HTTP 401 to each request without the key. The script makes a new random key for each pod. The pod gets only
   the SHA-256 of the key. If this value is missing, the pod does not start.
 - With the key, it permits only the requests that mwpipe and the script need. The functions of audio.cpp that change
-  models or read files of the server are not available.
+  models are not available. In a speech request, it permits only a fixed list of fields, and refuses the path of a file.
+- It limits the time and the number of the connections.
 - Before the script writes the key to `secrets/tts_api_key`, it makes sure that the pod refuses a request without the key.
   If the pod does not refuse it, the script deletes the pod.
 

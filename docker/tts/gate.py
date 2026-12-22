@@ -8,8 +8,10 @@ and it is the only program that listens for other computers:
 
 - Each request needs the header "Authorization: Bearer KEY". The gate gets only the SHA-256 of the key
   (MWPIPE_TTS_KEY_SHA256). Without a correct SHA-256, it does not start.
-- With the key, only the requests in ROUTES go to audio.cpp. The gate makes a new request: it copies the body and its
-  type, but no other header.
+- With the key, only the requests in ROUTES go to audio.cpp. The gate makes a new request, without the headers of the
+  client. For speech, it makes a new JSON body from the permitted fields. The clip must be in the request: audio.cpp
+  also accepts the path of a file in the pod, but the gate does not.
+- A client has a limited time to send its request, and the number of connections has a limit.
 - When audio.cpp stops, the gate stops with an error, and RunPod starts the pod again.
 
 It uses only the standard library, because the image of audio.cpp has Python but no web server for this.
@@ -20,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 import re
@@ -27,14 +30,68 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-ROUTES = {("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/audio/speech")}
+SPEECH = "/v1/audio/speech"
+ROUTES = {("GET", "/health"), ("GET", "/v1/models"), ("POST", SPEECH)}
+# The fields of a speech request with a text, a number or a boolean. "voice_ref" has its own check.
+FIELDS = {"model", "input", "voice", "response_format", "language", "reference_text", "instruct", "instructions",
+          "speed", "speaking_rate", "seed", "temperature", "top_k", "top_p", "max_tokens", "max_steps", "repetition_penalty",
+          "guidance_scale", "num_inference_steps"}
 MAX_BODY = 8 * 1024 * 1024  # a clip has at most 5 MiB
 TIMEOUT = 600  # seconds for one answer of audio.cpp
-# The ports are different only in the tests.
+BODY_TIME = 90  # seconds for the complete body, with the key
+# The settings below are different only in the tests.
+MAX_CONNECTIONS = int(os.environ.get("GATE_MAX_CONNECTIONS", "500"))
+HEADER_TIME = float(os.environ.get("GATE_HEADER_TIME", "10"))  # seconds for all data of a client without the key
 PORT = int(os.environ.get("GATE_PORT", "8080"))
 SERVER_PORT = int(os.environ.get("GATE_SERVER_PORT", "8081"))
+
+
+class Refused(Exception):
+    """A speech request that the gate does not permit."""
+
+
+def speech_body(data: bytes) -> bytes:
+    """A new JSON body with only the permitted fields. Thus audio.cpp cannot read the data in a different way."""
+    try:
+        body = json.loads(data)
+    except (ValueError, RecursionError):
+        raise Refused("the body is not JSON") from None
+    if not isinstance(body, dict):
+        raise Refused("the body is not a JSON object")
+    for name, value in body.items():
+        if name == "voice_ref":
+            if not (isinstance(value, dict) and set(value) == {"type", "data"} and value["type"] == "base64"
+                    and isinstance(value["data"], str)):
+                raise Refused('voice_ref must be {"type": "base64", "data": "..."}: the gate does not permit a path')
+        elif name not in FIELDS:
+            raise Refused(f"the gate does not permit the field {name[:40]!r}")
+        elif not isinstance(value, (str, int, float)):
+            raise Refused(f"the field {name} must be a text, a number or a boolean")
+    try:
+        return json.dumps(body, allow_nan=False).encode()
+    except ValueError:
+        raise Refused("a number in the body is not correct") from None
+
+
+class Limited(io.RawIOBase):
+    """Reads from a socket until a time: a client that sends one byte after the other cannot go on without an end."""
+
+    def __init__(self, connection, seconds: float):
+        self.connection = connection
+        self.end = time.monotonic() + seconds
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        left = self.end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the client is too slow")
+        self.connection.settimeout(left)
+        return self.connection.recv_into(buffer)
 
 
 class Gate(BaseHTTPRequestHandler):
@@ -42,8 +99,17 @@ class Gate(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     server_version, sys_version = "gate", ""
-    timeout = 30  # seconds for each read of a slow client
     key_hash = b""
+
+    def setup(self):
+        super().setup()
+        self.rfile.close()
+        self.input = Limited(self.connection, HEADER_TIME)
+        self.rfile = io.BufferedReader(self.input)
+
+    def parse_request(self) -> bool:
+        # HTTP/0.9 has no headers, thus no key
+        return super().parse_request() and self.request_version != "HTTP/0.9"
 
     def do_GET(self):
         self.answer()
@@ -64,7 +130,12 @@ class Gate(BaseHTTPRequestHandler):
             self.discard(length)
             self.refuse(404, "the gate does not permit this request")
         else:
-            self.forward(self.rfile.read(length))
+            self.input.end = time.monotonic() + BODY_TIME
+            body = self.rfile.read(length)
+            try:
+                self.forward(speech_body(body) if self.path == SPEECH else b"")
+            except Refused as err:
+                self.refuse(400, str(err))
 
     def has_key(self) -> bool:
         values = self.headers.get_all("Authorization") or []
@@ -100,12 +171,39 @@ class Gate(BaseHTTPRequestHandler):
 
     def send(self, status: int, kind: str, data: bytes):
         self.close_connection = True
+        self.connection.settimeout(30)
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
+
+
+class Server(ThreadingHTTPServer):
+    """A thread for each connection, with a limit."""
+
+    request_queue_size = 128
+
+    def __init__(self, address):
+        super().__init__(address, Gate)
+        self.places = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request, client_address):
+        if not self.places.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.places.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.places.release()
 
 
 def main() -> int:
@@ -115,7 +213,7 @@ def main() -> int:
         print("gate: MWPIPE_TTS_KEY_SHA256 is not a SHA-256. The gate does not start without it.", file=sys.stderr)
         return 1
     Gate.key_hash = bytes.fromhex(key_hash)
-    gate = ThreadingHTTPServer(("0.0.0.0", PORT), Gate)
+    gate = Server(("0.0.0.0", PORT))
     env = {**os.environ, "TTS_HOST": "127.0.0.1", "TTS_PORT": str(SERVER_PORT)}
     child = subprocess.Popen(sys.argv[1:], env=env)
     signal.signal(signal.SIGTERM, lambda *_: child.terminate())
