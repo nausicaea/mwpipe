@@ -357,13 +357,21 @@ mod tests {
     }
 
     #[rstest]
-    fn flag_dependencies_with_and_or(dir: TempDir) {
+    #[case::and_is_the_default("", "Off", false)]
+    #[case::and(r#"operator="And""#, "On", true)]
+    #[case::or(r#"operator="Or""#, "Off", true)]
+    fn flag_dependencies_with_and_or(
+        dir: TempDir,
+        #[case] operator: &str,
+        #[case] flag_b: &str,
+        #[case] expected: bool,
+    ) {
         let mut inst = installer(dir.path(), "<config/>");
-        inst.flags.insert("a".into(), "On".into());
-        let both = r#"<dependencies><flagDependency flag="a" value="On"/><flagDependency flag="b" value="On"/></dependencies>"#;
-        let either = r#"<dependencies operator="Or"><flagDependency flag="a" value="On"/><flagDependency flag="b" value="On"/></dependencies>"#;
-        assert!(!with_doc(both, |n| inst.deps_met(Some(n))));
-        assert!(with_doc(either, |n| inst.deps_met(Some(n))));
+        inst.flags = [("a", "On"), ("b", flag_b)].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let xml = format!(
+            r#"<dependencies {operator}><flagDependency flag="a" value="On"/><flagDependency flag="b" value="On"/></dependencies>"#
+        );
+        assert_eq!(with_doc(&xml, |n| inst.deps_met(Some(n))), expected);
         assert!(inst.deps_met(None));
     }
 
@@ -490,16 +498,17 @@ mod tests {
         assert_eq!(selected(dir.path(), kind, types, &[]).concat(), expected);
     }
 
+    const CONDITIONAL_TYPE: &str = r#"<plugin><typeDescriptor><dependencyType><defaultType name="Optional"/><patterns><pattern><dependencies><flagDependency flag="x" value="1"/></dependencies><type name="Recommended"/></pattern></patterns></dependencyType></typeDescriptor></plugin>"#;
+
     #[rstest]
-    fn plugin_type_plain_conditional_and_missing(dir: TempDir) {
+    #[case::plain(r#"<plugin><typeDescriptor><type name="Required"/></typeDescriptor></plugin>"#, "0", "Required")]
+    #[case::missing("<plugin/>", "0", "Optional")]
+    #[case::condition_not_met(CONDITIONAL_TYPE, "0", "Optional")]
+    #[case::condition_met(CONDITIONAL_TYPE, "1", "Recommended")]
+    fn plugin_types(dir: TempDir, #[case] xml: &str, #[case] flag_x: &str, #[case] expected: &str) {
         let mut inst = installer(dir.path(), "<config/>");
-        let plain = r#"<plugin><typeDescriptor><type name="Required"/></typeDescriptor></plugin>"#;
-        let cond = r#"<plugin><typeDescriptor><dependencyType><defaultType name="Optional"/><patterns><pattern><dependencies><flagDependency flag="x" value="1"/></dependencies><type name="Recommended"/></pattern></patterns></dependencyType></typeDescriptor></plugin>"#;
-        assert_eq!(with_doc(plain, |n| inst.plugin_type(n)), "Required");
-        assert_eq!(with_doc("<plugin/>", |n| inst.plugin_type(n)), "Optional");
-        assert_eq!(with_doc(cond, |n| inst.plugin_type(n)), "Optional");
-        inst.flags.insert("x".into(), "1".into());
-        assert_eq!(with_doc(cond, |n| inst.plugin_type(n)), "Recommended");
+        inst.flags.insert("x".into(), flag_x.into());
+        assert_eq!(with_doc(xml, |n| inst.plugin_type(n)), expected);
     }
 
     #[rstest]

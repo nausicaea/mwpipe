@@ -49,6 +49,7 @@ pub fn decode_cp1252(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     #[rstest::rstest]
     #[case::ascii(b"abc", "abc")]
@@ -61,9 +62,10 @@ mod tests {
         assert_eq!(decode_cp1252(bytes), expected);
     }
 
-    #[test]
-    fn lines_like_python() {
-        assert_eq!(split_lines("a\r\nb\rc\u{2028}d\n"), vec!["a", "b", "c", "d"]);
-        assert_eq!(split_lines("a\n\nb"), vec!["a", "", "b"]);
+    #[rstest]
+    #[case::line_ends("a\r\nb\rc\u{2028}d\n", &["a", "b", "c", "d"])]
+    #[case::empty_line("a\n\nb", &["a", "", "b"])]
+    fn lines_like_python(#[case] text: &str, #[case] expected: &[&str]) {
+        assert_eq!(split_lines(text), expected);
     }
 }

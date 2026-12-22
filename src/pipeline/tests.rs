@@ -17,10 +17,11 @@ use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
-#[test]
-fn slugified_name() {
-    assert_eq!(collection_dir_name("I Heart Vanilla: Director's Cut"), "i-heart-vanilla-director-s-cut");
-    assert_eq!(collection_dir_name("!!!"), "collection");
+#[rstest]
+#[case::punctuation("I Heart Vanilla: Director's Cut", "i-heart-vanilla-director-s-cut")]
+#[case::nothing_left("!!!", "collection")]
+fn slugified_name(#[case] name: &str, #[case] expected: &str) {
+    assert_eq!(collection_dir_name(name), expected);
 }
 
 /// A module with FOMOD choices and data folders, for the spec hash.

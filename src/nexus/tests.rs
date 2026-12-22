@@ -86,15 +86,16 @@ fn collection_info() {
         }
     );
     assert_eq!(http.sent.borrow()[0].3.as_ref().unwrap()["variables"]["revision"], 1);
-    for answer in
-        [json!({"data": {"collectionRevision": null}}), json!({"errors": [{"message": "Not found"}], "data": null})]
-    {
-        let (c, _) = client(vec![Ok((200, answer))]);
-        let err = c
-            .collection_info(&CollectionRef { game: "morrowind".into(), slug: "qheyjt".into(), revision: None })
-            .unwrap_err();
-        assert!(err.to_string().contains("Cannot find collection qheyjt"), "{err}");
-    }
+}
+
+#[rstest]
+#[case::no_revision(json!({"data": {"collectionRevision": null}}), "no such collection")]
+#[case::error(json!({"errors": [{"message": "Not found"}], "data": null}), "Not found")]
+fn an_unknown_collection_is_an_error(#[case] answer: Value, #[case] detail: &str) {
+    let (c, _) = client(vec![Ok((200, answer))]);
+    let reference = CollectionRef { game: "morrowind".into(), slug: "qheyjt".into(), revision: None };
+    let err = c.collection_info(&reference).unwrap_err();
+    assert_eq!(err.to_string(), format!("Cannot find collection qheyjt on Nexus: {detail}"));
 }
 
 #[test]
@@ -200,19 +201,22 @@ fn api_status(#[case] status: u16, #[case] error: Option<&str>) {
     }
 }
 
-#[test]
-fn redirects() {
-    let key = vec![("apikey".to_string(), "KEY".to_string())];
-    assert!(redirect("https://api.nexusmods.com/v1/x", "http://api.nexusmods.com/v1/x", &key).is_err());
-    let (url, headers) = redirect("https://api.nexusmods.com/v1/x", "https://cdn.example/x", &key).unwrap();
-    assert_eq!((url.as_str(), headers.len()), ("https://cdn.example/x", 0));
-    let (url, headers) = redirect("https://api.nexusmods.com/v1/x", "/v1/y", &key).unwrap();
-    assert_eq!((url.as_str(), headers), ("https://api.nexusmods.com/v1/y", key));
-    let bearer = vec![("authorization".to_string(), "Bearer KEY".to_string())];
-    let (_, headers) = redirect("https://tts.example/v1/x", "https://other.example/x", &bearer).unwrap();
-    assert!(headers.is_empty());
-    let (_, headers) = redirect("https://tts.example/v1/x", "/v1/y", &bearer).unwrap();
-    assert_eq!(headers, bearer);
+#[rstest]
+#[case::api_to_http("https://api.nexusmods.com/v1/x", "http://api.nexusmods.com/v1/x", "apikey", None)]
+#[case::api_to_cdn("https://api.nexusmods.com/v1/x", "https://cdn.example/x", "apikey", Some(("https://cdn.example/x", false)))]
+#[case::api_to_api("https://api.nexusmods.com/v1/x", "/v1/y", "apikey", Some(("https://api.nexusmods.com/v1/y", true)))]
+#[case::tts_to_other_host("https://tts.example/v1/x", "https://other.example/x", "authorization", Some(("https://other.example/x", false)))]
+#[case::tts_to_same_host("https://tts.example/v1/x", "/v1/y", "authorization", Some(("https://tts.example/v1/y", true)))]
+fn redirects(
+    #[case] url: &str,
+    #[case] location: &str,
+    #[case] header: &str,
+    #[case] expected: Option<(&str, bool)>, // the target, and true if it gets the key
+) {
+    let headers = vec![(header.to_string(), "KEY".to_string())];
+    let result = redirect(url, location, &headers).ok();
+    let expected = expected.map(|(url, key)| (url.to_string(), if key { headers } else { vec![] }));
+    assert_eq!(result, expected);
 }
 
 #[test]
@@ -247,17 +251,21 @@ fn upload_sequence() {
     assert_eq!(sent[1].0, "PUT");
 }
 
-#[test]
-fn download_urls() {
-    let url = "https://cdn.example/cdn/100/43931/Unofficial Morrowind-43931-3-3-0.7z?expires=1&md5=a_b-c&user_id=2";
-    assert_eq!(
-        encode_url(url),
-        "https://cdn.example/cdn/100/43931/Unofficial%20Morrowind-43931-3-3-0.7z?expires=1&md5=a_b-c&user_id=2"
-    );
-    let encoded = "https://cdn.example/a%20b/c.7z?x=1%2B2";
-    assert_eq!(encode_url(encoded), encoded);
-    assert_eq!(filename_from_url("https://x/a/b%20c.7z?y=1", "f"), "b c.7z");
-    assert_eq!(filename_from_url("https://x/", "f"), "f");
+#[rstest]
+#[case::raw_space(
+    "https://cdn.example/cdn/100/43931/Unofficial Morrowind-43931-3-3-0.7z?expires=1&md5=a_b-c&user_id=2",
+    "https://cdn.example/cdn/100/43931/Unofficial%20Morrowind-43931-3-3-0.7z?expires=1&md5=a_b-c&user_id=2"
+)]
+#[case::encoded_already("https://cdn.example/a%20b/c.7z?x=1%2B2", "https://cdn.example/a%20b/c.7z?x=1%2B2")]
+fn download_urls_are_encoded(#[case] url: &str, #[case] expected: &str) {
+    assert_eq!(encode_url(url), expected);
+}
+
+#[rstest]
+#[case::encoded_name("https://x/a/b%20c.7z?y=1", "b c.7z")]
+#[case::no_name("https://x/", "fallback")]
+fn file_names_of_urls(#[case] url: &str, #[case] expected: &str) {
+    assert_eq!(filename_from_url(url, "fallback"), expected);
 }
 
 #[test]

@@ -377,12 +377,13 @@ mod tests {
         assert!(is_fallback(section, "Any Key"));
     }
 
-    #[test]
-    fn is_global() {
-        let with = |line: &str| OpenMWConfig { other: vec![line.to_string()], ..Default::default() };
-        assert!(with("# This is the global openmw.cfg file. Do not modify!").is_global());
-        assert!(with("# This is the local openmw.cfg file. Do not modify!").is_global());
-        assert!(!with("encoding=win1252").is_global());
+    #[rstest]
+    #[case::global("# This is the global openmw.cfg file. Do not modify!", true)]
+    #[case::local("# This is the local openmw.cfg file. Do not modify!", true)]
+    #[case::user_file("encoding=win1252", false)]
+    fn is_global(#[case] line: &str, #[case] expected: bool) {
+        let cfg = OpenMWConfig { other: vec![line.to_string()], ..Default::default() };
+        assert_eq!(cfg.is_global(), expected);
     }
 
     #[rstest]
