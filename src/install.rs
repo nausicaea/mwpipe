@@ -520,12 +520,11 @@ mod tests {
 
     #[rstest]
     fn replicate_mode_reports_a_missing_file(dir: TempDir) {
-        touch(&dir.path().join("arc/A.esp"), b"x");
-        let hashes = [path("A.esp"), path("B.esp"), HashEntry::default()];
-        let (count, logs) = crate::util::capture_logs(|| {
-            install_from_hashes(&dir.path().join("arc"), &hashes, &dir.path().join("out")).unwrap()
-        });
-        assert_eq!(count, 1);
-        assert!(matches!(&logs[..], [(log::Level::Warn, m)] if m.contains("B.esp is not in the archive")), "{logs:?}");
+        let mut module = Mod::new(0, "Mod");
+        module.hashes = vec![path("A.esp"), path("B.esp"), HashEntry::default()];
+        let (result, logs) = crate::util::capture_logs(|| install(dir.path(), &[("A.esp", "a")], Some(module), None));
+        result.unwrap();
+        assert_eq!(names_in(&dir.path().join("mods/m")), ["A.esp"]);
+        assert!(logs.iter().any(|(l, m)| *l == log::Level::Warn && m.contains("B.esp is not in the archive")));
     }
 }
