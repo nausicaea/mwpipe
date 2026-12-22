@@ -517,4 +517,15 @@ mod tests {
         let contents: HashSet<Vec<u8>> = sorted_dir(&t).iter().map(|p| fs::read(p).unwrap()).collect();
         assert!(!contents.is_empty() && contents.iter().all(|c| c == b"upper" || c == b"lower"));
     }
+
+    #[rstest]
+    fn replicate_mode_reports_a_missing_file(dir: TempDir) {
+        touch(&dir.path().join("arc/A.esp"), b"x");
+        let hashes = [path("A.esp"), path("B.esp"), HashEntry::default()];
+        let (count, logs) = crate::util::capture_logs(|| {
+            install_from_hashes(&dir.path().join("arc"), &hashes, &dir.path().join("out")).unwrap()
+        });
+        assert_eq!(count, 1);
+        assert!(matches!(&logs[..], [(log::Level::Warn, m)] if m.contains("B.esp is not in the archive")), "{logs:?}");
+    }
 }

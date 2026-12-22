@@ -111,4 +111,25 @@ mod tests {
         for_each_record(&path, &[b"INFO"], |_, _, _| count += 1).unwrap();
         assert_eq!(count, 0);
     }
+
+    #[rstest]
+    #[case::size_after_the_end(&[(b"NAME", 100, "ab")], &["NAME=ab"])]
+    #[case::largest_size(&[(b"NAME", u32::MAX, "ab")], &["NAME=ab"])]
+    #[case::size_zero(&[(b"NAME", 0, ""), (b"FNAM", 1, "x")], &["NAME=", "FNAM=x"])]
+    fn a_subrecord_stays_inside_its_record(#[case] subs: &[(&[u8; 4], u32, &str)], #[case] expected: &[&str]) {
+        let data: Vec<u8> =
+            subs.iter().flat_map(|(t, n, d)| [&t[..], &n.to_le_bytes(), d.as_bytes()].concat()).collect();
+        let found: Vec<String> = subrecords(&data)
+            .map(|(tag, body)| format!("{}={}", String::from_utf8_lossy(tag), String::from_utf8_lossy(body)))
+            .collect();
+        assert_eq!(found, expected);
+    }
+
+    #[rstest]
+    #[case::empty(b"")]
+    #[case::short_header(b"TES3\0\0")]
+    #[case::other_format(b"TES4\0\0\0\0\0\0\0\0\0\0\0\0")]
+    fn a_file_without_a_tes3_header_is_not_a_plugin(dir: TempDir, #[case] data: &[u8]) {
+        assert!(read_header(&touch(&dir.path().join("a.esp"), data)).is_none());
+    }
 }

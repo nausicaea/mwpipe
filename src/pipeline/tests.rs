@@ -5,7 +5,7 @@ use super::*;
 use crate::openmw_cfg::quote;
 use crate::testutil::dir;
 use crate::testutil::tes3;
-use crate::testutil::{FakeClient, make_zip, no_reports, pipeline, settings, strings, touch, write_json};
+use crate::testutil::{FakeClient, make_zip, names_in, no_reports, pipeline, settings, strings, touch, write_json};
 use crate::tools;
 use crate::tools::tests::FnRunner;
 use crate::util::{file_name, md5sum};
@@ -263,17 +263,19 @@ fn full_offline(dir: TempDir) {
     assert_eq!(cfg.content[cfg.content.len() - 3..], generated_names);
 }
 
-fn collection_with_order(s: &Settings, order: &[&str]) {
-    let load_order: Vec<Value> =
-        order.iter().map(|n| json!({"id": n.to_lowercase(), "name": n, "enabled": true})).collect();
-    write_json(
-        &s.state_dir.join("collections/c/collection.json"),
-        &json!({"info": {"name": "C"}, "mods": [], "loadOrder": load_order}),
-    );
+/// Write `collection.json` and make it the current collection.
+fn write_collection(s: &Settings, collection: &Value) {
+    write_json(&s.state_dir.join("collections/c/collection.json"), collection);
     write_json(
         &s.state_dir.join("current.json"),
         &json!({"slug": "c", "game": "morrowind", "revision": 1, "name": "C", "dir": "collections/c"}),
     );
+}
+
+fn collection_with_order(s: &Settings, order: &[&str]) {
+    let load_order: Vec<Value> =
+        order.iter().map(|n| json!({"id": n.to_lowercase(), "name": n, "enabled": true})).collect();
+    write_collection(s, &json!({"info": {"name": "C"}, "mods": [], "loadOrder": load_order}));
 }
 
 #[rstest]
@@ -409,19 +411,101 @@ fn bundled_file_expression_cannot_leave_the_bundle(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
     touch(&s.state_dir.join("secret.txt"), b"secret");
-    let coll = s.state_dir.join("collections/c-1");
-    fs::create_dir_all(coll.join("bundled")).unwrap();
-    write_json(
-        &coll.join("collection.json"),
+    fs::create_dir_all(s.state_dir.join("collections/c/bundled")).unwrap();
+    write_collection(
+        &s,
         &json!({"mods": [{"name": "Evil", "source": {"type": "bundle", "fileExpression": "../../../secret"}}]}),
-    );
-    write_json(
-        &s.state_dir.join("current.json"),
-        &json!({"slug": "c", "game": "morrowind", "revision": 1, "name": "C", "dir": "collections/c-1"}),
     );
     let err = Pipeline::new(s.clone(), Options::default()).unwrap().download().unwrap_err();
     assert!(err.to_string().contains("path separator"), "{err}");
     assert_eq!(fs::read_dir(&s.downloads_dir).unwrap().count(), 0);
+}
+
+/// A pipeline that has a collection with one mod with this source, and its client.
+fn one_mod(dir: &Path, source: &Value, opts: Options) -> (Pipeline, Rc<FakeClient>) {
+    let client = Rc::new(FakeClient::default());
+    let factory_client = client.clone();
+    let pipe = pipeline(dir, opts).with_client(Box::new(move || Ok(factory_client.clone() as Rc<dyn Nexus>)));
+    write_collection(&pipe.ws.settings, &json!({"mods": [{"name": "A", "source": source}]}));
+    (pipe, client)
+}
+
+#[rstest]
+#[case::nexus(json!({"type": "nexus", "modId": 1, "fileId": "10"}), "https://cdn.example/1-10.zip", "1-10.zip")]
+#[case::direct(json!({"type": "direct", "url": "https://example.org/a%2F..%2Fb.zip"}), "https://example.org/a%2F..%2Fb.zip", "b.zip")]
+#[case::no_file_name(json!({"type": "direct", "url": "https://example.org/x/%2E%2E"}), "https://example.org/x/%2E%2E", "A.archive")]
+fn a_download_goes_to_the_downloads_folder(dir: TempDir, #[case] source: Value, #[case] url: &str, #[case] file: &str) {
+    let (mut pipe, client) = one_mod(dir.path(), &source, Options::default());
+    pipe.download().unwrap();
+    assert_eq!(*client.downloads.borrow(), [url]);
+    assert_eq!(names_in(&pipe.ws.settings.downloads_dir), [file]);
+}
+
+#[rstest]
+#[case::mod_id_not_a_number(json!({"type": "nexus", "modId": "../1", "fileId": 10}), "no numeric mod and file ID")]
+#[case::no_file_id(json!({"type": "nexus", "modId": 1}), "no numeric mod and file ID")]
+#[case::direct_without_https(json!({"type": "direct", "url": "http://example.org/a.zip"}), "- A: http://example.org/a.zip")]
+#[case::direct_file_url(json!({"type": "direct", "url": "file:///etc/passwd"}), "- A: file:///etc/passwd")]
+#[case::manual(json!({"type": "browse", "url": "https://example.org", "instructions": "Get v2"}), "- A: https://example.org Get v2")]
+#[case::not_in_the_bundle(json!({"type": "bundle", "fileExpression": "none"}), "is not in the collection")]
+#[case::incorrect_pattern(json!({"type": "bundle", "fileExpression": "[a"}), "is not in the collection")]
+fn a_source_that_mwpipe_cannot_download_is_reported(
+    dir: TempDir,
+    #[case] source: Value,
+    #[case] message: &str,
+    #[values(false, true)] allow_missing: bool,
+) {
+    let (mut pipe, client) = one_mod(dir.path(), &source, Options { allow_missing, ..Options::default() });
+    let (result, logs) = crate::util::capture_logs(|| pipe.download());
+    let report = match result {
+        Err(err) if !allow_missing => err.to_string(),
+        Ok(()) if allow_missing => logs.into_iter().map(|(_, line)| line).collect(),
+        other => panic!("unexpected result {other:?}"),
+    };
+    assert!(report.contains(message), "{report}");
+    assert!(client.downloads.borrow().is_empty());
+}
+
+#[rstest]
+fn a_bundled_file_is_copied(dir: TempDir) {
+    let (mut pipe, _) = one_mod(dir.path(), &json!({"type": "bundle", "fileExpression": "Patch"}), Options::default());
+    let s = pipe.ws.settings.clone();
+    touch(&s.state_dir.join("collections/c/bundled/Patch-1.zip"), b"x");
+    pipe.download().unwrap();
+    assert_eq!(names_in(&s.downloads_dir), ["Patch-1.zip"]);
+}
+
+#[rstest]
+fn a_download_does_not_overwrite_a_file_with_the_same_name(dir: TempDir) {
+    let source = json!({"type": "nexus", "modId": 1, "fileId": 10, "md5": "00"});
+    let (mut pipe, _) = one_mod(dir.path(), &source, Options::default());
+    let old = touch(&pipe.ws.settings.downloads_dir.join("1-10.zip"), b"old");
+    pipe.download().unwrap();
+    assert_eq!(fs::read(old).unwrap(), b"old");
+    assert_eq!(names_in(&pipe.ws.settings.downloads_dir), ["1-10-1-10.zip", "1-10.zip"]);
+}
+
+#[rstest]
+fn install_reports_a_missing_archive(dir: TempDir, #[values(false, true)] allow_missing: bool) {
+    let source = json!({"type": "nexus", "modId": 1, "fileId": 10});
+    let (mut pipe, _) = one_mod(dir.path(), &source, Options { allow_missing, ..Options::default() });
+    let (result, logs) = crate::util::capture_logs(|| pipe.install());
+    assert_eq!(result.is_ok(), allow_missing, "{result:?}");
+    assert_eq!(logs.iter().any(|(_, m)| m.contains("not installed (archive is missing): A")), allow_missing);
+}
+
+#[rstest]
+fn a_collection_archive_without_a_manifest_is_an_error(dir: TempDir) {
+    let (mut pipe, client) = one_mod(dir.path(), &json!({}), Options::default());
+    let current = pipe.ws.settings.state_dir.join("current.json");
+    let before = fs::read(&current).unwrap();
+    *client.download_fn.borrow_mut() = Some(Box::new(|_: &str, dest: &Path| {
+        make_zip(dest, &[("readme.txt", "x")]);
+    }));
+    let reference = CollectionRef { game: "morrowind".into(), slug: "abc123".into(), revision: Some(1) };
+    let err = pipe.fetch(&reference).unwrap_err();
+    assert!(err.to_string().contains("does not contain collection.json"), "{err}");
+    assert_eq!(fs::read(&current).unwrap(), before); // the earlier collection stays
 }
 
 #[rstest]

@@ -685,4 +685,54 @@ mod tests {
         assert_eq!(c.plugin_order(), Some(vec!["A.esp".to_string()]));
         assert_eq!(c.disabled_plugins(), HashSet::from(["b.esp".to_string()]));
     }
+
+    fn load_text(dir: &Path, text: &str) -> Result<Collection> {
+        let path = dir.join("collection.json");
+        std::fs::write(&path, text).unwrap();
+        Collection::load(&path, &Overrides::default(), false)
+    }
+
+    #[rstest]
+    #[case::not_json("{")]
+    #[case::empty_file("")]
+    #[case::text("\"mods\"")]
+    #[case::number("5")]
+    fn a_manifest_that_is_not_an_object_is_an_error(dir: TempDir, #[case] text: &str) {
+        let err = load_text(dir.path(), text).unwrap_err().to_string();
+        assert!(err.contains("collection.json: invalid JSON"), "{err}");
+    }
+
+    #[rstest]
+    fn a_missing_manifest_is_an_error(dir: TempDir) {
+        let err = Collection::load(&dir.path().join("none.json"), &Overrides::default(), false).unwrap_err();
+        assert!(err.to_string().ends_with("none.json does not exist"), "{err}");
+    }
+
+    #[rstest]
+    fn fields_with_an_incorrect_type_get_the_default(dir: TempDir) {
+        let c = load_text(dir.path(), r#"{"mods": {"a": 1}, "modRules": "x", "loadOrder": 5}"#).unwrap();
+        assert!(c.mods.is_empty() && c.rules.is_empty() && c.load_order.is_empty());
+
+        let entry = json!({"name": 5, "source": "x", "phase": "x", "choices": 5, "hashes": {"path": "a"},
+            "domainName": [], "mwpipe": {"data": "folder"}});
+        let c = load_text(dir.path(), &json!({"mods": [entry, "junk", null]}).to_string()).unwrap();
+        assert_eq!(c.mods.len(), 1);
+        let m = &c.mods[0];
+        assert_eq!(
+            (m.name.as_str(), m.source.kind, m.phase, m.domain.as_str()),
+            ("mod0", SourceKind::Other, 0, "morrowind")
+        );
+        assert!(m.choices.is_none() && m.hashes.is_empty() && m.data_override().is_empty());
+    }
+
+    #[rstest]
+    fn the_folder_of_a_mod_is_one_path_component(
+        #[values("../../etc", "/etc/passwd", "a\\..\\b", "..", "a\0b\n")] name: &str,
+    ) {
+        let m = Mod::new(1, name);
+        for text in [m.dir_name(), m.key()] {
+            assert_eq!(Path::new(&text).file_name().and_then(|n| n.to_str()), Some(text.as_str()));
+            assert!(!text.contains(['\\', '\0', '\n']), "{text:?}");
+        }
+    }
 }

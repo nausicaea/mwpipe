@@ -279,8 +279,7 @@ pub fn sanitise(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::dir;
-    use crate::testutil::make_zip;
+    use crate::testutil::{dir, make_zip, names_in, strings};
     use rstest::rstest;
     use std::os::unix::fs::symlink;
     use tempfile::TempDir;
@@ -338,8 +337,12 @@ mod tests {
     }
 
     #[rstest]
-    fn zip_entry_that_leaves_the_directory_is_rejected(dir: TempDir) {
-        let archive = make_zip(&dir.path().join("evil.zip"), &[("../escaped.txt", "x")]);
+    #[case::parent("../escaped.txt")]
+    #[case::folder_then_parent("a/../../escaped.txt")]
+    #[case::absolute("DIR/escaped.txt")]
+    fn zip_entry_that_leaves_the_directory_is_rejected(dir: TempDir, #[case] name: &str) {
+        let name = name.replace("DIR", &dir.path().display().to_string());
+        let archive = make_zip(&dir.path().join("evil.zip"), &[(name.as_str(), "x")]);
         let err = extract_with(&archive, &dir.path().join("out"), DEFAULT_LIMIT, &[], POLL).unwrap_err();
         assert!(err.to_string().contains("leaves the extraction directory"), "{err}");
         assert!(!dir.path().join("escaped.txt").exists());
@@ -446,5 +449,65 @@ mod tests {
     fn gib_is_short() {
         assert_eq!(gib(10 * GIB), "10");
         assert_eq!(gib(GIB / 2), "0.5");
+    }
+
+    #[rstest]
+    fn a_symlink_of_the_extractor_is_removed(dir: TempDir) {
+        let secret = crate::testutil::touch(&dir.path().join("secret"), b"secret");
+        let dest = dir.path().join("out");
+        let script = r#"echo x > "$1/a.esp"; ln -s "$2" "$1/link""#;
+        let cmd = strings(&["sh", "-c", script, "sh", &dest.display().to_string(), &secret.display().to_string()]);
+        let (result, _) =
+            crate::util::capture_logs(|| extract_with(&dir.path().join("a.7z"), &dest, LIMIT, &[cmd], POLL));
+        result.unwrap();
+        assert_eq!(names_in(&dest), ["a.esp"]);
+    }
+
+    #[rstest]
+    fn the_second_extractor_starts_with_an_empty_folder(dir: TempDir) {
+        let dest = dir.path().join("out");
+        let sh = |script: &str| strings(&["sh", "-c", script, "sh", &dest.display().to_string()]);
+        let commands = [sh(r#"echo x > "$1/part"; exit 2"#), sh(r#"echo x > "$1/a.esp""#)];
+        extract_with(&dir.path().join("a.7z"), &dest, LIMIT, &commands, POLL).unwrap();
+        assert_eq!(names_in(&dest), ["a.esp"]);
+    }
+
+    #[rstest]
+    fn the_errors_of_all_extractors_are_reported(dir: TempDir) {
+        let archive = crate::testutil::touch(&dir.path().join("a.7z"), b"not an archive");
+        let commands = ["first", "second"].map(|text| strings(&["sh", "-c", &format!("echo {text} >&2; exit 2")]));
+        let err = extract_with(&archive, &dir.path().join("out"), LIMIT, &commands, POLL).unwrap_err();
+        assert_eq!(err.to_string(), "Cannot extract a.7z:\n  sh: first\n  sh: second");
+    }
+
+    #[rstest]
+    fn zip_fallback_makes_no_symlinks(dir: TempDir) {
+        let secret = crate::testutil::touch(&dir.path().join("secret"), b"secret");
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.add_symlink("link", secret.display().to_string(), options).unwrap();
+        zip.add_directory("folder", options).unwrap();
+        let archive = crate::testutil::touch(&dir.path().join("a.zip"), &zip.finish().unwrap().into_inner());
+        let dest = extract_with(&archive, &dir.path().join("out"), LIMIT, &[], POLL).unwrap();
+        assert_eq!(names_in(&dest), ["folder", "link"]);
+        assert!(fs::symlink_metadata(dest.join("link")).unwrap().is_file());
+        assert!(dest.join("folder").is_dir());
+    }
+
+    /// The header of an entry can give a size that is smaller than its data.
+    #[rstest]
+    fn zip_fallback_writes_at_most_the_size_in_the_header(dir: TempDir) {
+        let size = 2 * u32::try_from(LIMIT).unwrap();
+        let mut bytes = crate::testutil::zip_bytes(&[("zeros.bin", "\0".repeat(size as usize).as_str())]);
+        let positions: Vec<usize> =
+            bytes.windows(4).enumerate().filter(|(_, w)| *w == size.to_le_bytes()).map(|(i, _)| i).collect();
+        assert_eq!(positions.len(), 2, "the local header and the central directory");
+        for i in positions {
+            bytes[i..i + 4].copy_from_slice(&100u32.to_le_bytes());
+        }
+        let archive = crate::testutil::touch(&dir.path().join("a.zip"), &bytes);
+        let dest = dir.path().join("out");
+        let _ = extract_with(&archive, &dest, LIMIT, &[], POLL); // an error is also correct
+        assert!(tree_size(&dest) <= 100, "{}", tree_size(&dest));
     }
 }

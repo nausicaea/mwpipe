@@ -108,12 +108,26 @@ fn v3_download_link() {
     assert!(http.urls()[0].contains("/v3/games/morrowind/mod-file-versions/2/download-link"));
 }
 
-#[test]
-fn falls_back_to_v1_on_404() {
-    let (c, http) = client(vec![Ok((404, json!("gone"))), Ok((200, json!([{"URI": "https://cdn/v1"}])))]);
+#[rstest]
+#[case::not_found(404, json!("gone"))]
+#[case::gone(410, json!("gone"))]
+#[case::server_error(500, json!("down"))]
+#[case::no_links(200, json!({"data": {"links": []}}))]
+#[case::other_types(200, json!({"data": {"links": "x"}}))]
+fn falls_back_to_v1(#[case] status: u16, #[case] answer: Value) {
+    let (c, http) = client(vec![Ok((status, answer)), Ok((200, json!([{"URI": "https://cdn/v1"}])))]);
     let (url, _) = crate::util::capture_logs(|| c.file_url("morrowind", ModId(1), FileId(2)));
     assert_eq!(url.unwrap(), "https://cdn/v1");
     assert!(http.urls()[1].contains("/v1/games/morrowind/mods/1/files/2/download_link.json"));
+}
+
+#[rstest]
+#[case::empty_list(json!([]))]
+#[case::other_type(json!({"URI": "https://cdn/v1"}))]
+fn no_link_from_v3_and_v1_is_an_error(#[case] answer: Value) {
+    let (c, _) = client(vec![Ok((404, json!("gone"))), Ok((200, answer))]);
+    let (url, _) = crate::util::capture_logs(|| c.file_url("morrowind", ModId(1), FileId(2)));
+    assert!(url.unwrap_err().to_string().contains("no download mirrors for mod 1 file 2"));
 }
 
 #[test]
@@ -328,4 +342,202 @@ fn api_errors_do_not_show_the_query() {
 fn an_api_answer_has_a_size_limit(#[case] size: usize, #[case] expected: bool) {
     let response = Response { status: 200, body: Box::new(std::io::Cursor::new(vec![0; size])) };
     assert_eq!(response.read_up_to(4).is_ok(), expected);
+}
+
+fn collection_ref() -> CollectionRef {
+    CollectionRef { game: "morrowind".into(), slug: "qheyjt".into(), revision: Some(2) }
+}
+
+/// The answer to a collection lookup with this download link.
+fn revision_answer(link: &str) -> Value {
+    json!({"data": {"collectionRevision": {"revisionNumber": 2, "downloadLink": link, "collection": {"name": "C"}}}})
+}
+
+#[rstest]
+#[case::list("/v2/x", json!({"download_links": [{"URI": "https://cdn/a"}, {"URI": "https://cdn/b"}]}))]
+#[case::one_link("v2/x", json!({"download_link": {"URI": "https://cdn/a"}}))]
+#[case::full_url("https://api.nexusmods.com/v2/x", json!({"download_links": [{"URI": "https://cdn/a"}]}))]
+fn collection_archive_link(#[case] link: &str, #[case] links: Value) {
+    let (c, http) = client(vec![Ok((200, revision_answer(link))), Ok((200, links))]);
+    let expected = CollectionArchive { url: "https://cdn/a".into(), revision: 2, collection_name: "C".into() };
+    assert_eq!(c.collection_archive(&collection_ref()).unwrap(), expected);
+    assert_eq!(http.urls(), ["https://api.nexusmods.com/v2/graphql", "https://api.nexusmods.com/v2/x"]);
+}
+
+#[rstest]
+#[case::no_links(json!({}))]
+#[case::empty_list(json!({"download_links": []}))]
+#[case::empty_uri(json!({"download_links": [{"URI": ""}]}))]
+#[case::other_types(json!({"download_links": "x", "download_link": 5}))]
+fn collection_archive_without_a_link_is_an_error(#[case] links: Value) {
+    let (c, _) = client(vec![Ok((200, revision_answer("/v2/x"))), Ok((200, links))]);
+    let err = c.collection_archive(&collection_ref()).unwrap_err();
+    assert!(err.to_string().contains("no download link"), "{err}");
+}
+
+#[test]
+fn collection_archive_reports_the_lookup_error() {
+    let (c, http) = client(vec![Ok((200, json!({"errors": [{"message": "Not found"}], "data": null})))]);
+    let err = c.collection_archive(&collection_ref()).unwrap_err();
+    assert_eq!(err.to_string(), "The collection lookup failed: Not found");
+    assert_eq!(http.sent.borrow().len(), 1);
+}
+
+/// The link comes from an answer of the API. The key must not go to a different host.
+#[test]
+fn collection_archive_sends_no_key_to_a_different_host() {
+    let (c, http) = client(vec![Ok((200, revision_answer("https://evil.example/x?token=secret")))]);
+    let err = c.collection_archive(&collection_ref()).unwrap_err().to_string();
+    assert!(err.contains("does not send the API key") && !err.contains("secret"), "{err}");
+    assert_eq!(http.urls(), ["https://api.nexusmods.com/v2/graphql"]);
+}
+
+#[rstest]
+#[case::in_data("12", json!({"data": {"name": "C"}}), Some("C"), 1)]
+#[case::at_the_top("12", json!({"name": "C"}), Some("C"), 1)]
+#[case::no_name("12", json!({"data": {}}), None, 1)]
+#[case::not_a_number("../users", json!({"name": "C"}), None, 0)]
+#[case::empty("", json!({"name": "C"}), None, 0)]
+fn collection_name(#[case] id: &str, #[case] answer: Value, #[case] name: Option<&str>, #[case] requests: usize) {
+    let (c, http) = client(vec![Ok((200, answer))]);
+    assert_eq!(c.collection_name("morrowind", id).as_deref(), name);
+    assert_eq!(http.sent.borrow().len(), requests);
+}
+
+#[rstest]
+#[case::premium(json!({"name": "A", "is_premium": true}), None)]
+#[case::not_premium(json!({"name": "A", "is_premium": false}), Some("account A is not Premium"))]
+#[case::no_fields(json!({}), Some("account (no name) is not Premium"))]
+fn premium_is_necessary(#[case] user: Value, #[case] error: Option<&str>) {
+    let (c, http) = client(vec![Ok((200, user))]);
+    for _ in 0..2 {
+        match (c.require_premium(), error) {
+            (Ok(()), None) => {}
+            (Err(err), Some(text)) => assert!(err.to_string().contains(text), "{err}"),
+            (other, _) => panic!("unexpected result {other:?}"),
+        }
+    }
+    assert_eq!(http.urls(), ["https://api.nexusmods.com/v1/users/validate.json"]); // the second call uses the first answer
+}
+
+#[test]
+fn mod_and_file_lookup() {
+    let page = json!({"data": {"name": "A", "version": 1.5, "adult_content": 1, "main_file_version": {"game_scoped_id": "20"}}});
+    let (c, http) = client(vec![
+        Ok((200, page)),
+        Ok((200, json!({"data": {"version": "2", "size_in_bytes": "300"}}))),
+        Ok((200, json!({"data": "x"}))),
+    ]);
+    let page = c.mod_info("morrowind", ModId(2)).unwrap();
+    assert_eq!((page.name.as_deref(), page.version.as_deref(), page.adult_content), (Some("A"), Some("1.5"), true));
+    assert_eq!(page.main_file_version.unwrap().game_scoped_id, Some(FileId(20)));
+    let file = c.file_version("morrowind", FileId(20)).unwrap();
+    assert_eq!((file.version.as_deref(), file.size_in_bytes), (Some("2"), Some(300)));
+    assert!(c.mod_info("morrowind", ModId(3)).unwrap().name.is_none()); // an answer of another type
+    let paths = ["mods/2", "mod-file-versions/20", "mods/3"];
+    assert_eq!(http.urls(), paths.map(|p| format!("https://api.nexusmods.com/v3/games/morrowind/{p}")));
+}
+
+#[rstest]
+#[case::new_collection(None, "collections")]
+#[case::new_revision(Some("77"), "collections/77/revisions")]
+fn create_collection(#[case] id: Option<&str>, #[case] path: &str) {
+    let (c, http) = client(vec![Ok((201, json!({"data": {"id": 77, "slug": "abc", "revision_number": 1}})))]);
+    let collection_manifest = V3Manifest { info: std::collections::BTreeMap::new(), mods: vec![] };
+    let data = CollectionData { adult_content: true, collection_manifest, collection_schema_id: 1 };
+    let created = c.create_collection("u1", &data, id).unwrap();
+    assert_eq!((created.id, created.slug.as_deref()), (Some(77.into()), Some("abc")));
+    let sent = http.sent.borrow();
+    assert_eq!(
+        (sent[0].0.as_str(), sent[0].1.as_str()),
+        ("POST", format!("https://api.nexusmods.com/v3/{path}").as_str())
+    );
+    let body = sent[0].3.as_ref().unwrap();
+    assert_eq!((&body["upload_id"], &body["collection_data"]["adult_content"]), (&json!("u1"), &json!(true)));
+}
+
+#[rstest]
+#[case::no_id(vec![json!({"data": {}})], "no ID for the upload")]
+#[case::http_link(vec![json!({"data": {"id": "u1", "presigned_url": "http://s3.example/put"}})], "not HTTPS")]
+#[case::never_available(vec![json!({"data": {"id": "u1", "presigned_url": "https://s3.example/put"}})], "still \"unknown\"")]
+fn upload_that_fails(#[case] answers: Vec<Value>, #[case] message: &str) {
+    let dir = crate::testutil::tmp();
+    let path = crate::testutil::touch(&dir.path().join("c.7z"), b"x");
+    let (c, http) = client(answers.into_iter().map(|a| Ok((200, a))).collect());
+    let err = c.upload_file(&path, "c.7z").unwrap_err().to_string();
+    assert!(err.contains(message), "{err}");
+    assert!(http.sent.borrow().len() <= 33); // the session, the PUT, the finalise request and 30 checks
+}
+
+#[test]
+fn upload_of_a_very_large_file_is_refused() {
+    let dir = crate::testutil::tmp();
+    let path = dir.path().join("c.7z");
+    fs::File::create(&path).unwrap().set_len(MULTIPART_LIMIT).unwrap(); // a sparse file: it uses no disk space
+    let (c, http) = client(vec![]);
+    assert!(c.upload_file(&path, "c.7z").unwrap_err().to_string().contains("100 MiB"));
+    assert!(http.sent.borrow().is_empty());
+}
+
+#[test]
+fn upload_error_of_the_storage_is_reported() {
+    let dir = crate::testutil::tmp();
+    let path = crate::testutil::touch(&dir.path().join("f.7z"), b"data");
+    let http = FakeHttp::new(vec![Ok((403, json!("expired")))]);
+    let err =
+        put_presigned(&http, "https://storage.example/x?sig=secret", &path, "f.7z", "00").unwrap_err().to_string();
+    assert!(err.contains("(403)") && err.contains("expired") && !err.contains("secret"), "{err}");
+}
+
+#[rstest]
+#[case::empty(b"", Some(json!({})))]
+#[case::spaces(b" \n", Some(json!({})))]
+#[case::html(b"<html>", None)]
+#[case::cut_json(b"{\"a\": ", None)]
+fn api_answer_that_is_not_json(#[case] body: &[u8], #[case] expected: Option<Value>) {
+    let (c, http) = client(vec![]);
+    http.answers.borrow_mut().push_back(Ok((200, body.to_vec())));
+    match (c.api(&format!("{API_ROOT}/v1/x?key=secret"), None, None), expected) {
+        (Ok(value), Some(expected)) => assert_eq!(value, expected),
+        (Err(err), None) => {
+            let err = err.to_string();
+            assert!(err.contains("invalid JSON") && !err.contains("secret"), "{err}");
+        }
+        (other, _) => panic!("unexpected answer {other:?}"),
+    }
+}
+
+#[rstest]
+#[case::same_folder("y", Some("https://api.nexusmods.com/v1/y"))]
+#[case::other_host_without_a_scheme("//cdn.example/x", Some("https://cdn.example/x"))]
+#[case::other_scheme("file:///etc/passwd", None)]
+fn redirect_targets(#[case] location: &str, #[case] expected: Option<&str>) {
+    let key = vec![("apikey".to_string(), "KEY".to_string())];
+    let result = redirect("https://api.nexusmods.com/v1/x", location, &key).ok();
+    assert_eq!(result.as_ref().map(|(url, _)| url.as_str()), expected);
+    if let Some((url, headers)) = result {
+        assert_eq!(headers.is_empty(), !url.starts_with("https://api.nexusmods.com/"));
+    }
+}
+
+/// An `Http` whose body gives some data and then an error.
+struct BrokenHttp;
+
+impl Http for BrokenHttp {
+    fn send(&self, _: Request) -> Result<Response> {
+        let error = std::iter::once_with(|| Err(std::io::Error::other("connection reset")));
+        let body = std::io::Read::chain(std::io::Cursor::new(b"abc"), ByteReader(Box::new(error)));
+        Ok(Response { status: 200, body: Box::new(body) })
+    }
+}
+
+#[rstest]
+#[case::http_status(Box::new(FakeHttp::new(vec![Ok((404, json!("gone")))])), "HTTP Error 404")]
+#[case::connection(Box::new(BrokenHttp), "connection reset")]
+fn a_failed_download_leaves_no_file(#[case] http: Box<dyn Http>, #[case] message: &str) {
+    let dir = crate::testutil::tmp();
+    let dest = dir.path().join("x.7z");
+    let err = download(http.as_ref(), "https://cdn.example/x.7z", &dest, None, DEFAULT_LIMIT).unwrap_err();
+    assert!(err.to_string().contains(message), "{err}");
+    assert_eq!(crate::testutil::names_in(dir.path()), [] as [&str; 0]);
 }
