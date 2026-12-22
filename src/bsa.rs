@@ -13,6 +13,9 @@ use crate::util::{Context, Result};
 
 /// The largest file that `read` reads from an archive.
 const MAX_FILE: u64 = 64 << 20;
+/// The longest file name in an archive (Windows permits 260 characters in a path). The names can overlap: without
+/// this limit, a small damaged archive uses all the memory.
+const MAX_NAME: usize = 260;
 
 /// One file in a BSA.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,14 +27,12 @@ pub struct Entry {
     pub start: u64,
 }
 
-/// The files in a BSA. Return [] if the file is not a BSA or the code cannot read it.
+/// The files in a BSA. Return [] if the file is not a BSA or the code cannot read it, also if one name is not correct.
 pub fn entries(path: &Path) -> Vec<Entry> {
     let read = || -> std::io::Result<Vec<Entry>> {
         let mut f = fs::File::open(path)?;
         let mut head = [0u8; 12];
-        if f.read(&mut head)? < 12 {
-            return Ok(Vec::new());
-        }
+        f.read_exact(&mut head)?;
         let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         let (magic, hash_offset, count) = (word(&head, 0), word(&head, 4) as u64, word(&head, 8) as u64);
         if magic != 0x100 || 12 * count > hash_offset {
@@ -49,7 +50,8 @@ pub fn entries(path: &Path) -> Vec<Entry> {
             let (size, offset) = (word(&table, 8 * i), word(&table, 8 * i + 4) as u64);
             let name_at = word(&table, 8 * count as usize + 4 * i) as usize;
             let Some(rest) = names.get(name_at..) else { return Ok(Vec::new()) };
-            let name: String = rest.iter().take_while(|&&b| b != 0).map(|&b| b as char).collect();
+            let Some(end) = rest.iter().take(MAX_NAME + 1).position(|&b| b == 0) else { return Ok(Vec::new()) };
+            let name: String = rest[..end].iter().map(|&b| b as char).collect();
             found.push(Entry { name, size, start: data_start + offset });
         }
         Ok(found)
@@ -135,6 +137,25 @@ pub(crate) mod tests {
     #[case::short_table([u32::to_le_bytes(0x100), u32::to_le_bytes(100), u32::to_le_bytes(2)].concat())]
     fn other_files_have_no_entries(dir: TempDir, #[case] data: Vec<u8>) {
         assert!(entries(&touch(&dir.path().join("x.bsa"), &data)).is_empty());
+    }
+
+    /// The names can overlap: without a limit, each name has the full table.
+    #[rstest]
+    #[case::longest_name(MAX_NAME, true, 1)]
+    #[case::name_too_long(MAX_NAME + 1, true, 0)]
+    #[case::no_zero_byte(MAX_NAME, false, 0)]
+    fn the_length_of_a_name_has_a_limit(
+        dir: TempDir,
+        #[case] length: usize,
+        #[case] zero: bool,
+        #[case] expected: usize,
+    ) {
+        let mut data = bsa(&["a".repeat(length).as_str()]);
+        if !zero {
+            data[12 + 12 + length] = b'a'; // the header, the tables of one file, then the name
+            data[4..8].copy_from_slice(&u32::to_le_bytes(12 + length as u32 + 1));
+        }
+        assert_eq!(entries(&touch(&dir.path().join("a.bsa"), &data)).len(), expected);
     }
 
     #[rstest]
