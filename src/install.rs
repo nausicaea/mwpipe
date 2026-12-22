@@ -425,7 +425,8 @@ mod tests {
     #[case::file_not_folder("00 Core/A.esp")]
     fn override_data_must_be_a_folder_of_the_archive(dir: TempDir, #[case] folder: &str) {
         let err = install(dir.path(), &[("00 Core/A.esp", "a")], Some(with_data(&[folder])), None).unwrap_err();
-        assert!(err.to_string().contains("is not in the archive"), "{err}");
+        assert!(err.to_string().contains(&format!("{folder:?} is not in the archive")), "{err}");
+        assert!(!dir.path().join("scratch/extract").exists());
     }
 
     #[rstest]
@@ -440,13 +441,6 @@ mod tests {
         assert_eq!(roots, vec![dir.path().join("mods/m")]);
         assert!(dir.path().join("mods/m/P.esp").exists());
         assert!(!dir.path().join("mods/m/A.esp").exists());
-    }
-
-    #[rstest]
-    fn override_with_missing_folder_is_an_error(dir: TempDir) {
-        let err = install(dir.path(), &[("00 Core/A.esp", "a")], Some(with_data(&["Nope"])), None).unwrap_err();
-        assert!(err.to_string().contains("\"Nope\""), "{err}");
-        assert!(!dir.path().join("scratch/extract").exists());
     }
 
     #[rstest]

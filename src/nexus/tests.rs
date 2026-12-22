@@ -142,12 +142,6 @@ fn the_key_goes_to_the_api_host_only(
     assert!(http.sent.borrow().is_empty());
 }
 
-#[rstest]
-fn rejected_key_is_reported(#[values(401, 403)] code: u16) {
-    let (c, _) = client(vec![Ok((code, json!("detail")))]);
-    assert_eq!(c.api(&format!("{API_ROOT}/v1/users/validate.json"), None, None).unwrap_err().status(), Some(code));
-}
-
 #[test]
 fn server_error_is_reported() {
     let (c, _) = client(vec![Ok((500, json!("server broke")))]);

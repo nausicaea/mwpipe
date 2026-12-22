@@ -649,23 +649,19 @@ mod tests {
     }
 
     #[rstest]
-    #[case::mod_and_file(json!({"type": "nexus", "modId": 5, "fileId": "7"}), "5-7", "morrowind/mods/5?tab=files&file_id=7")]
-    #[case::no_file_id(json!({"type": "nexus", "modId": 5}), "5", "morrowind/mods/5")]
+    #[case::mod_and_file(json!({"type": "nexus", "modId": 5, "fileId": "7"}), "5-7", "https://www.nexusmods.com/morrowind/mods/5?tab=files&file_id=7")]
+    #[case::no_file_id(json!({"type": "nexus", "modId": 5}), "5", "https://www.nexusmods.com/morrowind/mods/5")]
     #[case::no_mod_id(json!({"type": "nexus", "logicalFilename": "Lua Mod"}), "Lua Mod", "Some: Mod")]
     fn key_and_url_of_a_nexus_mod(#[case] source: Value, #[case] key: &str, #[case] url: &str) {
         let mut m = Mod::new(3, "Some: Mod");
         m.source = serde_json::from_value(source).unwrap();
         assert_eq!(m.key(), key);
-        assert!(m.list_url().ends_with(url), "{}", m.list_url());
+        assert_eq!(m.list_url(), url);
     }
 
     #[test]
-    fn keys_and_urls() {
-        let mut m = Mod::new(3, "Some: Mod");
-        m.source = serde_json::from_value(json!({"type": "nexus", "modId": 5, "fileId": "7"})).unwrap();
-        assert_eq!(m.key(), "5-7");
-        assert_eq!(m.dir_name(), "003 Some_ Mod");
-        assert_eq!(m.list_url(), "https://www.nexusmods.com/morrowind/mods/5?tab=files&file_id=7");
+    fn the_folder_of_a_mod_has_its_index_and_a_portable_name() {
+        assert_eq!(Mod::new(3, "Some: Mod").dir_name(), "003 Some_ Mod");
     }
 
     #[rstest]
