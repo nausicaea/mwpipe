@@ -173,9 +173,9 @@ The full list (texture, mod, mesh) is in `missing-textures.txt` in the state dir
 | `RAYON_NUM_THREADS=1` | Decrease the memory use of delta_plugin. |
 | `--delta-skip` | Set the record types that delta_plugin does not merge (default `Cell,Dialogue,DialogueInfo`). |
 
-`compose.yaml` passes only `RAYON_NUM_THREADS` from `.env`. To use `GOCOVERIFY_ARGS` or `LUMENAIRE_ARGS` in Docker, add
-them to `environment` of the service `mwpipe` in a `compose.override.yaml`. The tool versions are build arguments in the
-`Dockerfile` (see [Dependency updates](../CONTRIBUTING.md#dependency-updates)).
+In Docker, set the environment variables of this table in `.env`. If a quotation mark in `GOCOVERIFY_ARGS` or
+`LUMENAIRE_ARGS` has no partner, the step stops with an error. The tool versions are build arguments in the `Dockerfile`
+(see [Dependency updates](../CONTRIBUTING.md#dependency-updates)).
 
 The light settings are in `config/lumenaire.toml`. Without this file, the packaged defaults apply.
 

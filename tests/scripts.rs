@@ -191,6 +191,15 @@ fn compose_mounts_the_preview_folder() {
     assert!(read(".gitignore").lines().any(|line| line == "voice-preview/"));
 }
 
+/// Compose gives the container only the variables in `environment`. Without an entry, mwpipe ignores a value in `.env`.
+#[rstest]
+fn compose_passes_the_tool_settings(
+    #[values("GOCOVERIFY_ARGS", "LUMENAIRE_ARGS", "RAYON_NUM_THREADS")] variable: &str,
+) {
+    let service = mwpipe_service("compose.yaml");
+    assert_eq!(service["environment"][variable].as_str(), Some(format!("${{{variable}:-}}").as_str()));
+}
+
 #[test]
 fn compose_mounts_both_secrets() {
     let compose = read("compose.yaml");
