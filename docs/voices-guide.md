@@ -254,6 +254,26 @@ clones voices can need many seconds for one text. Thus the defaults of `voices.t
 
 A change of `model` makes all files again, because the model is part of the cache key.
 
+## Language
+
+To tell the TTS model the language of the lines, set `language` in `config/voices.toml`:
+
+```toml
+[tts]
+language = "en"
+```
+
+Without `language`, mwpipe sends no language, and OmniVoice finds it from the text. The author of Morrowind Voice
+Generator says that `"en"` gives slightly better audio with OmniVoice. mwpipe has no listening test of this.
+
+- The value applies to all lines and all servers. mwpipe does not check it. OmniVoice accepts an ISO code (`"en"`) or
+  an English name (`"English"`). It rejects a language that it does not know, and then the line fails.
+- LocalAI gives the value to the model. A different server can ignore it.
+- The language is part of the cache key, because it changes the audio. **A change of `language` makes all files
+  again.** Without `language`, the files in the cache stay good.
+
+To compare the voices before a full run, set `language` and use `voices preview`.
+
 ## Text overrides
 
 To change the spoken text of one line, write it in `config/voices.toml`:
@@ -687,7 +707,8 @@ character that has voice files.
    description without the accent. The voice-design models do not apply an accent from the description.
    mwpipe clones the voice for the English lines, and the clone keeps some of the accent. To hear an English
    line before the voices step, save a profile and use "Test" with the clone model of mwpipe. The page saves
-   the profile without a language, as mwpipe does.
+   the profile without a language, as mwpipe does. "Test" sends no language: if you set `language` in
+   `voices.toml`, the lines of mwpipe can sound different.
    For a creature, select an effect in step 4 of the page (golem, toad, corrupted, dragon, automaton, reptile,
    serpent, gorilla, zombie, boar, crow, feline). The voice-design models make only human voices. The effect changes the sample before the
    export and before "Save profile", and mwpipe clones the changed voice for each line. Low effects survive

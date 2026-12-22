@@ -41,9 +41,12 @@ pub struct Job {
     pub source: String,
 }
 
-/// The cache key of a file: a change of the model, the voice or the text makes a new file.
+/// The cache key of a file: a change of the model, the voice, the text or the language makes a new file. Without a
+/// language, the key has only the first three values, thus the files of mwpipe versions without the setting stay good.
 pub fn cache_key(cfg: &VoiceConfig, voice: &str, text: &str) -> String {
-    let raw = serde_json::json!([cfg.tts.model, voice, text]).to_string();
+    let mut parts = vec![cfg.tts.model.as_str(), voice, text];
+    parts.extend(cfg.tts.language.as_deref());
+    let raw = serde_json::json!(parts).to_string();
     hex(&Sha256::digest(raw.as_bytes()))
 }
 
@@ -140,6 +143,9 @@ impl<H: Http + Sync> HttpTts<H> {
             body.insert(field.into(), value.into());
         }
         body.insert("response_format".into(), format.into());
+        if let Some(language) = &cfg.language {
+            body.insert("language".into(), language.as_str().into());
+        }
         let body = serde_json::Value::Object(body).to_string().into_bytes();
         let mut headers = auth_headers(&self.keys, server);
         headers.push(("content-type".into(), "application/json".into()));
@@ -837,6 +843,26 @@ pub(crate) mod tests {
     }
 
     #[rstest]
+    #[case::not_set(None, None, None)]
+    #[case::set(Some("en"), None, Some("en"))]
+    #[case::only_the_speaker(None, Some("fr"), Some("fr"))]
+    #[case::before_the_speaker(Some("en"), Some("fr"), Some("en"))]
+    fn the_request_has_the_language(
+        #[case] setting: Option<&str>,
+        #[case] field: Option<&str>,
+        #[case] expected: Option<&str>,
+    ) {
+        let tts = http_tts(Some((200, &wav_answer())), None);
+        let mut cfg = cfg().tts;
+        cfg.language = setting.map(String::from);
+        let mut speaker = Speaker::named("ref");
+        speaker.fields.extend(field.map(|f| ("language".to_string(), f.into())));
+        tts.speak(&cfg, &first(), &speaker, "Hi.").unwrap();
+        let sent = tts.http.sent.lock().unwrap();
+        assert_eq!(sent[0].3.as_ref().unwrap().get("language").and_then(|l| l.as_str()), expected);
+    }
+
+    #[rstest]
     fn speakers_replace_the_voice_names(dir: TempDir) {
         let jobs = jobs(&[job("1", "a")]);
         let mut job_voice = jobs.clone();
@@ -1247,5 +1273,14 @@ pub(crate) mod tests {
         assert_eq!(base.len(), 64);
         assert!(base != cache_key(&cfg(), "w", "t") && base != cache_key(&cfg(), "v", "u"));
         assert!(base != cache_key(&other, "v", "t"));
+        let mut english = cfg();
+        english.tts.language = Some("en".into());
+        assert!(base != cache_key(&english, "v", "t"));
+    }
+
+    /// The files in the cache of a user stay good: this key never changes.
+    #[test]
+    fn cache_key_without_a_language_stays_the_same() {
+        assert_eq!(cache_key(&cfg(), "v", "t"), hex(&Sha256::digest(br#"["m","v","t"]"#)));
     }
 }

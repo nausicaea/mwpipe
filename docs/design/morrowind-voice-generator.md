@@ -223,7 +223,7 @@ for the work is first.
 | Change | Work | Notes |
 | --- | --- | --- |
 | A shorter default for `reference_seconds`: 6 | small | MVG and the test of 2026-12-17 agree. The maintainer makes the voices with 6 s now. |
-| Send `language` to the TTS server | small | Examine first if LocalAI gives the value to omnivoice-cpp |
+| Send `language` to the TTS server | small | LocalAI 5.2.0 gives the value to omnivoice-cpp, and it changes the prompt of the model. `language` in `[tts]` is part of the cache key. |
 | Pronunciation dictionary in `voices.toml` | small | Decide if a change of the dictionary changes the cache key. MVG does not put it in the key. |
 | Remove stage directions; replace `%Global` | small | `src/voices/text.rs`, with an rstest table |
 | Two settings for `%PCName` (address, in a sentence) and the correction of "a"/"an" | small | `src/voices/text.rs`. The default stays "remove". A new value changes the text, thus the cache key. |

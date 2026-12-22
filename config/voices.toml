@@ -12,6 +12,8 @@ endpoint = "http://localhost:8080/v1"
 # listening tests. qwen3-tts-llamacpp is 3 to 5 times faster, but the voices are less close.
 name = "local"
 model = "omnivoice-cpp-hq"
+# language = "en"        # the language of the lines, for the TTS model. Not set: the model finds it from the text.
+                         # A change makes all files again
 concurrency = 1          # requests at the same time. LocalAI makes the requests for one model one after the
                          # other: more than 1 does not make the step faster there.
 timeout = 300            # seconds for one line
