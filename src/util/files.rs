@@ -159,10 +159,24 @@ mod tests {
         assert_eq!(sorted_dir(path.parent().unwrap()), [path]); // no temporary file stays
     }
 
-    /// Root can write everything: then the checks cannot fail.
-    fn root() -> bool {
-        // SAFETY: geteuid cannot fail and changes nothing
-        unsafe { libc::geteuid() == 0 }
+    /// Run `f` without the rights of root, because root can write everything. A normal user has no change.
+    /// Only Linux can change the user of one thread. On other systems, the test of root fails.
+    fn without_root<R>(dir: &Path, f: impl FnOnce() -> R) -> R {
+        #[cfg(target_os = "linux")]
+        // SAFETY: geteuid and setfsuid change no memory. setfsuid has an effect only on this thread.
+        unsafe {
+            if libc::geteuid() == 0 {
+                const NOBODY: u32 = 65534;
+                std::os::unix::fs::chown(dir, Some(NOBODY), None).unwrap();
+                libc::setfsuid(NOBODY);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+                libc::setfsuid(0);
+                return result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = dir;
+        f()
     }
 
     #[rstest]
@@ -176,20 +190,19 @@ mod tests {
         #[case] files: &[&str],
         #[case] ok: bool,
     ) {
-        if root() && !ok {
-            return;
-        }
-        let (ro, rw) = (dir.path().join("ro"), dir.path().join("rw"));
-        fs::create_dir_all(&ro).unwrap();
-        fs::create_dir_all(&rw).unwrap();
-        fs::write(rw.join("state.json"), "{}").unwrap();
-        fs::set_permissions(rw.join("state.json"), fs::Permissions::from_mode(0o444)).unwrap();
-        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
-        let result = check_writable(&dir.path().join(name), files);
-        assert_eq!(result.is_ok(), ok, "{result:?}");
-        if let Err(err) = result {
-            assert!(err.to_string().contains("mwpipe runs as UID"), "{err}");
-        }
-        assert_eq!(sorted_dir(&rw).len(), 1, "the check leaves no file");
+        without_root(dir.path(), || {
+            let (ro, rw) = (dir.path().join("ro"), dir.path().join("rw"));
+            fs::create_dir_all(&ro).unwrap();
+            fs::create_dir_all(&rw).unwrap();
+            fs::write(rw.join("state.json"), "{}").unwrap();
+            fs::set_permissions(rw.join("state.json"), fs::Permissions::from_mode(0o444)).unwrap();
+            fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+            let result = check_writable(&dir.path().join(name), files);
+            assert_eq!(result.is_ok(), ok, "{result:?}");
+            if let Err(err) = result {
+                assert!(err.to_string().contains("mwpipe runs as UID"), "{err}");
+            }
+            assert_eq!(sorted_dir(&rw).len(), 1, "the check leaves no file");
+        });
     }
 }

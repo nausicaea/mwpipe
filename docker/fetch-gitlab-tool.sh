@@ -8,12 +8,12 @@
 # With --print-sha256, the script installs nothing. It downloads the zip for each architecture and
 # writes the SHA-256 values for the Dockerfile. It also compares them with the published checksum files.
 set -eu
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
 if [ "${1:-}" = --print-sha256 ]; then
     name="$2"
     version="$3"
     base="https://gitlab.com/api/v4/projects/modding-openmw%2F$name/jobs/artifacts/$version/raw/dist"
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
     upper="$(echo "$name" | tr '[:lower:]' '[:upper:]')"
     for arch in amd64 arm64; do
         asset="$name-linux-$arch"
@@ -38,7 +38,7 @@ want="${3:-}"
 asset="$name-linux-${TARGETARCH:?TARGETARCH not set (build with BuildKit)}"
 base="https://gitlab.com/api/v4/projects/modding-openmw%2F$name/jobs/artifacts/$version/raw/dist"
 
-curl -fsSL -o "/tmp/$asset.zip" "$base/$asset.zip?job=package" ||
+curl -fsSL -o "$tmp/$asset.zip" "$base/$asset.zip?job=package" ||
     { echo "No CI artifact for $name $version (tag missing, or artifact expired)" >&2; exit 1; }
 
 if [ -z "$want" ]; then
@@ -50,16 +50,16 @@ if [ -z "$want" ]; then
     done
 fi
 [ -n "$want" ] || { echo "No checksum for $asset; pass SHA256 as a build arg" >&2; exit 1; }
-echo "$want  /tmp/$asset.zip" | sha256sum -c -
+echo "$want  $tmp/$asset.zip" | sha256sum -c -
 
-mkdir -p "/tmp/$name" /out
-unzip -q -o -d "/tmp/$name" "/tmp/$asset.zip"
-install -m 0755 "$(find "/tmp/$name" -type f -name "$asset" | head -n 1)" "/out/$name"
+mkdir -p "$tmp/$name" /out
+unzip -q -o -d "$tmp/$name" "$tmp/$asset.zip"
+install -m 0755 "$(find "$tmp/$name" -type f -name "$asset" | head -n 1)" "/out/$name"
 "/out/$name" --version
 
 # The licence files of the zip, and version.txt with the commit of the build (the source image uses the same commit).
 mkdir -p "/out/licenses/$name"
 for file in LICENSE NOTICE.md licenses version.txt; do
-    if [ -e "/tmp/$name/$name/$file" ]; then cp -R "/tmp/$name/$name/$file" "/out/licenses/$name/"; fi
+    if [ -e "$tmp/$name/$name/$file" ]; then cp -R "$tmp/$name/$name/$file" "/out/licenses/$name/"; fi
 done
 [ -f "/out/licenses/$name/LICENSE" ] || { echo "The zip of $name $version has no LICENSE" >&2; exit 1; }

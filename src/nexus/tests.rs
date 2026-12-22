@@ -310,13 +310,12 @@ impl std::io::Read for ByteReader {
 }
 
 #[rstest]
-#[case::idle(StallingHttp(b"abc"), 1 << 20, "no data for")]
-#[case::too_large(StallingHttp(b"0123456789"), 5, "larger than the limit")]
-fn download_stops(#[case] http: StallingHttp, #[case] limit: u64, #[case] message: &str) {
+#[case::idle(StallingHttp(b"abc"), 1 << 20, Duration::from_millis(50), "no data for")]
+#[case::too_large(StallingHttp(b"0123456789"), 5, Duration::from_secs(60), "larger than the limit")]
+fn download_stops(#[case] http: StallingHttp, #[case] limit: u64, #[case] idle: Duration, #[case] message: &str) {
     let dir = crate::testutil::tmp();
     let dest = dir.path().join("x.7z");
-    let err =
-        download_with(&http, "https://cdn.example/x.7z", &dest, None, limit, Duration::from_millis(50)).unwrap_err();
+    let err = download_with(&http, "https://cdn.example/x.7z", &dest, None, limit, idle).unwrap_err();
     assert!(err.to_string().contains(message), "{err}");
     assert!(!dest.exists() && !dir.path().join("x.7z.part").exists());
 }
