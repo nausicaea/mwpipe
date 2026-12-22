@@ -232,7 +232,8 @@ function restoreKw(kw) {
   $('kwWhisper').checked = kw.whisper;
   buildKw();
 }
-const state = { takes: [], selected: null, profileUri: null, nextId: 1, targets: [], target: null, dir: null, fx: null };
+const state = { takes: [], selected: null, profileUri: null, nextId: 1, targets: [], target: null, dir: null, fx: null,
+  autoName: '', freeDesc: '' };
 // The length of a designed voice that mwpipe accepts, in seconds.
 const MWPIPE_SECONDS = [3, 60];
 
@@ -254,17 +255,21 @@ function storeProblem(e) {
 // The file name of a voice in the designed_dir of mwpipe. The same rule as cloning::file_name in mwpipe.
 const fileName = (name) => [...name.toLowerCase()].map((c) => (/^[a-z0-9_]$/.test(c) ? c : '-')).join('');
 
-// The voice names in a text: the "<name> (original):" lines of a mwpipe error, or one name on each line.
+// The voice names in a text: the "<name> (original):" lines of a mwpipe error, or one name on each line. ignored: the
+// other lines, without the first line of the error.
 function parseTargets(text) {
-  const names = [];
-  for (const line of text.split(/\r?\n/)) {
-    const err = line.match(/^\s*(.+?) \(original\):/);
-    const plain = line.trim();
+  const names = [], ignored = [];
+  for (const line of text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const err = line.match(/^(.+?) \(original\):/);
     if (err) names.push(err[1].trim().toLowerCase());
-    else if (plain && !plain.includes(':') && !/\s{2,}/.test(plain)) names.push(plain.toLowerCase());
+    else if (!line.includes(':') && !/\s{2,}/.test(line)) names.push(line.toLowerCase());
+    else if (!line.includes('These voices are missing')) ignored.push(line);
   }
-  return names;
+  return { names, ignored };
 }
+
+// The other voices of the list that have the same file name. mwpipe cannot use one file for two names.
+const sameFile = (t) => state.targets.filter((x) => x !== t && fileName(x.name) === fileName(t.name));
 
 // The list of voices from the browser storage. The data of a different page can have the same key: all local files
 // can share one storage. Thus ignore the entries that are not voices, and tell the user.
@@ -286,7 +291,7 @@ function saveTargets() {
 }
 
 function addTargets() {
-  const names = parseTargets($('missingText').value);
+  const { names, ignored } = parseTargets($('missingText').value);
   if (!names.length) throw new Error('No voice names found. Paste the "(original)" lines of the mwpipe error.');
   let added = 0;
   for (const name of names) {
@@ -300,7 +305,14 @@ function addTargets() {
   $('missingText').value = '';
   renderTargets();
   if (!state.target) selectTarget(state.targets.find((t) => !t.exported) || state.targets[0]);
-  setStatus($('targetStatus'), `${added} voices added.`, 'ok');
+  const notes = [];
+  if (ignored.length) {
+    const lines = ignored.slice(0, 3).map((l) => `"${l.slice(0, 60)}"`).join(', ');
+    notes.push(`${ignored.length} lines are not voice names, and the page ignored them: ${lines}${ignored.length > 3 ? ', …' : ''}.`);
+  }
+  const same = state.targets.filter((t) => sameFile(t).length).map((t) => t.name);
+  if (same.length) notes.push(`These voices have the same file name as a different voice: ${same.join(', ')}.`);
+  setStatus($('targetStatus'), [`${added} voices added.`, ...notes].join(' '), notes.length ? 'warn' : 'ok');
 }
 
 function renderTargets() {
@@ -448,6 +460,10 @@ function audioDuration(url) {
 
 function applyMode() {
   const kw = mode() === 'keywords';
+  // The keywords replace the description. Keep the text of the user for the return to free text.
+  const wasKw = $('desc').readOnly;
+  if (kw && !wasKw) state.freeDesc = $('desc').value;
+  if (!kw && wasKw) $('desc').value = state.freeDesc;
   const m = MODES[mode()];
   $('kwBuilder').hidden = !kw;
   $('desc').readOnly = kw;
@@ -1115,29 +1131,37 @@ function lengthProblem(t) {
   return '';
 }
 
+// The voice for which the user made the sample, if it is not the selected voice. Otherwise null.
+const otherVoice = (t, target) => (target && t.target && t.target !== target.name ? t.target : null);
+
+// The text about the selected sample: its origin and its problems.
+function takeInfo(t, target) {
+  const info = [`Sample #${t.id}, seed ${t.seed}, from ${t.model}` + (target ? `, for ${target.name}.` : '.')];
+  const other = otherVoice(t, target);
+  if (other) info.push(`Warning: you made this sample for ${other}.`);
+  const problem = lengthProblem(t);
+  if (problem) info.push('Warning: ' + problem);
+  else if (t.duration < 6 || t.duration > 30) info.push('Note: 6 to 30 seconds gives the best clone quality.');
+  return info.join(' ');
+}
+
 function selectTake(t) {
   const changed = state.selected !== t;
   state.selected = t;
   renderTakes();
   const target = state.target;
-  let info = `Sample #${t.id}, seed ${t.seed}, from ${t.model}` + (target ? `, for ${target.name}.` : '.');
-  const problem = lengthProblem(t);
-  if (problem) {
-    info += ' Warning: ' + problem;
-  } else if (t.duration != null && (t.duration < 6 || t.duration > 30)) {
-    info += ' Note: 6 to 30 seconds gives the best clone quality.';
-  }
-  $('selectedInfo').textContent = info;
+  $('selectedInfo').textContent = takeInfo(t, target);
   $('exportFiles').textContent = target ? `${fileName(target.name)}.wav, ${fileName(target.name)}.txt` : '(select a voice in step 2)';
-  if (!$('profileName').value) $('profileName').value = target ? target.name : t.desc.slice(0, 40);
-  if (changed) {
-    setStatus($('saveStatus'), '');
-    setStatus($('exportStatus'), '');
-  }
+  // Change the profile name with the voice, but keep a name that the user wrote.
+  const name = $('profileName').value;
+  if (!name || name === state.autoName) $('profileName').value = state.autoName = target ? target.name : t.desc.slice(0, 40);
   $('exportSec').hidden = false;
   $('saveSec').hidden = false;
-  if (changed) run($('fxPreset'), $('fxStatus'), 'Applying the effect…', updateEffect);
-  if (changed) $('exportSec').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (!changed) return;
+  setStatus($('saveStatus'), '');
+  setStatus($('exportStatus'), '');
+  run($('fxPreset'), $('fxStatus'), 'Applying the effect…', updateEffect);
+  $('exportSec').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 // -- export to the designed_dir of mwpipe ------------------------------------------------------------------
@@ -1151,14 +1175,25 @@ async function pickDir() {
   setStatus($('exportStatus'), `Folder: ${state.dir.name}`, 'ok');
 }
 
-async function writeFile(name, data) {
-  if (state.dir) {
-    const handle = await state.dir.getFileHandle(name, { create: true });
-    const out = await handle.createWritable();
-    await out.write(data);
-    await out.close();
-    return;
+// Write files ([name, blob]) to the selected folder, or download them. In a folder, a file changes only at close().
+// Thus close the files after all of them are written: an error does not leave a new clip with an old transcript.
+async function writeFiles(files) {
+  if (!state.dir) return files.forEach(([name, data]) => download(name, data));
+  const outs = [];
+  try {
+    for (const [name, data] of files) {
+      const out = await (await state.dir.getFileHandle(name, { create: true })).createWritable();
+      outs.push(out);
+      await out.write(data);
+    }
+  } catch (e) {
+    await Promise.allSettled(outs.map((out) => out.abort()));
+    throw new Error(`The page did not write the files. (${e.message})`);
   }
+  for (const out of outs) await out.close();
+}
+
+function download(name, data) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(data);
   a.download = name;
@@ -1176,8 +1211,19 @@ async function exportVoice() {
   const problem = lengthProblem(t);
   if (problem) throw new Error(problem + ' Change the sample text, then generate again.');
   const base = fileName(target.name);
-  await writeFile(`${base}.wav`, await outputSample(t));
-  await writeFile(`${base}.txt`, new Blob([t.text + '\n'], { type: 'text/plain' }));
+  const same = sameFile(target).map((x) => x.name);
+  if (same.length) {
+    throw new Error(`${target.name} and ${same.join(', ')} have the same file name (${base}.wav). mwpipe cannot use one `
+      + 'file for two names. Remove the incorrect names from the list in step 2.');
+  }
+  const other = otherVoice(t, target);
+  if (other && !window.confirm(`You made this sample for ${other}. Export it as ${target.name}?`)) {
+    throw new Error('The page did not export the sample.');
+  }
+  await writeFiles([
+    [`${base}.wav`, await outputSample(t)],
+    [`${base}.txt`, new Blob([t.text + '\n'], { type: 'text/plain' })]
+  ]);
   target.exported = true;
   saveTargets();
   renderTargets();
@@ -1233,6 +1279,15 @@ async function testTarget() {
   setStatus($('testStatus'), `${model} used the profile.`, 'ok');
 }
 
+async function copyUri() {
+  try {
+    await navigator.clipboard.writeText(state.profileUri); // no clipboard on a page without HTTPS
+  } catch (e) {
+    throw new Error(`The browser did not copy the reference. Select the text and copy it. (${e.message})`);
+  }
+  setStatus($('testStatus'), 'The reference is copied.', 'ok');
+}
+
 // Wire up the page.
 $('baseUrl').value = store.get('baseUrl') || $('baseUrl').value;
 const savedToken = store.get('token');
@@ -1263,7 +1318,7 @@ document.querySelectorAll('input[name=mode]').forEach((r) => (r.onchange = apply
 $('kwLang').onchange = fillKwOptions;
 $('kwWhisper').onchange = buildKw;
 KW_FIELDS.forEach((f) => (kwSelect(f).onchange = buildKw));
-$('copyUri').onclick = () => navigator.clipboard?.writeText(state.profileUri).catch(() => {});
+$('copyUri').onclick = (e) => run(e.currentTarget, $('testStatus'), 'Copying…', copyUri);
 </script>
 </body>
 </html>

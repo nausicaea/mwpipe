@@ -15,6 +15,7 @@ class FakeElement {
   constructor(value = '') {
     Object.assign(this, { value, textContent: '', className: '', hidden: false, disabled: false, checked: false, options: [] });
     this.classList = { toggle() {} };
+    this.readOnly = false;
   }
   append(...items) { this.options.push(...items); }
   replaceChildren(...items) {
@@ -26,9 +27,9 @@ class FakeElement {
 
 /**
  * Run the script of the page. `answer(path, options)` gives the Response for each request. `stored` is the browser
- * storage, or null for a browser that blocks it. The result has the elements (`$`) and the functions of the page.
+ * storage, or null for a browser that blocks it. `confirm` answers a question. The result has the elements (`$`) and the functions of the page.
  */
-function openPage({ answer = () => new Response(''), stored = {}, limit } = {}) {
+function openPage({ answer = () => new Response(''), stored = {}, limit, confirm } = {}) {
   const elements = new Map();
   const element = (key) => elements.get(key) ?? elements.set(key, new FakeElement()).get(key);
   for (const [, id] of HTML.matchAll(/ id="(\w+)"/g)) element(id);
@@ -39,7 +40,8 @@ function openPage({ answer = () => new Response(''), stored = {}, limit } = {}) 
     setItem: (key, value) => { stored[key] = value; },
     removeItem: (key) => { delete stored[key]; }
   };
-  const window = {};
+  const window = { confirm };
+  const mode = { value: 'text' };
   const context = vm.createContext({
     Blob, FormData, Headers, clearTimeout, setTimeout, window, navigator: {},
     AbortSignal: { timeout: (ms) => AbortSignal.timeout(limit ?? ms) },
@@ -47,7 +49,7 @@ function openPage({ answer = () => new Response(''), stored = {}, limit } = {}) 
     URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
     document: {
       getElementById: (id) => elements.get(id) ?? null,
-      querySelector: (selector) => (selector.endsWith(':checked') ? { value: 'text' } : element(selector)),
+      querySelector: (selector) => (selector.endsWith(':checked') ? mode : element(selector)),
       querySelectorAll: () => [],
       createElement: () => new FakeElement()
     },
@@ -60,10 +62,11 @@ function openPage({ answer = () => new Response(''), stored = {}, limit } = {}) 
     }
   });
   const names = 'parseWav, cleanSample, decodeWav, encodeWav, applyEffect, FX_PRESETS, api, speech, connect, '
-    + 'updateEffect, lengthProblem, state';
+    + 'updateEffect, lengthProblem, state, addTargets, '
+    + 'selectTarget, selectTake, applyMode, exportVoice, copyUri';
   // The lookup of a global is slow in a vm context. As parameters, Math and Float32Array are fast.
   const page = vm.runInContext(`((Math, Float32Array) => {${SCRIPT}\nreturn { ${names} }; })(Math, Float32Array)`, context);
-  return { ...page, $: (id) => elements.get(id) };
+  return { ...page, mode, $: (id) => elements.get(id) };
 }
 
 const tone = (seconds, level = 0.3) => Array.from({ length: seconds * RATE }, (_, i) => level * Math.sin(i / 20));
@@ -250,4 +253,98 @@ for (const [targets, count] of [['null', 0], ['{}', 0], ['x', 0], ['[1, null, {"
 test('starts without the browser storage, and tells the user', () => {
   assert.match(openPage({ stored: null }).$('storeStatus').textContent, /does not keep/);
   assert.equal(openPage().$('storeStatus').textContent, '');
+});
+
+const ERROR = `Error: These voices are missing. Add them to [voices] (for example "t_val_imga" = "skip"):
+  t_val_imga/m (original): 120 files, for example a/b/1
+  nord/f: 3 files, for example c/d/2`;
+
+test('reads the voices of a mwpipe error, and names the ignored lines', () => {
+  const page = openPage();
+  page.$('missingText').value = ERROR;
+  page.addTargets();
+  assert.deepEqual([...page.state.targets].map((t) => t.name), ['t_val_imga/m']);
+  assert.match(page.$('targetStatus').textContent, /^1 voices added\. 1 lines .*"nord\/f: 3 files/);
+});
+
+/** A page with the voices `names`, a sample of 4 s for the first voice, and a folder that records its files. */
+function exportPage(names, options = {}) {
+  const page = openPage(options);
+  const files = {};
+  page.$('missingText').value = names.join('\n');
+  page.addTargets();
+  const take = { id: 1, seed: 1, model: 'm', desc: 'a voice', text: 'Hello.', duration: 4, blob: blob(wav(tone(4))), target: names[0] };
+  page.state.takes.push(take);
+  page.selectTarget(page.state.targets.find((t) => t.name === names[0]));
+  page.selectTake(take);
+  page.state.dir = {
+    name: 'designed',
+    getFileHandle: async (name) => {
+      if (name.endsWith(options.broken)) throw new Error('disk full');
+      let data;
+      return { createWritable: async () => ({ write: async (d) => { data = d; }, close: async () => { files[name] = data; }, abort: async () => {} }) };
+    }
+  };
+  return { page, files };
+}
+
+test('exports the clip and its transcript', async () => {
+  const { page, files } = exportPage(['dark elf/m']);
+  await page.exportVoice();
+  assert.deepEqual(Object.keys(files), ['dark-elf-m.wav', 'dark-elf-m.txt']);
+  assert.equal(await files['dark-elf-m.txt'].text(), 'Hello.\n');
+  assert.equal(page.state.target.exported, true);
+});
+
+test('writes no file if one of them fails', async () => {
+  const { page, files } = exportPage(['nord/m'], { broken: '.txt' });
+  await assert.rejects(page.exportVoice(), /disk full/);
+  assert.deepEqual(files, {});
+  assert.equal(page.state.target.exported, false);
+});
+
+for (const answer of [true, false]) {
+  test(`asks before the export of a sample of a different voice: ${answer}`, async () => {
+    const questions = [];
+    const { page, files } = exportPage(['nord/m', 'orc/f'], { confirm: (q) => { questions.push(q); return answer; } });
+    page.selectTarget(page.state.targets[1]);
+    assert.match(page.$('selectedInfo').textContent, /you made this sample for nord\/m/);
+    if (answer) await page.exportVoice();
+    else await assert.rejects(page.exportVoice(), /did not export/);
+    assert.equal(questions.length, 1);
+    assert.deepEqual(Object.keys(files), answer ? ['orc-f.wav', 'orc-f.txt'] : []);
+  });
+}
+
+test('refuses two voices with the same file name', async () => {
+  const { page, files } = exportPage(['dark elf/m', 'dark-elf/m']);
+  assert.match(page.$('targetStatus').textContent, /same file name.*dark elf\/m, dark-elf\/m|same file name.*dark-elf\/m, dark elf\/m/);
+  await assert.rejects(page.exportVoice(), /cannot use one file for two names/);
+  assert.deepEqual(files, {});
+});
+
+test('the profile name follows the voice, until the user writes a name', () => {
+  const { page } = exportPage(['nord/m', 'orc/f']);
+  assert.equal(page.$('profileName').value, 'nord/m');
+  page.selectTarget(page.state.targets[1]);
+  assert.equal(page.$('profileName').value, 'orc/f');
+  page.$('profileName').value = 'mine';
+  page.selectTarget(page.state.targets[0]);
+  assert.equal(page.$('profileName').value, 'mine');
+});
+
+test('keeps the free description while the keywords are active', () => {
+  const page = openPage();
+  page.$('desc').value = 'a warm voice';
+  page.mode.value = 'keywords';
+  page.applyMode();
+  assert.equal(page.$('desc').value, '');
+  page.applyMode();
+  page.mode.value = 'text';
+  page.applyMode();
+  assert.equal(page.$('desc').value, 'a warm voice');
+});
+
+test('tells the user if it cannot copy the reference', async () => {
+  await assert.rejects(openPage().copyUri(), /did not copy/);
 });
