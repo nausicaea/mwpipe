@@ -1,6 +1,6 @@
 # ADR-0021: Obey the licences of the software in the images, and publish its source code
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
 
 ## Context

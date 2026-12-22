@@ -38,4 +38,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0018](0018-voices-text-rules.md) | Prepare the spoken text with rules in voices.toml, and put the result in the cache key | Accepted |
 | [0019](0019-voices-peak-normalization.md) | Normalize the peak of the voice files, and encode them one time with LAME | Accepted (open question answered by ADR-0021) |
 | [0020](0020-report-on-stdout.md) | Write the reports on stdout (as tables or JSON) and the log on stderr | Accepted |
-| [0021](0021-third-party-licences.md) | Obey the licences of the software in the images, and publish its source code | Proposed |
+| [0021](0021-third-party-licences.md) | Obey the licences of the software in the images, and publish its source code | Accepted |
