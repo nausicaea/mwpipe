@@ -21,6 +21,8 @@ services:
       MWPIPE_EXTRACT_LIMIT: ${MWPIPE_EXTRACT_LIMIT:-}   # GiB for one archive, default 10
       MWPIPE_OVERRIDES: /config/overrides.json
       RAYON_NUM_THREADS: ${RAYON_NUM_THREADS:-}   # set to 1 if delta_plugin runs out of memory
+      GOCOVERIFY_ARGS: ${GOCOVERIFY_ARGS:-}       # more flags for GOCoverify
+      LUMENAIRE_ARGS: ${LUMENAIRE_ARGS:-}         # more flags for Lumenaire
       VOICE_CLONING_CONSENT: ${VOICE_CLONING_CONSENT:-}   # voices step: "yes" allows the voice "original"
       VOICE_PREVIEW_DIR: /voice-preview           # `voices preview`: see the mount below
     volumes:
