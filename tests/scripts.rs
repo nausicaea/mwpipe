@@ -271,23 +271,22 @@ fn published_image_lets_docker_compose_decide_if_image_is_built_or_pulled() {
 
 // -- docker/fetch-gitlab-tool.sh -------------------------------------------------------------------
 
-/// The script downloads to a fixed file in /tmp, so these tests must not run at the same time.
-static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Run the fetch script with a fake curl. `arch` "" leaves TARGETARCH unset.
 fn fetch(curl: Option<&str>, args: &[&str], arch: &str) -> Output {
-    let _lock = FETCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path().join("tmp");
+    fs::create_dir(&tmp).unwrap();
     if let Some(body) = curl {
         executable(&dir.path().join("curl"), &format!("#!/bin/sh\n{body}"));
     }
     let home = dir.path().display().to_string();
-    let mut env = vec![("HOME", home.as_str())];
+    let tmp_text = tmp.display().to_string();
+    let mut env = vec![("HOME", home.as_str()), ("TMPDIR", tmp_text.as_str())];
     if !arch.is_empty() {
         env.push(("TARGETARCH", arch));
     }
     let output = sh(&root("docker/fetch-gitlab-tool.sh"), args, dir.path(), &env, None);
-    let _ = fs::remove_file("/tmp/tool-linux-amd64.zip"); // the download of the script
+    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "the script removes its temporary files");
     output
 }
 
@@ -897,12 +896,13 @@ fn runpod_localai_waits_in_the_queue_or_uses_a_network_volume(
 
 #[test]
 fn runpod_localai_stops_the_pod_after_the_given_hours() {
-    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let before = now();
     let (output, requests, _dir) = runpod_localai(&["--template", "t", "--stop-after", "1.5", "G"], &[], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
     let stop = request_body(&requests, "POST /runpod/v2/pods")["stopAt"].as_str().unwrap().to_string();
     let stop = chrono_free_seconds(&stop);
-    assert!((before + 5400 - 5..=before + 5400 + 60).contains(&stop), "{stop} {before}");
+    assert!((before + 5400..=now() + 5400).contains(&stop), "{stop} {before}");
 }
 
 /// Seconds since 1970 of a time "YYYY-MM-DDTHH:MM:SSZ" (UTC), without a date crate.
