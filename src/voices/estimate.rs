@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::util::{Align, Reports, Table};
 use crate::util::{Result, load_json, save_json};
 
-use super::generate::Job;
+use super::cache::Job;
 
 /// A run must measure at least this many texts to give a rate.
 pub const MIN_SAMPLES: usize = 10;

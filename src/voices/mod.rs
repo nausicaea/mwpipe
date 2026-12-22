@@ -8,9 +8,10 @@
 //! 4. Put the files in their own data directory, which has the highest priority. Each run calculates the
 //!    complete set of files again, so it removes the files that a voice pack now supplies.
 //!
-//! The TTS service is a server with the OpenAI-compatible endpoint `POST /v1/audio/speech` (`generate`).
+//! The TTS service is a server with the OpenAI-compatible endpoint `POST /v1/audio/speech` (`tts`).
 
 pub mod audio;
+pub mod cache;
 pub mod cloning;
 pub mod config;
 mod english;
@@ -18,12 +19,14 @@ pub mod estimate;
 pub mod generate;
 mod jobs;
 pub mod normalize;
+pub mod output;
 mod plan;
 pub mod preview;
 pub mod pronunciation;
 pub mod records;
 pub mod text;
 pub mod transfer;
+pub mod tts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
