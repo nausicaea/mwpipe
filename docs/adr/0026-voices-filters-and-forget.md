@@ -1,4 +1,4 @@
-# ADR-0026: Use the same filters for voices generate, preview, normalize and forget
+# ADR-0026: Use the same filters for voices generate, preview and forget
 
 - Status: Accepted
 - Date: 2026-12-23
@@ -19,8 +19,6 @@ These facts are important for the decision:
   has the same key.
 - `plugins` in `[lines]` selects the sources, but it also removes the files of the other sources from
   `GeneratedVoices/`.
-- `voices normalize` replaces the audio in the cache and in `GeneratedVoices/`, and keeps no old copy. With ADR-0025, it
-  also removes sounds, and the rule can remove a real word. Only a new request to the TTS server brings the word back.
 
 ## Options
 
@@ -53,8 +51,7 @@ We use a flag for each filter. An expression needs a parser, and no known task n
 - The filters select from the lines that `[lines]` of `voices.toml` selects.
 - The command stops if the load order does not have a value, or if the filters select no file. The message gives the
   reason.
-- `voices generate`, `voices preview`, `voices normalize` and `voices forget` have these flags. `voices preview` needs
-  at least one.
+- `voices generate`, `voices preview` and `voices forget` have these flags. `voices preview` needs at least one.
   `voices export` has none: it always moves the complete set.
 - There is no filter for the text length or for unique lines. No known task needs them.
 
@@ -63,16 +60,6 @@ We use a flag for each filter. An expression needs a parser, and no known task n
 - The command makes only the audio of the selected files. The estimate is also only for these files.
 - `limit` in `[lines]` applies after the filter.
 - The command removes no installed file outside the filter. Its manifest entry stays too.
-
-### `voices normalize` with a filter
-
-- Without a filter, the command changes the complete cache, as before. It does not read the load order.
-- With a filter, it changes only the audio of the selected files. It then needs the installed collection and
-  `voices.toml`.
-- If files outside the filter use the same audio, the report gives their number. The command asks for no confirmation,
-  because these files need the same correction.
-- The command writes a report of the changed files on stdout (ADR-0020), also with `--dry-run`: the speaker, the text
-  and the removed time. Without a filter, the report has the cache keys, not the speakers and the texts.
 
 ### `voices forget`
 
@@ -114,7 +101,6 @@ It cannot be used with a filter or with `--uninstall`, because an unused file ha
 
 - Good: The user learns one set of flags. `voices preview --line` and `voices preview --actor` work as before.
 - Good: A filter makes one part of the voices first, and does not remove the other voices from the game.
-- Good: The user can test `voices normalize` on one voice, and listen to the changed lines, before it changes all files.
 - Good: A character is not silent between `voices forget` and `voices generate`, also if `limit` stops the run early.
 - Bad: The old audio stays in the game until the user starts `voices generate`. A user who wants silence must use
   `--uninstall`.
