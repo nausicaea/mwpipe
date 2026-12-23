@@ -19,8 +19,8 @@ These facts are important for the decision:
   has the same key.
 - `plugins` in `[lines]` selects the sources, but it also removes the files of the other sources from
   `GeneratedVoices/`.
-- `voices normalize` changes the files in the cache, which has the only copy of the audio. With ADR-0025, it also removes
-  sounds, and the rule can remove a real word. Only a new request to the TTS server brings the word back.
+- `voices normalize` replaces the audio in the cache and in `GeneratedVoices/`, and keeps no old copy. With ADR-0025, it
+  also removes sounds, and the rule can remove a real word. Only a new request to the TTS server brings the word back.
 
 ## Options
 
@@ -53,8 +53,8 @@ We use a flag for each filter. An expression needs a parser, and no known task n
 - The filters select from the lines that `[lines]` of `voices.toml` selects.
 - The command stops if the load order does not have a value, or if the filters select no file. The message gives the
   reason.
-- `voices generate`, `voices preview`, `voices normalize` and `voices forget` have these flags. `voices preview` needs at
-  least one.
+- `voices generate`, `voices preview`, `voices normalize` and `voices forget` have these flags. `voices preview` needs
+  at least one.
   `voices export` has none: it always moves the complete set.
 - There is no filter for the text length or for unique lines. No known task needs them.
 
@@ -71,8 +71,8 @@ We use a flag for each filter. An expression needs a parser, and no known task n
   `voices.toml`.
 - If files outside the filter use the same audio, the report gives their number. The command asks for no confirmation,
   because these files need the same correction.
-- The command writes a report of the changed files on stdout (ADR-0020), also with `--dry-run`: the speaker, the text and
-  the removed time. Without a filter, the report has the cache keys, not the speakers and the texts.
+- The command writes a report of the changed files on stdout (ADR-0020), also with `--dry-run`: the speaker, the text
+  and the removed time. Without a filter, the report has the cache keys, not the speakers and the texts.
 
 ### `voices forget`
 
