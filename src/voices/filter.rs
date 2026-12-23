@@ -1,4 +1,4 @@
-//! The filters of `voices generate` and `voices preview` (ADR-0026).
+//! The filters of `voices generate`, `voices preview` and `voices forget` (ADR-0026).
 
 use std::collections::{BTreeSet, HashSet};
 

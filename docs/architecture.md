@@ -82,7 +82,7 @@ mwpipe keeps its data in three directories: cache, state and config. The user gu
 | --- | --- |
 | `<state>/current.json` | The collection that the next `run` uses |
 | `<state>/manifest.json` | The installed mods, each with a `spec_hash` of its archive and its install choices. A different hash makes mwpipe install the mod again. |
-| `<state>/voices.json` | The voice files of the last run, each with its key in the cache |
+| `<state>/voices.json` | The voice files of the last run, each with its key in the cache. An empty key marks a file whose audio `voices forget` removed from the cache. |
 | `<cache>/archives.json` | The downloaded archives by mod ID and file ID. If it is lost, mwpipe finds the files in `downloads/` by name and size. |
 
 ## Nexus APIs

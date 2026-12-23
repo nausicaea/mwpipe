@@ -31,6 +31,8 @@ archive or its install choices change.
 Two more commands use the same parts:
 
 - `voices` makes voice files for the dialogue lines that have none, with your own text-to-speech (TTS) server.
+  Filters select a part of the files, to make them, to listen to them (`voices preview`) or to make them again
+  (`voices forget`).
 - `build-collection` makes a Nexus collection from a list of mod URLs.
 
 ## Quick start

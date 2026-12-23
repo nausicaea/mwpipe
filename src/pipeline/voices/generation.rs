@@ -29,7 +29,7 @@ impl Inputs {
     /// Log the estimated time of the texts that are not in the cache.
     pub fn estimate(&self, reports: &mut Reports, rate: Option<&Rate>) {
         let todo: Vec<&Job> = pending(&self.jobs, &self.cache).into_values().collect();
-        estimate::report(reports, rate, &self.vcfg.tts.model, &todo);
+        estimate::report(reports, rate, &self.vcfg.tts.model, &todo, estimate::NOT_CACHED);
     }
 
     /// Make the missing audio with the servers that answer. With more cloned

@@ -15,6 +15,7 @@ use crate::bail;
 use crate::util::{Context, Error, Result, load_json_or_default, write_atomic};
 
 use super::cache::is_cache_name;
+use super::output::FORGOTTEN;
 use super::tts::{MAX_AUDIO, is_mp3};
 
 /// The file name that means stdin or stdout.
@@ -35,16 +36,26 @@ pub struct Imported {
     pub config: Option<String>,
 }
 
-/// The cache keys of the files of the last run, from the manifest of the voices step (target -> cache key).
-fn manifest_keys(manifest_file: &Path) -> Result<BTreeSet<String>> {
+/// The audio of the files of the last run, from the manifest of the voices step (target -> cache key).
+#[derive(Debug, Default)]
+pub struct ManifestKeys {
+    /// The cache keys.
+    pub keys: BTreeSet<String>,
+    /// The number of files whose audio `voices forget` removed.
+    pub forgotten: usize,
+}
+
+pub fn manifest_keys(manifest_file: &Path) -> Result<ManifestKeys> {
     let manifest: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
-    Ok(manifest.into_values().filter(|key| is_cache_name(&format!("{key}.mp3"))).collect())
+    let forgotten = manifest.values().filter(|key| *key == FORGOTTEN).count();
+    let keys = manifest.into_values().filter(|key| is_cache_name(&format!("{key}.mp3"))).collect();
+    Ok(ManifestKeys { keys, forgotten })
 }
 
 /// Write the ZIP file to `out`: the audio of the files in the manifest, and `config` (voices.toml), if it
 /// exists. Return the number of audio files. The files are MP3, thus they are stored without compression.
 pub fn export<W: Write + Seek>(manifest_file: &Path, cache: &Path, config: &Path, out: W) -> Result<usize> {
-    let keys = manifest_keys(manifest_file)?;
+    let ManifestKeys { keys, forgotten } = manifest_keys(manifest_file)?;
     let mut zip = zip::ZipWriter::new(out);
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(false);
@@ -68,6 +79,12 @@ pub fn export<W: Write + Seek>(manifest_file: &Path, cache: &Path, config: &Path
     zip.finish().map_err(zip_err)?;
     if missing > 0 {
         log::warn!("voices: {missing} files of the last run are not in the cache, thus they are not in the export");
+    }
+    if forgotten > 0 {
+        log::warn!(
+            "voices: {forgotten} files have no audio in the export, because 'voices forget' removed it. To make new audio, \
+             run 'voices generate'"
+        );
     }
     if count == 0 {
         bail!("No voice files to export. Run the voices step first.");
@@ -181,6 +198,19 @@ mod tests {
         // a second import adds nothing
         let again = import(Cursor::new(&zip), &other, 1 << 20, false).unwrap();
         assert_eq!((again.added, again.known), (0, 2));
+    }
+
+    #[rstest]
+    fn the_export_warns_about_forgotten_audio(dir: TempDir) {
+        let manifest = dir.path().join("voices.json");
+        crate::util::save_json(&manifest, &BTreeMap::from([("1.mp3", key('a').as_str()), ("2.mp3", FORGOTTEN)]))
+            .unwrap();
+        touch(&dir.path().join(format!("{}.mp3", key('a'))), b"ID3 a");
+        let (count, logs) = crate::util::capture_logs(|| {
+            export(&manifest, dir.path(), &dir.path().join("none.toml"), Cursor::new(Vec::new())).unwrap()
+        });
+        assert_eq!(count, 1);
+        assert!(logs.len() == 1 && logs[0].1.contains("1 files have no audio in the export"), "{logs:?}");
     }
 
     #[rstest]

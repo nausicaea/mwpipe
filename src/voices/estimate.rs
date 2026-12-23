@@ -163,9 +163,12 @@ pub struct SourceEstimate<'a> {
     pub characters: usize,
 }
 
-/// Report the estimated time of the texts that are not in the cache, in total and for each source. Without a rate
-/// for the model, tell the user how to measure one.
-pub fn report(reports: &mut Reports, rate: Option<&Rate>, model: &str, todo: &[&Job]) {
+/// The title of the estimate for the texts that are not in the cache.
+pub const NOT_CACHED: &str = "voices: estimate of the time for the texts that are not in the cache";
+
+/// Report the estimated time of the texts `todo`, in total and for each source. Without a rate for the model, tell the
+/// user how to measure one.
+pub fn report(reports: &mut Reports, rate: Option<&Rate>, model: &str, todo: &[&Job], title: &str) {
     if todo.is_empty() {
         return;
     }
@@ -193,7 +196,6 @@ pub fn report(reports: &mut Reports, rate: Option<&Rate>, model: &str, todo: &[&
             })
             .collect(),
     };
-    let title = "voices: estimate of the time for the texts that are not in the cache";
     reports.write("voices.estimate", title, &estimate, || {
         let mut table = Table::new(&[
             ("source", Align::Left),
@@ -280,7 +282,8 @@ mod tests {
         let jobs =
             [job("Morrowind.esm", "a"), job("A_very_long_name_of_a_plugin.esp", "bb"), job("Morrowind.esm", "ccc")];
         let todo: Vec<&Job> = jobs.iter().collect();
-        let ((_, out), logs) = capture_logs(|| capture_reports(false, |r| report(r, Some(&rate), "m", &todo)));
+        let ((_, out), logs) =
+            capture_logs(|| capture_reports(false, |r| report(r, Some(&rate), "m", &todo, NOT_CACHED)));
         assert_eq!(
             out,
             "voices: estimate of the time for the texts that are not in the cache\n\
@@ -292,7 +295,8 @@ mod tests {
         );
         assert!(logs.iter().all(|(_, l)| !l.contains("Morrowind.esm") && !l.contains("rate:")), "{logs:?}");
 
-        let ((_, out), logs) = capture_logs(|| capture_reports(false, |r| report(r, Some(&rate), "other", &todo)));
+        let ((_, out), logs) =
+            capture_logs(|| capture_reports(false, |r| report(r, Some(&rate), "other", &todo, NOT_CACHED)));
         assert!(out.is_empty());
         assert!(logs.iter().any(|(_, l)| l.contains("no estimate of the time")), "{logs:?}");
     }
@@ -302,7 +306,7 @@ mod tests {
         let rate = rate();
         let jobs = [job("Morrowind.esm", "a"), job("Mod.esp", "bb")];
         let todo: Vec<&Job> = jobs.iter().collect();
-        let (_, out) = capture_reports(true, |r| report(r, Some(&rate), "m", &todo));
+        let (_, out) = capture_reports(true, |r| report(r, Some(&rate), "m", &todo, NOT_CACHED));
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
             value["voices"]["estimate"],

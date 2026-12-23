@@ -41,6 +41,7 @@ use crate::util::{Reports, Result, load_json, load_json_or_default, save_json};
 use crate::voices::filter::Filter;
 
 pub use plugins::plugins_by_name;
+pub use voices::ForgetOptions;
 
 /// A step of the pipeline. `run` calls the steps in the order of this list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

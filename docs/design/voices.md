@@ -6,7 +6,7 @@ Status: implemented, except the sections marked "Later". This note tells how the
 [ADR-0014](../adr/0014-voices-by-source.md) (one directory for each source),
 [ADR-0018](../adr/0018-voices-text-rules.md) (the spoken text),
 [ADR-0019](../adr/0019-voices-peak-normalization.md) (the audio format) and
-[ADR-0026](../adr/0026-voices-filters-and-forget.md) (the filters).
+[ADR-0026](../adr/0026-voices-filters-and-forget.md) (the filters and `voices forget`).
 
 ## Modules
 
@@ -26,7 +26,8 @@ The other files are in `src/voices/`:
 | `config.rs` | `voices.toml` and its defaults |
 | `records.rs` | The dialogue records, NPCs and creatures of the load order (with the reader `src/tes3.rs`) |
 | `plan.rs` | The plan: the speakers of each line, and the files to make |
-| `filter.rs` | The filters of `voices generate` and `voices preview` |
+| `filter.rs` | The filters of `voices generate`, `voices preview` and `voices forget` |
+| `forget.rs` | `voices forget`: the audio to remove from the cache, and its reports |
 | `jobs.rs` | The jobs: the voice, the text and the cache key of each file, and the reports |
 | `text.rs`, `english.rs`, `pronunciation.rs` | The spoken text, the rules only for English, and the dictionary |
 | `target.rs` | The meaning of a target directory: a creature, or an NPC |
@@ -311,6 +312,8 @@ do not get.
 - Location: `<cache>/voices/<key>.mp3`. The cache is safe to delete.
 - A manifest in `<state>/voices.json` connects each output path to its key.
   When the step runs again, it removes the output files that are no longer in the manifest.
+- `voices forget` removes audio from the cache and gives the installed files the empty key in the manifest. The step
+  keeps such a file while the plan has it and the cache has no audio for it.
 - Thus a second run generates only new or changed lines. A different voice or model makes new keys.
 - `voices export` writes the cache files of the manifest and `voices.toml` to a ZIP file. `voices import`
   puts them into the cache of another computer, then does the step without a TTS service: it places only

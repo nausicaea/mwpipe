@@ -25,6 +25,9 @@ fn remove_empty_dirs(dir: &Path) {
 /// The path of the voice files below the output directory of a source.
 const AIV: [&str; 3] = ["Sound", "Vo", "AIV"];
 
+/// The cache key in the manifest of an installed file whose audio `voices forget` removed from the cache.
+pub const FORGOTTEN: &str = "";
+
 /// The end of the name of the output directory of a source (`Morrowind.esm.voices`). The plugin name alone is not
 /// a good name: plox and gocoverify take a data= directory with the extension of a plugin for a plugin.
 const DIR_SUFFIX: &str = ".voices";
@@ -104,13 +107,16 @@ pub struct Applied {
     pub placed: usize,
     /// The other files of the manifest, which stay (`only_jobs`).
     pub others: usize,
+    /// The files of the jobs that keep their old audio: `voices forget` removed it, and there is no new audio.
+    pub kept: usize,
     /// The removed files of the last run.
     pub removed: usize,
 }
 
 /// Put the cached files into one data directory for each source below `root`
 /// (`<root>/<source>.voices/Sound/Vo/AIV/...`). Remove the files of the last run that are not used now. The manifest
-/// (file below `root` -> cache key) records the files of the step.
+/// (file below `root` -> cache key) records the files of the step. A file with the key `FORGOTTEN` stays until the cache
+/// has audio for it.
 ///
 /// `only_jobs`: `jobs` are the files of a filter. Do not change the other files of the manifest.
 pub fn apply(
@@ -131,10 +137,15 @@ pub fn apply(
     }
     for (path, job) in jobs {
         let source = cached(cache, job);
+        let rel = manifest_name(job);
         if !source.is_file() {
+            let forgotten = old.get(&rel).is_some_and(|key| key == FORGOTTEN);
+            if forgotten && target_path(root, &job.source, path).is_ok_and(|target| target.is_file()) {
+                new.insert(rel, FORGOTTEN.to_string());
+                result.kept += 1;
+            }
             continue;
         }
-        let rel = manifest_name(job);
         // the IDs and the plugin names come from plugins: keep the file inside its directory
         let target = match target_path(root, &job.source, path) {
             Ok(target) => target,
@@ -158,6 +169,61 @@ pub fn apply(
     remove_empty_dirs(root);
     save_json(manifest_file, &new)?;
     Ok(result)
+}
+
+/// The number of files that are not in `selected` but use the audio `keys`: the other files of the plan (`all`), and
+/// the installed files.
+pub fn shared_files(
+    all: &IndexMap<Dir, Job>,
+    selected: &IndexMap<Dir, Job>,
+    manifest_file: &Path,
+    keys: &HashSet<&str>,
+) -> Result<usize> {
+    let manifest: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
+    let selected: HashSet<String> = selected.values().map(manifest_name).collect();
+    let planned = all.values().filter(|job| keys.contains(job.key.as_str())).map(manifest_name);
+    let installed = manifest.into_iter().filter(|(_, key)| keys.contains(key.as_str())).map(|(rel, _)| rel);
+    Ok(planned.chain(installed).filter(|rel| !selected.contains(rel)).collect::<HashSet<_>>().len())
+}
+
+/// Mark the installed files that use the audio `keys`, now or in the plan (`all`), as `FORGOTTEN`. Return their number.
+pub fn mark_forgotten(all: &IndexMap<Dir, Job>, manifest_file: &Path, keys: &HashSet<&str>) -> Result<usize> {
+    let mut manifest: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
+    let planned: HashSet<String> =
+        all.values().filter(|job| keys.contains(job.key.as_str())).map(manifest_name).collect();
+    let mut marked = 0;
+    for (rel, key) in &mut manifest {
+        if keys.contains(key.as_str()) || planned.contains(rel) {
+            *key = FORGOTTEN.to_string();
+            marked += 1;
+        }
+    }
+    if marked > 0 {
+        save_json(manifest_file, &manifest)?;
+    }
+    Ok(marked)
+}
+
+/// Remove the installed files of the jobs, and their entries in the manifest. Return the number of removed files.
+pub fn uninstall(jobs: &IndexMap<Dir, Job>, root: &Path, manifest_file: &Path) -> Result<usize> {
+    rename_old_dirs(root)?;
+    let mut manifest: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
+    let mut removed = 0;
+    for rel in jobs.values().map(manifest_name) {
+        // the manifest keeps the entry of a file that stays
+        if !manifest.contains_key(&rel) {
+            continue;
+        }
+        let target = manifest_file_path(root, &rel)?;
+        if target.is_file() {
+            fs::remove_file(&target).ctx(&target)?;
+            removed += 1;
+        }
+        manifest.remove(&rel);
+    }
+    remove_empty_dirs(root);
+    save_json(manifest_file, &manifest)?;
+    Ok(removed)
 }
 
 /// Copy the cache files with the keys `keys` again to their files in the manifest. `apply` copies a file only
@@ -184,7 +250,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn placed(placed: usize, removed: usize) -> Applied {
-        Applied { placed, others: 0, removed }
+        Applied { placed, removed, ..Applied::default() }
     }
 
     #[rstest]
@@ -261,7 +327,7 @@ mod tests {
         changed.key = "k9".into();
         touch(&cache.join("k4.mp3"), b"k4");
         let result = apply(&jobs(&[changed, job("4", "d")]), &cache, &out, &manifest, true).unwrap();
-        assert_eq!(result, Applied { placed: 1, others: 2, removed: 1 });
+        assert_eq!(result, Applied { placed: 1, others: 2, kept: 0, removed: 1 });
         assert_eq!(
             crate::testutil::names_in(&out.join("Mod.esp.voices/Sound/Vo/AIV/nord/m")),
             ["1.mp3", "2.mp3", "4.mp3"]

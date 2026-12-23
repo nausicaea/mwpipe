@@ -5,7 +5,7 @@ use crate::util::{Reports, Result, check_writable};
 use crate::voices::filter::Filter;
 use crate::voices::preview::{check_folder, entries, report, write_folder};
 
-use super::{PROFILES, Services};
+use super::{NO_FILES, PROFILES, Services};
 use crate::pipeline::Workspace;
 
 impl Workspace {
@@ -23,11 +23,7 @@ impl Workspace {
         filter.apply(&mut scan.plan, &scan.order)?;
         let (jobs, _) = scan.jobs(reports)?;
         if jobs.is_empty() {
-            bail!(
-                "The preview has no files: voices.toml gives no voice for these lines ('skip', or no voice for the \
-                 creature), 'skip_macros' skips their texts, or the texts have no words (for example only a stage \
-                 direction in brackets)."
-            );
+            bail!("The preview has no files: {NO_FILES}");
         }
         if self.settings.dry_run {
             report(reports, &entries(&jobs, &scan.plan, &scan.order, None));

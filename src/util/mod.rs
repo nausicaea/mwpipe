@@ -1,6 +1,7 @@
 //! Small helpers for all modules. Each file has one concern. This module re-exports all items, so that the
 //! other modules use the short paths (for example `util::safe_join`).
 
+mod confirm;
 mod error;
 mod files;
 mod hash;
@@ -12,6 +13,7 @@ mod report;
 mod text;
 mod url;
 
+pub use confirm::*;
 pub use error::*;
 pub use files::*;
 pub use hash::*;

@@ -9,6 +9,7 @@ mwpipe distributes no audio and no voices: your own TTS server makes the files.
 | Make voices the first time | [Requirements](#requirements), [Procedure: make the first voices](#procedure-make-the-first-voices) |
 | Listen to some lines or one character | [Listen to some files](#listen-to-some-files) |
 | Make one race, character or line in one run | [Filters](#filters) |
+| Make some audio again | [Make audio again](#make-audio-again) |
 | Make fewer or other lines in all runs | [Select the lines](#select-the-lines) |
 | Correct the words or the pronunciation | [Change the spoken text](#change-the-spoken-text) |
 | Start a TTS server | [The TTS server of `compose.yaml`](#the-tts-server-of-composeyaml) |
@@ -121,6 +122,7 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
 | --- | --- |
 | `voices` (`voices generate`) | Make the files. With [filters](#filters), make a part of them. |
 | `voices preview` | [Listen to some files](#listen-to-some-files). |
+| `voices forget` | [Make audio again](#make-audio-again), or [remove unused audio](#remove-unused-audio) from the cache. |
 | `voices export`, `voices import` | [Move the voices to another computer](#move-the-voices-to-another-computer). |
 | `voices normalize` | [Set the peak](#normalize-old-files) of the files of mwpipe 1.19 and earlier. |
 | `voices purge-profiles` | [Remove the LocalAI voice profiles](voices-cloning.md#how-the-server-gets-the-clip). |
@@ -151,7 +153,7 @@ VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it c
 
 ## Filters
 
-With filters, `voices generate` and `voices preview` make only a part of the files:
+With filters, `voices generate`, `voices preview` and `voices forget` select only a part of the files:
 
 | Filter | It selects |
 | --- | --- |
@@ -202,6 +204,45 @@ and an audio player. The page needs no web server.
 - Each command replaces the page and the MP3 files of the folder. If the folder has files, but no page of
   `voices preview`, the command stops and removes nothing.
 - `limit` in `[lines]` also applies. The page shows "no audio" for a file that the command did not make.
+
+## Make audio again
+
+The step makes each text only one time, and keeps the audio in the cache. If you do not like the audio of some files,
+remove it from the cache with `voices forget` and at least one [filter](#filters). Then make it again:
+
+```sh
+./mwpipe.sh --dry-run voices forget --line 1234567890   # show the files, remove nothing
+./mwpipe.sh voices forget --line 1234567890
+./mwpipe.sh voices generate --line 1234567890
+```
+
+- **LocalAI:** Add the [random seed](#the-seed) first. Else the server makes the same audio again.
+- The report shows the selected files, the number of audio files in the cache, and the estimated time to make them
+  again.
+- The files stay in `GeneratedVoices/`: the game plays the old audio until `voices generate` makes new audio. To remove
+  the files from the game too, add `--uninstall`. This also works after `voices forget`.
+- Files with the same voice and text use the same audio. If files outside the filters use it too, the command asks you
+  first. `--yes` skips the question. Without a terminal (for example with `-d`, or if you send the report to a file),
+  the command stops and removes nothing, unless you give `--yes`.
+- `voices export` cannot export the removed audio. It gives a warning.
+
+### Remove unused audio
+
+A change of the voices, the texts or the load order leaves old audio in the cache. To remove it:
+
+```sh
+./mwpipe.sh voices forget --unused
+```
+
+The command shows the number and the size of the files, and always asks you before it removes them (or give `--yes`).
+
+- **Examine the load order first.** mwpipe cannot see why audio is not used. The command also removes the audio of a mod
+  that you removed for a short time, and of a voice that you want to use again.
+- The values in `[lines]` do not matter: the audio of all sources and line types stays, with and without the ranks of
+  the player. The audio of the files in `GeneratedVoices/` stays too.
+- The command stops if a data directory, a plugin or an archive of `openmw.cfg` is missing, or if a voice is missing in
+  `voices.toml`.
+- You cannot use `--unused` with a filter or with `--uninstall`.
 
 ## Select the lines
 
@@ -560,8 +601,10 @@ The object of the voices step has these fields in `voices` (a field is missing i
 | `skipped` | The files that the voice `skip` removes: race/sex (or `creature`) and the number of files. |
 | `macros` | A list of the text macros that have no value: `written`, `lines`, `example` and `skipped` (true if `skip_macros` lists the macro). |
 | `preview` | Only for `voices preview`: a list of its files: `path` (below `Sound/Vo/AIV`), `speaker`, `voice`, `text`, and `file` (the name in the folder, or null without audio or in a dry run). |
+| `forget` | Only for `voices forget` with a filter: `files` (a list of `path`, `speaker`, `voice`, `text`, and `cached`: true if the cache has its audio), `cache_files` (the number of audio files to remove) and `shared_files` (the number of files outside the filters that use them). |
+| `unused` | Only for `voices forget --unused`: the number of `files`, and their `bytes`. |
 | `estimate.rate` | The measured rate: `model`, `servers`, `texts` (the measured texts), `seconds_per_text` and `seconds_per_character`. |
-| `estimate.hours`, `estimate.texts`, `estimate.characters` | The estimate for the texts that are not in the cache. |
+| `estimate.hours`, `estimate.texts`, `estimate.characters` | The estimate for the texts that are not in the cache. For `voices forget`: for the removed audio. |
 | `estimate.sources` | A list: `source`, `hours`, `texts` and `characters` for each source. |
 
 There is no `estimate` if all texts are in the cache, or if no run measured the rate of the model.
@@ -598,6 +641,9 @@ size of the audio must be less than `--extract-limit`. You can import again afte
 import removes the files that the plan no longer has, as the voices step does.
 
 ## Notes for updates
+
+If you go back to mwpipe 1.19 or earlier after `voices forget`, make the audio again first: an old version removes the
+files whose audio is not in the cache.
 
 | Version before the update | Effect of the update |
 | --- | --- |
