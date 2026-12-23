@@ -37,6 +37,12 @@ const MAX_BREATH: usize = 30;
 const BREATH_BELOW_DB: f32 = 20.0;
 /// Before a breath, there are at least this many windows of silence (0.1 s). Shorter silence does not divide a sound.
 const PAUSE_BEFORE: usize = 10;
+/// audio.cpp puts exact silence (samples of 0) between two parts of a text. Before a breath inside a line, there are at
+/// least this many windows of it (0.04 s; the MP3 encoding makes the 0.1 s of audio.cpp shorter). The quiet end of a
+/// word, for example the "s" of "drakes", has only quiet noise before it.
+const EXACT_SILENCE: usize = 4;
+/// The largest sample of exact silence: it is 0 with 16 bits.
+const ZERO: f32 = 0.5 / 32_768.0;
 /// After a breath, there are at least this many windows of silence (0.15 s).
 const PAUSE_AFTER: usize = 15;
 /// The silence that stays before the speech, in windows (0.1 s).
@@ -174,7 +180,8 @@ fn amplify(pcm: &mut Pcm, gain_db: f32) {
 ///
 /// OmniVoice on audio.cpp makes a short, quiet muttering at the start of each part of a text. A sound is a breath if it is
 /// short (`MAX_BREATH`), quiet (`BREATH_BELOW_DB`) and between two pauses (`PAUSE_BEFORE`, `PAUSE_AFTER`). At the start
-/// of the line, the breath goes away with its silence. Inside the line, it becomes silence. The last sound always stays.
+/// of the line, the breath goes away with its silence. Inside the line, it is a breath only at the start of a part
+/// (`EXACT_SILENCE`), and it becomes silence. The last sound always stays.
 pub fn remove_breaths(pcm: &mut Pcm) -> usize {
     let window = (pcm.rate as usize / WINDOWS_PER_SECOND).max(1);
     let level = |w: &[f32]| (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt();
@@ -188,6 +195,11 @@ pub fn remove_breaths(pcm: &mut Pcm) -> usize {
             _ => sounds.push((i, i + 1)),
         }
     }
+    // true if a part of the text starts at the window `from`, after the sound that stops at the window `end`
+    let new_part = |pcm: &Pcm, end: usize, from: usize| {
+        let zero: Vec<bool> = pcm.samples[end * window..from * window].chunks(window).map(|w| peak(w) < ZERO).collect();
+        zero.windows(EXACT_SILENCE).any(|run| run.iter().all(|&z| z))
+    };
     let (mut count, mut start) = (0, 0);
     for (n, pair) in sounds.windows(2).enumerate() {
         let ((from, to), next) = (pair[0], pair[1].0);
@@ -198,8 +210,10 @@ pub fn remove_breaths(pcm: &mut Pcm) -> usize {
         if count == n {
             // no speech before this breath
             start = (next - KEPT_PAUSE) * window;
-        } else {
+        } else if new_part(pcm, sounds[n - 1].1, from) {
             pcm.samples[from * window..to * window].fill(0.0);
+        } else {
+            continue;
         }
         count += 1;
     }
@@ -375,6 +389,7 @@ pub(crate) mod tests {
     #[case::at_the_start(&[(0.15, 0.0), (0.2, 0.02), (0.4, 0.0), (1.0, 0.4)], 1, 0.65)]
     #[case::two_at_the_start(&[(0.2, 0.02), (0.3, 0.0), (0.2, 0.01), (0.3, 0.0), (1.0, 0.4)], 2, 0.9)]
     #[case::inside(&[(1.0, 0.4), (0.2, 0.0), (0.1, 0.02), (0.3, 0.0), (1.0, 0.4)], 1, 0.0)]
+    #[case::the_quiet_end_of_a_word(&[(1.0, 0.4), (0.2, 0.0002), (0.1, 0.02), (0.3, 0.0), (1.0, 0.4)], 0, 0.0)]
     #[case::start_and_inside(&[(0.2, 0.02), (0.3, 0.0), (1.0, 0.4), (0.2, 0.0), (0.1, 0.02), (0.3, 0.0), (1.0, 0.4)], 2, 0.4)]
     #[case::a_break_in_the_breath(&[(0.1, 0.02), (0.05, 0.0), (0.1, 0.02), (0.3, 0.0), (1.0, 0.4)], 1, 0.45)]
     #[case::no_breath(&[(0.2, 0.0), (1.0, 0.4), (0.5, 0.0), (1.0, 0.3)], 0, 0.0)]

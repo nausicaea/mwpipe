@@ -356,7 +356,7 @@ the server sends a format that is not WAV or MP3. For the details, see
 
 Some models make a short muttering, the sound of a breath, before the speech. OmniVoice on audio.cpp does this at the start
 of each part of a text, and a text of more than 30 s has more than one part. The step removes a sound if it has at most
-0.3 s, is at least 20 dB quieter than the speech, and is between two pauses
+0.3 s, is at least 20 dB quieter than the speech, is between two pauses, and is at the start of a part
 ([ADR-0025](adr/0025-remove-the-breaths.md)). The log shows the number of these texts. If a line has no first word, start
 mwpipe with `--verbose`: then the log shows each of these texts.
 
