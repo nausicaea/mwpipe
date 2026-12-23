@@ -1,3 +1,9 @@
+## v1.20.1 (2026-12-23)
+
+### Fix
+
+- correct the script tests on macOS (#171)
+
 ## v1.20.0 (2026-12-23)
 
 ### Feat
