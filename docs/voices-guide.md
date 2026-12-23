@@ -7,8 +7,9 @@ mwpipe distributes no audio and no voices: your own TTS server makes the files.
 | I want to | Read |
 | --- | --- |
 | Make voices the first time | [Requirements](#requirements), [Procedure: make the first voices](#procedure-make-the-first-voices) |
-| Listen to one line or one character | [Listen to one line or one character](#listen-to-one-line-or-one-character) |
-| Make fewer or other lines | [Select the lines](#select-the-lines) |
+| Listen to some lines or one character | [Listen to some files](#listen-to-some-files) |
+| Make one race, character or line in one run | [Filters](#filters) |
+| Make fewer or other lines in all runs | [Select the lines](#select-the-lines) |
 | Correct the words or the pronunciation | [Change the spoken text](#change-the-spoken-text) |
 | Start a TTS server | [The TTS server of `compose.yaml`](#the-tts-server-of-composeyaml) |
 | Know the time and the cost before a long run | [Estimate the time and the cost](#estimate-the-time-and-the-cost) |
@@ -118,8 +119,8 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
 
 | Command | Use |
 | --- | --- |
-| `voices` (`voices generate`) | Make the files. |
-| `voices preview` | [Listen to one line or one character](#listen-to-one-line-or-one-character). |
+| `voices` (`voices generate`) | Make the files. With [filters](#filters), make a part of them. |
+| `voices preview` | [Listen to some files](#listen-to-some-files). |
 | `voices export`, `voices import` | [Move the voices to another computer](#move-the-voices-to-another-computer). |
 | `voices normalize` | [Set the peak](#normalize-old-files) of the files of mwpipe 1.19 and earlier. |
 | `voices purge-profiles` | [Remove the LocalAI voice profiles](voices-cloning.md#how-the-server-gets-the-clip). |
@@ -148,10 +149,40 @@ Each run calculates the complete set of files again. If a voice pack later suppl
 file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines whose speaker it cannot find.
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 
-## Listen to one line or one character
+## Filters
 
-Use `voices preview` to examine a voice or a text rule before a long run. The command makes the files of one line
-or of one character:
+With filters, `voices generate` and `voices preview` make only a part of the files:
+
+| Filter | It selects |
+| --- | --- |
+| `--race <race ID>` | The files for speakers of this race, also the files of single characters. |
+| `--sex <m or f>` | The files for speakers of this sex, also the files of single characters. |
+| `--actor <actor ID>` | The files that only this NPC or creature uses: the lines with a condition for this character, and the files of its own voice (an entry in `[actors]`, or a character with a cloned voice of its own). |
+| `--line <info ID>` | All files of this dialogue line. |
+| `--plugin <file name>` | The files of this source: the [plugin that adds the line first](#what-the-step-does). |
+
+```sh
+./mwpipe.sh voices generate --race "dark elf" --sex m            # the men of one race
+./mwpipe.sh voices generate --race nord --race redguard          # two races
+./mwpipe.sh --dry-run voices generate --plugin Bloodmoon.esm     # the time for one source
+```
+
+- The same flag two times means OR. Different flags mean AND. Upper and lower case are the same.
+- `voices generate` does not change the files outside the filters: they stay in `GeneratedVoices/`. This is the
+  difference from `plugins` in `[lines]`, which removes the files of the other sources.
+- The filters select from the lines that [`[lines]`](#select-the-lines) selects. `limit` applies after the filters.
+- The report and the estimate give only the selected files. The counts of the lines are for all lines that `[lines]`
+  selects, but `changed by mods` counts only the selected lines.
+- Most lines of a character use the files of its race and sex. `--actor` does not select them: use `--race` and
+  `--sex`, or `--line`.
+- A creature has no race and no sex. Use `--actor`.
+- The command stops if the load order does not have the race, the character, the line or the plugin, or if the filters
+  select no file.
+
+## Listen to some files
+
+Use `voices preview` to examine a voice or a text rule before a long run. The command needs at least one
+[filter](#filters):
 
 ```sh
 ./mwpipe.sh --dry-run voices preview --line 1234567890   # show the texts, make no file
@@ -165,9 +196,6 @@ and an audio player. The page needs no web server.
 - The command uses the same plan, text rules, servers and cache as the step. Thus it makes only the files that
   the step makes. For example, with `greetings_only = true` it makes only greetings, and it makes no file for a
   line that has a file of VoV. The command stops with an error if there is no file to make.
-- With `--actor`, the command makes the lines with a condition for this character, and the files of its own
-  voice (an entry in `[actors]`, or a character with a cloned voice of its own). All other lines of the character
-  use the files of its race and sex. Use `--line` for these.
 - The command does not write to `GeneratedVoices/`, and it does not change `openmw.cfg` or the manifest. The files
   stay in the cache, thus the next `voices generate` does not send them to the server again.
 - The files go to `./voice-preview` next to `mwpipe.sh`. Set `VOICE_PREVIEW_DIR` in `.env` for a different folder.
@@ -193,7 +221,8 @@ The example file does this for some races of mods that have no voice files.
 
 ### Make the lines of some plugins first
 
-To make the lines of some sources only, list their plugins in `plugins` in `[lines]`. For example:
+To make the lines of some sources only, in all runs, list their plugins in `plugins` in `[lines]`. For one run, use the
+filter [`--plugin`](#filters). For example:
 
 ```toml
 [lines]

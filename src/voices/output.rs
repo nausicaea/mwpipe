@@ -92,20 +92,49 @@ fn target_path(root: &Path, source: &str, path: &[String]) -> Result<PathBuf> {
     }
 }
 
+/// The name of the file of a job in the manifest: `<source>/Sound/Vo/AIV/<directory>/<info id>.mp3`.
+fn manifest_name(job: &Job) -> String {
+    format!("{}/{}/{}.mp3", job.source, AIV.join("/"), job.path.join("/"))
+}
+
+/// The result of `apply`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// The files of the jobs below the output directory.
+    pub placed: usize,
+    /// The other files of the manifest, which stay (`only_jobs`).
+    pub others: usize,
+    /// The removed files of the last run.
+    pub removed: usize,
+}
+
 /// Put the cached files into one data directory for each source below `root`
 /// (`<root>/<source>.voices/Sound/Vo/AIV/...`). Remove the files of the last run that are not used now. The manifest
-/// (file below `root` -> cache key) records the files of the step. Return the number of files below `root` and
-/// the number of removed files.
-pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, root: &Path, manifest_file: &Path) -> Result<(usize, usize)> {
+/// (file below `root` -> cache key) records the files of the step.
+///
+/// `only_jobs`: `jobs` are the files of a filter. Do not change the other files of the manifest.
+pub fn apply(
+    jobs: &IndexMap<Dir, Job>,
+    cache: &Path,
+    root: &Path,
+    manifest_file: &Path,
+    only_jobs: bool,
+) -> Result<Applied> {
     rename_old_dirs(root)?;
     let old: BTreeMap<String, String> = load_json_or_default(manifest_file)?;
     let mut new = BTreeMap::new();
+    let mut result = Applied::default();
+    if only_jobs {
+        let selected: HashSet<String> = jobs.values().map(manifest_name).collect();
+        new.extend(old.iter().filter(|(rel, _)| !selected.contains(*rel)).map(|(rel, key)| (rel.clone(), key.clone())));
+        result.others = new.len();
+    }
     for (path, job) in jobs {
         let source = cached(cache, job);
         if !source.is_file() {
             continue;
         }
-        let rel = format!("{}/{}/{}.mp3", job.source, AIV.join("/"), path.join("/"));
+        let rel = manifest_name(job);
         // the IDs and the plugin names come from plugins: keep the file inside its directory
         let target = match target_path(root, &job.source, path) {
             Ok(target) => target,
@@ -119,16 +148,16 @@ pub fn apply(jobs: &IndexMap<Dir, Job>, cache: &Path, root: &Path, manifest_file
             fs::copy(&source, &target).ctx(&target)?;
         }
         new.insert(rel, job.key.clone());
+        result.placed += 1;
     }
-    let mut removed = 0;
     for rel in old.keys().filter(|rel| !new.contains_key(*rel)) {
         if manifest_file_path(root, rel).is_ok_and(|target| fs::remove_file(target).is_ok()) {
-            removed += 1;
+            result.removed += 1;
         }
     }
     remove_empty_dirs(root);
     save_json(manifest_file, &new)?;
-    Ok((new.len(), removed))
+    Ok(result)
 }
 
 /// Copy the cache files with the keys `keys` again to their files in the manifest. `apply` copies a file only
@@ -154,6 +183,10 @@ mod tests {
     use rstest::rstest;
     use tempfile::TempDir;
 
+    fn placed(placed: usize, removed: usize) -> Applied {
+        Applied { placed, others: 0, removed }
+    }
+
     #[rstest]
     fn apply_copies_and_removes_old_files(dir: TempDir) {
         let (cache, out, manifest) = (dir.path().join("cache"), dir.path().join("out"), dir.path().join("voices.json"));
@@ -163,16 +196,17 @@ mod tests {
         let mut same = job("4", "a"); // the same text as `a`: one cache file for two files
         same.key = a.key.clone();
         let missing = job("5", "e"); // no file in the cache
-        assert_eq!(apply(&jobs(&[a.clone(), b, same, missing]), &cache, &out, &manifest).unwrap(), (3, 0));
+        assert_eq!(apply(&jobs(&[a.clone(), b, same, missing]), &cache, &out, &manifest, false).unwrap(), placed(3, 0));
         let base = out.join("Mod.esp.voices/Sound/Vo/AIV/nord/m");
         assert!(base.join("1.mp3").is_file() && base.join("2.mp3").is_file());
         let mut escape = job("3", "c");
         escape.path = vec!["..".into(), "..".into(), "..".into(), "x".into()];
         touch(&cache.join("k3.mp3"), b"c");
-        let (counts, _) = crate::util::capture_logs(|| apply(&jobs(&[a, escape]), &cache, &out, &manifest).unwrap());
-        assert_eq!(counts, (1, 2));
+        let (counts, _) =
+            crate::util::capture_logs(|| apply(&jobs(&[a, escape]), &cache, &out, &manifest, false).unwrap());
+        assert_eq!(counts, placed(1, 2));
         assert!(!base.join("2.mp3").exists() && !base.join("4.mp3").exists() && !dir.path().join("x.mp3").exists());
-        assert_eq!(apply(&jobs(&[]), &cache, &out, &manifest).unwrap(), (0, 1));
+        assert_eq!(apply(&jobs(&[]), &cache, &out, &manifest, false).unwrap(), placed(0, 1));
         assert!(!out.join("Mod.esp.voices").exists());
     }
 
@@ -188,8 +222,8 @@ mod tests {
         let mut one = job("1", "a");
         one.source = source.into();
         touch(&cache.join("k1.mp3"), b"a");
-        let (counts, _) = crate::util::capture_logs(|| apply(&jobs(&[one]), &cache, &out, &manifest).unwrap());
-        assert_eq!(counts, (usize::from(placed), 0));
+        let (counts, _) = crate::util::capture_logs(|| apply(&jobs(&[one]), &cache, &out, &manifest, false).unwrap());
+        assert_eq!(counts, Applied { placed: usize::from(placed), ..Applied::default() });
         let files = crate::util::walk_files(dir.path());
         assert_eq!(files.iter().filter(|f| f.ends_with("1.mp3")).count(), usize::from(placed), "{files:?}");
     }
@@ -212,6 +246,30 @@ mod tests {
         assert!(!base.join("3.mp3").exists() && !dir.path().join("x.mp3").exists());
     }
 
+    /// A run with a filter changes only the files of the filter: the files of other lines stay, also with a different
+    /// key or without audio in the cache.
+    #[rstest]
+    fn apply_with_a_filter_keeps_the_other_files(dir: TempDir) {
+        let (cache, out, manifest) = (dir.path().join("cache"), dir.path().join("out"), dir.path().join("m.json"));
+        for key in ["k1", "k2", "k3"] {
+            touch(&cache.join(format!("{key}.mp3")), key.as_bytes());
+        }
+        apply(&jobs(&[job("1", "a"), job("2", "b"), job("3", "c")]), &cache, &out, &manifest, false).unwrap();
+        fs::remove_file(cache.join("k2.mp3")).unwrap();
+        // the filter has the lines 3 (it has no audio now) and 4
+        let mut changed = job("3", "new");
+        changed.key = "k9".into();
+        touch(&cache.join("k4.mp3"), b"k4");
+        let result = apply(&jobs(&[changed, job("4", "d")]), &cache, &out, &manifest, true).unwrap();
+        assert_eq!(result, Applied { placed: 1, others: 2, removed: 1 });
+        assert_eq!(
+            crate::testutil::names_in(&out.join("Mod.esp.voices/Sound/Vo/AIV/nord/m")),
+            ["1.mp3", "2.mp3", "4.mp3"]
+        );
+        let saved: BTreeMap<String, String> = load_json_or_default(&manifest).unwrap();
+        assert_eq!(saved.values().collect::<Vec<_>>(), ["k1", "k2", "k4"]);
+    }
+
     /// Up to mwpipe 1.11, the directory of a source had the name of the plugin. The manifest stays the same.
     #[rstest]
     fn apply_renames_the_old_directories_of_the_sources(dir: TempDir) {
@@ -220,7 +278,7 @@ mod tests {
         touch(&out.join("Mod.esp/Sound/Vo/AIV/nord/m/1.mp3"), b"a");
         touch(&manifest, br#"{"Mod.esp/Sound/Vo/AIV/nord/m/1.mp3": "k1"}"#);
         assert!(output_dirs(&out).is_empty());
-        assert_eq!(apply(&jobs(&[job("1", "a")]), &cache, &out, &manifest).unwrap(), (1, 0));
+        assert_eq!(apply(&jobs(&[job("1", "a")]), &cache, &out, &manifest, false).unwrap(), placed(1, 0));
         assert!(!out.join("Mod.esp").exists());
         assert_eq!(output_dirs(&out), [out.join("Mod.esp.voices")]);
         let saved: BTreeMap<String, String> = load_json_or_default(&manifest).unwrap();
@@ -235,7 +293,7 @@ mod tests {
         touch(&out.join("Sound/Vo/AIV/nord/m/1.mp3"), b"a");
         touch(&manifest, br#"{"nord/m/1.mp3": "k1"}"#);
         assert_eq!(output_dirs(&out), std::slice::from_ref(&out));
-        assert_eq!(apply(&jobs(&[job("1", "a")]), &cache, &out, &manifest).unwrap(), (1, 1));
+        assert_eq!(apply(&jobs(&[job("1", "a")]), &cache, &out, &manifest, false).unwrap(), placed(1, 1));
         assert!(!out.join("Sound").exists() && out.join("Mod.esp.voices/Sound/Vo/AIV/nord/m/1.mp3").is_file());
         assert_eq!(output_dirs(&out), [out.join("Mod.esp.voices")]);
         let saved: BTreeMap<String, String> = load_json_or_default(&manifest).unwrap();

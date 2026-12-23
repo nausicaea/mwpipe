@@ -16,6 +16,7 @@ pub mod cloning;
 pub mod config;
 mod english;
 pub mod estimate;
+pub mod filter;
 pub mod generate;
 mod jobs;
 pub mod normalize;

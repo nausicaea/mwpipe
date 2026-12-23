@@ -1,4 +1,4 @@
-//! `voices preview`: the files of one line or one character, in a folder of the user with an `index.html`
+//! `voices preview`: the files that the filters select (`filter`), in a folder of the user with an `index.html`
 //! (ADR-0017). The audio comes from the cache of the voices step.
 
 use std::fmt::Write as _;
@@ -21,56 +21,6 @@ use super::{Dir, Plan};
 const INDEX: &str = "index.html";
 /// The mark in `index.html`: mwpipe removes files only from a folder that has a page with this mark.
 const MARK: &str = r#"<meta name="generator" content="mwpipe voices preview">"#;
-
-/// The files that `voices preview` makes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Filter {
-    /// The files of the line with this info ID.
-    Line(String),
-    /// The files that only this NPC or creature uses: its lines, and the files in its own directories.
-    Actor(String),
-}
-
-impl Filter {
-    /// Keep only the targets of the filter in the plan. Stop if there are none, with the reason.
-    pub fn apply(&self, plan: &mut Plan, order: &LoadOrder) -> Result<()> {
-        match self {
-            Filter::Line(id) => {
-                if !order.infos.contains_key(id) {
-                    bail!("No dialogue line of the load order has the info ID {id:?}.");
-                }
-                plan.targets.retain(|_, info| info.id == *id);
-                if plan.targets.is_empty() {
-                    bail!(
-                        "The voices step makes no file for the line {id}: VoV or a voice pack has a file for it, the \
-                         line has no speaker, its text in [overrides] of voices.toml is empty, or [lines] of voices.toml does not select it (for example \
-                         greetings_only = true)."
-                    );
-                }
-            }
-            Filter::Actor(name) => {
-                let actor = name.to_lowercase();
-                if !order.npcs.contains_key(&actor) && !order.creatures.contains(&actor) {
-                    bail!("No NPC or creature of the load order has the ID {name:?}.");
-                }
-                plan.targets.retain(|target, info| info.actor == actor || is_actor_file(target, &actor));
-                if plan.targets.is_empty() {
-                    bail!(
-                        "The voices step makes no file that only {name} uses. The other lines of {name} use the files \
-                         of its race and sex: give one of these lines with --line. Or [lines] of voices.toml does \
-                         not select the lines of {name} (for example greetings_only = true)."
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Return true if the target is in a directory of the actor: `creature/<actor>/...` or `<race>/<sex>/<actor>/...`.
-fn is_actor_file(target: &[String], actor: &str) -> bool {
-    Target::of(&target[..target.len() - 1]).and_then(|t| t.actor()).is_some_and(|name| name == actor)
-}
 
 /// One file of the preview (`voices.preview` in the JSON of `--json`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -98,7 +48,7 @@ pub fn entries(jobs: &IndexMap<Dir, Job>, plan: &Plan, order: &LoadOrder, cache:
 }
 
 /// The speaker of a file for the user: the name and the ID of a character, or the race and sex of the directory.
-fn speaker_name(info: &Info, target: &[String], order: &LoadOrder) -> String {
+pub(super) fn speaker_name(info: &Info, target: &[String], order: &LoadOrder) -> String {
     let directory = &target[..target.len() - 1];
     if let Some(npc) = speaker(info, directory, order) {
         return if npc.name.is_empty() { npc.actor.clone() } else { format!("{} ({})", npc.name, npc.actor) };
@@ -239,54 +189,12 @@ th, td {{ border-bottom: 1px solid gray; padding: 0.5em; text-align: left; verti
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_fixtures::{cfg, line, names, order};
-    use super::super::{VoiceIndex, dir as target, plan};
+    use super::super::dir as target;
+    use super::super::test_fixtures::{line, names, order};
     use super::*;
     use crate::testutil::{dir, names_in, touch};
     use rstest::rstest;
-    use std::collections::HashMap;
     use tempfile::TempDir;
-
-    /// Line 1 is for all Nords, line 2 only for the NPC a, line 3 for the creature rat, and line 4 has no speaker.
-    /// The NPC b has its own voice.
-    fn planned() -> (Plan, LoadOrder) {
-        let mut order = order(
-            vec![
-                line("1", &[("race", "nord")]),
-                line("2", &[("actor", "a")]),
-                line("3", &[("actor", "rat")]),
-                line("4", &[("actor", "nobody")]),
-            ],
-            &["rat"],
-        );
-        order.names = names();
-        let plan = plan(&order, &VoiceIndex::new(), &cfg("[actors]\nb = \"x\"\n"), &HashMap::new());
-        (plan, order)
-    }
-
-    #[rstest]
-    #[case::line(Filter::Line("1".into()), &["nord/f/b/1", "nord/m/1"])]
-    #[case::line_of_an_actor(Filter::Line("2".into()), &["nord/m/2"])]
-    #[case::actor_condition(Filter::Actor("a".into()), &["nord/m/2"])]
-    #[case::actor_directory_and_case(Filter::Actor("B".into()), &["nord/f/b/1"])]
-    #[case::creature(Filter::Actor("rat".into()), &["creature/rat/3"])]
-    fn a_filter_selects_the_files(#[case] filter: Filter, #[case] expected: &[&str]) {
-        let (mut plan, order) = planned();
-        filter.apply(&mut plan, &order).unwrap();
-        assert_eq!(super::super::test_fixtures::targets(&plan), expected);
-    }
-
-    #[rstest]
-    #[case::unknown_line(Filter::Line("99".into()), "No dialogue line")]
-    #[case::line_without_file(Filter::Line("4".into()), "makes no file for the line 4")]
-    #[case::unknown_actor(Filter::Actor("x".into()), "No NPC or creature")]
-    #[case::empty_actor(Filter::Actor(String::new()), "No NPC or creature")]
-    #[case::actor_without_own_files(Filter::Actor("c".into()), "--line")]
-    fn a_filter_without_files_is_an_error(#[case] filter: Filter, #[case] expected: &str) {
-        let (mut plan, order) = planned();
-        let err = filter.apply(&mut plan, &order).unwrap_err().to_string();
-        assert!(err.contains(expected), "{err}");
-    }
 
     #[rstest]
     #[case::npc_of_the_line(&["nord", "m", "2"], "a", "a (a)")]
@@ -294,7 +202,8 @@ mod tests {
     #[case::group(&["dark elf", "f", "1"], "", "Dark Elf, female")]
     #[case::creature(&["creature", "rat", "3"], "rat", "rat")]
     fn the_speaker_is_a_name_or_a_group(#[case] path: &[&str], #[case] actor: &str, #[case] expected: &str) {
-        let (_, order) = planned();
+        let mut order = order(Vec::new(), &["rat"]);
+        order.names = names();
         assert_eq!(speaker_name(&line("1", &[("actor", actor)]), &target(path), &order), expected);
     }
 

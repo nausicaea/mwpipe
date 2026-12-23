@@ -4,8 +4,9 @@ Status: implemented, except the sections marked "Later". This note tells how the
 [voices guide](../voices-guide.md) tells how to use it. These records give the decisions:
 [ADR-0011](../adr/0011-voices-step.md) (the step), [ADR-0013](../adr/0013-voices-command.md) (the command),
 [ADR-0014](../adr/0014-voices-by-source.md) (one directory for each source),
-[ADR-0018](../adr/0018-voices-text-rules.md) (the spoken text) and
-[ADR-0019](../adr/0019-voices-peak-normalization.md) (the audio format).
+[ADR-0018](../adr/0018-voices-text-rules.md) (the spoken text),
+[ADR-0019](../adr/0019-voices-peak-normalization.md) (the audio format) and
+[ADR-0026](../adr/0026-voices-filters-and-forget.md) (the filters).
 
 ## Modules
 
@@ -25,6 +26,7 @@ The other files are in `src/voices/`:
 | `config.rs` | `voices.toml` and its defaults |
 | `records.rs` | The dialogue records, NPCs and creatures of the load order (with the reader `src/tes3.rs`) |
 | `plan.rs` | The plan: the speakers of each line, and the files to make |
+| `filter.rs` | The filters of `voices generate` and `voices preview` |
 | `jobs.rs` | The jobs: the voice, the text and the cache key of each file, and the reports |
 | `text.rs`, `english.rs`, `pronunciation.rs` | The spoken text, the rules only for English, and the dictionary |
 | `target.rs` | The meaning of a target directory: a creature, or an NPC |
@@ -140,7 +142,8 @@ Results for the design:
     selects a file by its path first, so a new file must replace the old VoV file at the same path. The step never
     writes a path that a voice pack supplies, except for a changed line. Each run computes the complete set of files
     again, and removes the files of the last run that are not in it. Thus, if a voice pack adds a line later, the next
-    run removes the generated file.
+    run removes the generated file. A run with filters calculates only the files of the filters, and does not change the
+    other files and their entries in the manifest.
 
 Race IDs come from the race records. Mods add races (for example Tamriel Rebuilt). The step stops before
 generation if a necessary race and sex combination has no voice in `voices.toml`. A `default` voice can

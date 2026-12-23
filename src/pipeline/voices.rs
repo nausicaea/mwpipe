@@ -13,6 +13,7 @@ use crate::voices::cache::Job;
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner};
 use crate::voices::config::{ORIGINAL, SKIP, VoiceConfig};
 use crate::voices::estimate::Rate;
+use crate::voices::filter::Filter;
 use crate::voices::output::{apply, output_dirs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::tts::{HttpTts, Keys, Tts};
@@ -65,15 +66,16 @@ impl Workspace {
         cloner: &dyn Cloner,
         consent: bool,
     ) -> Result<()> {
-        self.make_voices(reports, Some(Services { tts, cloner, consent }))
+        self.make_voices(reports, Some(Services { tts, cloner, consent }), &self.options.voices_filter)
     }
 
-    /// The voices step. `services: None`: make no new files, use only the files in the cache.
-    fn make_voices(&self, reports: &mut Reports, services: Option<Services>) -> Result<()> {
+    /// The voices step. `services: None`: make no new files, use only the files in the cache. The step makes and places
+    /// only the files of `filter`, and does not change the other files.
+    fn make_voices(&self, reports: &mut Reports, services: Option<Services>, filter: &Filter) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs = self.game_dirs(&cfg)?;
-        let inputs = self.voice_jobs(reports, &cfg, &data_dirs)?;
+        let inputs = self.voice_jobs(reports, &cfg, &data_dirs, filter)?;
         let rate_file = self.settings.state_dir.join(RATE);
         if self.settings.dry_run {
             if services.is_some() {
@@ -103,9 +105,13 @@ impl Workspace {
             }
             None => Vec::new(),
         };
-        let (placed, removed) = apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join(MANIFEST))?;
-        log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
-        report_result(inputs.jobs.len(), placed, &failed, services.is_none());
+        let manifest = self.settings.state_dir.join(MANIFEST);
+        let result = apply(&inputs.jobs, &inputs.cache, &out_dir, &manifest, !filter.is_empty())?;
+        log::info!("voices: {} files in {}, {} old files removed", result.placed, out_dir.display(), result.removed);
+        if !filter.is_empty() {
+            log::info!("voices: {} files outside the filters stay as they are", result.others);
+        }
+        report_result(inputs.jobs.len(), result.placed, &failed, services.is_none());
         // one data directory for each source, with the highest priority
         let data: Vec<PathBuf> = data_dirs.into_iter().chain(output_dirs(&out_dir)).collect();
         if cfg.data != data {
@@ -123,10 +129,17 @@ impl Workspace {
         Ok(data_dirs)
     }
 
-    /// Read the plugins of the load order and the references, and calculate the files to make. Stop if
+    /// Read the plugins of the load order and the references, and calculate the files to make for `filter`. Stop if
     /// voices.toml gives no voice for some files.
-    fn voice_jobs(&self, reports: &mut Reports, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Inputs> {
-        let scan = self.scan_voices(cfg, data_dirs)?;
+    fn voice_jobs(
+        &self,
+        reports: &mut Reports,
+        cfg: &OpenMWConfig,
+        data_dirs: &[PathBuf],
+        filter: &Filter,
+    ) -> Result<Inputs> {
+        let mut scan = self.scan_voices(cfg, data_dirs)?;
+        filter.apply(&mut scan.plan, &scan.order)?;
         let (jobs, removed) = scan.jobs(reports)?;
         voices::report(reports, &scan.plan, &jobs);
         voices::report_changed(reports, &scan.plan);
@@ -138,7 +151,8 @@ impl Workspace {
             );
         }
         let unused = voices::unused_dictionaries(&scan.vcfg, &jobs);
-        if !unused.is_empty() {
+        // with a filter, the speaker can have files outside the filter
+        if filter.is_empty() && !unused.is_empty() {
             log::warn!(
                 "voices: [pronunciation] of voices.toml has {}, but no file of this run is for this speaker. Use a race, \
                  \"race/sex\", \"creature\", or the ID of an actor that has a voice of its own",
@@ -328,6 +342,7 @@ mod tests {
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
     use crate::voices::cloning::tests::FakeCloner;
+    use crate::voices::filter::tests::filter;
     use crate::voices::records::tests::{cell, dial, info, npc, plugin, script};
     use crate::voices::tts::tests::FakeTts;
     use rstest::rstest;
@@ -534,6 +549,47 @@ mod tests {
         run(&s, &FakeTts::default()).unwrap();
         assert_eq!(output(&s), [("nord/m/3.mp3".to_string(), "New line.".to_string())]);
         assert_eq!(voice_data(&s), ["Mod.esp.voices"]);
+    }
+
+    /// Run the step with a filter. Return the log.
+    fn run_filter(s: &Settings, tts: &FakeTts, flags: &[(&str, &str)]) -> Vec<String> {
+        let options = Options { voices_filter: filter(flags), ..Options::default() };
+        let ws = Workspace::new(s.clone(), options).unwrap();
+        let (result, logs) = capture_logs(|| ws.voices_with(&mut no_reports(), tts, &FakeCloner::default(), true));
+        result.unwrap();
+        logs.into_iter().map(|(_, line)| line).collect()
+    }
+
+    #[rstest]
+    fn a_filter_makes_its_files_and_keeps_the_others(dir: TempDir) {
+        let mut s = setup(dir.path());
+        let tts = FakeTts::default();
+        run_filter(&s, &tts, &[("--plugin", "mod.esp")]);
+        assert_eq!(output(&s), [("nord/m/3.mp3".to_string(), "New line.".to_string())]);
+
+        // a different voice changes the keys of all files: the file outside the filter stays with its old audio
+        fs::write(s.config_dir.join("voices.toml"), CONFIG.replace("\"n\"", "\"other\"")).unwrap();
+        run_filter(&s, &tts, &[("--line", "2")]);
+        let calls: Vec<String> = tts.calls.lock().unwrap().iter().map(|(v, t)| format!("{v}: {t}")).collect();
+        assert_eq!(calls, ["n: New line.", "other: Goodbye."]);
+        assert_eq!(output(&s).len(), 2);
+        assert_eq!(voice_data(&s), ["Mod.esp.voices", "Morrowind.esm.voices"]);
+
+        // the dry run counts only the files of the filter
+        s.dry_run = true;
+        let logs = run_filter(&s, &tts, &[("--line", "3")]);
+        assert!(logs.iter().any(|l| l.ends_with("would make 1 texts (1 files)")), "{logs:?}");
+    }
+
+    /// The limit applies after the filter: line 3 is not a part of the sample.
+    #[rstest]
+    fn the_limit_applies_to_the_files_of_the_filter(dir: TempDir) {
+        let s = setup(dir.path());
+        fs::write(s.config_dir.join("voices.toml"), CONFIG.replace("[tts]", "limit = 1\n[tts]")).unwrap();
+        for line in ["2", "3"] {
+            run_filter(&s, &FakeTts::default(), &[("--line", line)]);
+        }
+        assert_eq!(output(&s).len(), 2);
     }
 
     #[rstest]

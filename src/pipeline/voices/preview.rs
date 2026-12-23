@@ -1,8 +1,9 @@
-//! `voices preview`: the files of one line or one character in the folder of the user (see `crate::voices::preview`).
+//! `voices preview`: the files that the filters select in the folder of the user (see `crate::voices::preview`).
 
 use crate::bail;
 use crate::util::{Reports, Result, check_writable};
-use crate::voices::preview::{Filter, check_folder, entries, report, write_folder};
+use crate::voices::filter::Filter;
+use crate::voices::preview::{check_folder, entries, report, write_folder};
 
 use super::{PROFILES, Services};
 use crate::pipeline::Workspace;
@@ -71,6 +72,7 @@ mod tests {
     use crate::testutil::{capture_reports, dir, names_in, touch};
     use crate::util::capture_logs;
     use crate::voices::cloning::tests::FakeCloner;
+    use crate::voices::filter::tests::filter;
     use crate::voices::tts::tests::FakeTts;
     use rstest::rstest;
     use std::fs;
@@ -84,7 +86,7 @@ mod tests {
     }
 
     fn line(id: &str) -> Filter {
-        Filter::Line(id.into())
+        filter(&[("--line", id)])
     }
 
     /// `setup`, with a voice of its own for the NPC a: its lines have files in nord/m/a.
@@ -96,7 +98,7 @@ mod tests {
 
     #[rstest]
     #[case::line(line("3"), &["0001-nord-m-3.mp3"], &["New line."])]
-    #[case::actor(Filter::Actor("A".into()), &["0001-nord-m-a-3.mp3"], &["New line."])]
+    #[case::actor(filter(&[("--actor", "A")]), &["0001-nord-m-a-3.mp3"], &["New line."])]
     fn makes_only_the_files_of_the_filter(
         dir: TempDir,
         #[case] filter: Filter,
@@ -104,7 +106,7 @@ mod tests {
         #[case] texts: &[&str],
     ) {
         // only an actor in [actors] has files of its own
-        let s = if matches!(filter, Filter::Actor(_)) { setup_actor(&dir) } else { setup(dir.path()) };
+        let s = if !filter.actors.is_empty() { setup_actor(&dir) } else { setup(dir.path()) };
         let cfg = fs::read(&s.openmw_cfg).unwrap();
         let tts = FakeTts::default();
         preview(&s, &filter, &tts, false).0.unwrap();

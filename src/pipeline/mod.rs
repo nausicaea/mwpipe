@@ -38,6 +38,7 @@ use crate::openmw_cfg::OpenMWConfig;
 use crate::settings::Settings;
 use crate::tools::{Runner, SystemRunner};
 use crate::util::{Reports, Result, load_json, load_json_or_default, save_json};
+use crate::voices::filter::Filter;
 
 pub use plugins::plugins_by_name;
 
@@ -188,6 +189,7 @@ pub struct Options {
     pub enlightened_flames: bool,
     pub plugins_only: bool, // keep only plugin files of installed mods (build-collection's private copy)
     pub show_options: bool, // log the FOMOD options and data folders each archive offers
+    pub voices_filter: Filter, // the files that the voices step makes
 }
 
 impl Default for Options {
@@ -201,6 +203,7 @@ impl Default for Options {
             enlightened_flames: false,
             plugins_only: false,
             show_options: false,
+            voices_filter: Filter::default(),
         }
     }
 }
