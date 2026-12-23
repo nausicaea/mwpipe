@@ -43,4 +43,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0023](0023-audio-cpp-as-default-tts-server.md) | Give an optional TTS server (audio.cpp) in `compose.yaml` | Accepted |
 | [0024](0024-audio-cpp-on-a-rented-gpu.md) | Run audio.cpp on a rented GPU behind a small access check | Accepted |
 | [0025](0025-silence-after-the-reference.md) | Add silence at the end of each reference clip | Accepted |
-| [0026](0026-voices-filters-and-forget.md) | Use the same filters for voices generate, preview and forget | Accepted |
+| [0026](0026-voices-filters-and-forget.md) | Use the same filters for voices generate, preview, normalize and forget | Accepted |
