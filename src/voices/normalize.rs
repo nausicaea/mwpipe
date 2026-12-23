@@ -1,5 +1,5 @@
-//! `voices normalize`: change the files that are in the cache as `audio::encode_line` changes the new files: remove an
-//! unwanted sound at the start (ADR-0025), and set the peak (ADR-0019). This command does not use the TTS server.
+//! `voices normalize`: change the files that are in the cache as `audio::encode_line` changes the new files: remove the
+//! breaths (ADR-0025), and set the peak (ADR-0019). This command does not use the TTS server.
 
 use std::collections::HashSet;
 use std::fs;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::util::{Context, Result, file_name, sorted_dir, write_atomic};
 
-use super::audio::{self, cut_unwanted_start, decode_line, encode_at_peak, needs_gain};
+use super::audio::{self, decode_line, encode_at_peak, needs_gain, remove_breaths};
 use super::cache::is_cache_name;
 
 /// The result of `normalize_cache`.
@@ -17,8 +17,8 @@ use super::cache::is_cache_name;
 pub struct Normalized {
     /// The cache keys of the changed files (or, with `dry_run`, the files that need a change).
     pub changed: HashSet<String>,
-    /// The number of the changed files that had an unwanted sound at the start.
-    pub cut: usize,
+    /// The number of the changed files that had breaths.
+    pub with_breaths: usize,
     /// The number of files that need no change.
     pub kept: usize,
     /// The files that the command cannot decode or write: (file name, error). They stay as they are.
@@ -27,21 +27,21 @@ pub struct Normalized {
 
 /// What `normalize_file` did with one file.
 enum Outcome {
-    Changed { cut: bool },
+    Changed { had_breaths: bool },
     Kept,
 }
 
-/// Remove an unwanted sound at the start of one cache file, and set its peak, if the file needs it.
+/// Remove the breaths of one cache file, and set its peak, if the file needs it.
 fn normalize_file(path: &Path, dry_run: bool) -> Result<Outcome> {
     let mut pcm = decode_line(&fs::read(path).ctx(path)?)?;
-    let cut = cut_unwanted_start(&mut pcm).is_some();
-    if !cut && !needs_gain(audio::peak(&pcm.samples)) {
+    let had_breaths = remove_breaths(&mut pcm) > 0;
+    if !had_breaths && !needs_gain(audio::peak(&pcm.samples)) {
         return Ok(Outcome::Kept);
     }
     if !dry_run {
         write_atomic(path, &encode_at_peak(pcm)?)?;
     }
-    Ok(Outcome::Changed { cut })
+    Ok(Outcome::Changed { had_breaths })
 }
 
 /// Change each file in `cache` that needs it (`normalize_file`), with one thread for each CPU. The other files stay
@@ -63,8 +63,8 @@ pub fn normalize_cache(cache: &Path, dry_run: bool) -> Result<Normalized> {
                     let outcome = normalize_file(path, dry_run);
                     let mut result = result.lock().unwrap();
                     match outcome {
-                        Ok(Outcome::Changed { cut }) => {
-                            result.cut += usize::from(cut);
+                        Ok(Outcome::Changed { had_breaths }) => {
+                            result.with_breaths += usize::from(had_breaths);
                             result.changed.insert(name.trim_end_matches(".mp3").to_string());
                         }
                         Ok(Outcome::Kept) => result.kept += 1,
@@ -130,15 +130,15 @@ mod tests {
         }
     }
 
-    /// A file with the correct peak and an unwanted sound at the start becomes shorter, one time.
+    /// A file with the correct peak and a breath at the start becomes shorter, one time.
     #[rstest]
-    fn normalize_cache_removes_an_unwanted_start(dir: TempDir) {
+    fn normalize_cache_removes_the_breaths(dir: TempDir) {
         let path = dir.path().join(format!("{}.mp3", key('a')));
         let source = parts(24_000, &[(0.2, 0.02), (0.4, 0.0), (1.0, 0.891)]);
         touch(&path, &encode_mp3(&source).unwrap());
         for (dry_run, changed) in [(true, 1), (false, 1), (false, 0)] {
             let result = normalize_cache(dir.path(), dry_run).unwrap();
-            assert_eq!((result.changed.len(), result.cut), (changed, changed), "dry_run {dry_run}");
+            assert_eq!((result.changed.len(), result.with_breaths), (changed, changed), "dry_run {dry_run}");
         }
         let seconds = decode_mp3(&fs::read(&path).unwrap()).unwrap().seconds();
         assert!((1.0..1.3).contains(&seconds), "{seconds}");

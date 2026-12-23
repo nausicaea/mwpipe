@@ -42,4 +42,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0022](0022-test-the-voice-designer-with-node.md) | Keep the voice designer in one HTML file, and test it with Node.js | Accepted |
 | [0023](0023-audio-cpp-as-default-tts-server.md) | Give an optional TTS server (audio.cpp) in `compose.yaml` | Accepted |
 | [0024](0024-audio-cpp-on-a-rented-gpu.md) | Run audio.cpp on a rented GPU behind a small access check | Proposed |
-| [0025](0025-remove-a-sound-before-the-speech.md) | Remove a short, quiet sound before the speech of a generated line | Proposed |
+| [0025](0025-remove-the-breaths.md) | Remove the breaths before the speech from the generated lines | Proposed |

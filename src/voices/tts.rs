@@ -24,8 +24,8 @@ const ATTEMPTS: u32 = 3;
 pub trait Tts: Sync {
     /// The audio of one line from one server, as MP3 (the file of the cache).
     fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>>;
-    /// The number of lines from which `speak` removed an unwanted sound at the start, since the last call.
-    fn take_cut(&self) -> usize {
+    /// The number of lines from which `speak` removed breaths, since the last call.
+    fn take_with_breaths(&self) -> usize {
         0
     }
     /// An error if the server does not answer.
@@ -55,8 +55,8 @@ pub struct HttpTts<H: Http + Sync = UreqHttp> {
     sleep: fn(Duration),
     /// The servers that did not accept `response_format` "wav": the client asks them for MP3.
     mp3_only: Mutex<HashSet<String>>,
-    /// The number of lines with an unwanted sound at the start (`audio::cut_unwanted_start`) since `take_cut`.
-    cut: AtomicUsize,
+    /// The number of lines with breaths (`audio::remove_breaths`) since `take_with_breaths`.
+    with_breaths: AtomicUsize,
 }
 
 impl HttpTts {
@@ -67,7 +67,7 @@ impl HttpTts {
             keys,
             sleep: std::thread::sleep,
             mp3_only: Mutex::default(),
-            cut: AtomicUsize::new(0),
+            with_breaths: AtomicUsize::new(0),
         }
     }
 }
@@ -175,16 +175,16 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
             Attempt::Done(result) => result?,
             Attempt::Rejected(err) | Attempt::Retry(err) => return Err(err),
         };
-        let (mp3, cut) = audio::encode_line(&answer)?;
-        if let Some(seconds) = cut {
-            self.cut.fetch_add(1, Ordering::Relaxed);
-            log::debug!("voices: removed {seconds:.2} s at the start of the line of {}: {text:?}", server.name);
+        let (mp3, breaths) = audio::encode_line(&answer)?;
+        if breaths > 0 {
+            self.with_breaths.fetch_add(1, Ordering::Relaxed);
+            log::debug!("voices: removed {breaths} breaths from the line of {}: {text:?}", server.name);
         }
         Ok(mp3)
     }
 
-    fn take_cut(&self) -> usize {
-        self.cut.swap(0, Ordering::Relaxed)
+    fn take_with_breaths(&self) -> usize {
+        self.with_breaths.swap(0, Ordering::Relaxed)
     }
 
     fn check(&self, server: &Server) -> Result<()> {
@@ -220,8 +220,8 @@ pub(crate) mod tests {
         pub servers: Mutex<Vec<String>>,
         /// The servers that do not answer.
         pub down: std::collections::HashSet<String>,
-        /// The answer of `take_cut`.
-        pub cut: usize,
+        /// The answer of `take_with_breaths`.
+        pub with_breaths: usize,
     }
 
     impl Tts for FakeTts {
@@ -244,8 +244,8 @@ pub(crate) mod tests {
             Ok(text.as_bytes().to_vec())
         }
 
-        fn take_cut(&self) -> usize {
-            self.cut
+        fn take_with_breaths(&self) -> usize {
+            self.with_breaths
         }
 
         fn check(&self, server: &Server) -> Result<()> {
@@ -304,7 +304,7 @@ pub(crate) mod tests {
     }
 
     fn fake_tts(http: FakeHttp, keys: Keys) -> HttpTts<FakeHttp> {
-        HttpTts { http, keys, sleep: |_| {}, mp3_only: Mutex::default(), cut: AtomicUsize::new(0) }
+        HttpTts { http, keys, sleep: |_| {}, mp3_only: Mutex::default(), with_breaths: AtomicUsize::new(0) }
     }
 
     /// The WAV answer of a server: 0.2 s of a quiet tone at 24 kHz.
@@ -353,14 +353,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn speak_removes_an_unwanted_start() {
+    fn speak_removes_the_breaths() {
         let source = audio::tests::parts(24_000, &[(0.2, 0.02), (0.4, 0.0), (1.0, 0.4)]);
         let tts = http_tts(Some((200, &audio::wav(&source))), None);
         let (mp3, logs) = crate::util::capture_logs(|| tts.speak(&cfg().tts, &first(), &Speaker::named("v"), "Hello."));
         let seconds = audio::decode_mp3(&mp3.unwrap()).unwrap().seconds();
         assert!((1.0..1.3).contains(&seconds), "{seconds}");
-        assert!(logs.iter().any(|(_, line)| line.contains("removed 0.50 s") && line.contains("Hello.")), "{logs:?}");
-        assert_eq!((tts.take_cut(), tts.take_cut()), (1, 0));
+        assert!(logs.iter().any(|(_, line)| line.contains("removed 1 breaths") && line.contains("Hello.")), "{logs:?}");
+        assert_eq!((tts.take_with_breaths(), tts.take_with_breaths()), (1, 0));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::voices::transfer::{self, STDIO};
 use super::{MANIFEST, PROFILES};
 
 impl Workspace {
-    /// Remove an unwanted sound at the start of the files in the cache, set their peak to −1 dBFS, and copy the
+    /// Remove the breaths from the files in the cache, set their peak to −1 dBFS, and copy the
     /// changed files to the voices directory again (`voices normalize`, ADR-0019 and ADR-0025). This command does not
     /// use a TTS service.
     pub fn normalize_voices(&self) -> Result<()> {
@@ -30,10 +30,10 @@ impl Workspace {
                 result.failed.len()
             );
         }
-        let (changed, cut, kept) = (result.changed.len(), result.cut, result.kept);
+        let (changed, with_breaths, kept) = (result.changed.len(), result.with_breaths, result.kept);
         if dry_run {
             log::info!(
-                "[dry-run] voices: would normalize {changed} files ({cut} with an unwanted sound at the start), {kept} \
+                "[dry-run] voices: would normalize {changed} files ({with_breaths} with breaths), {kept} \
                  files need no change"
             );
             return Ok(());
@@ -41,7 +41,7 @@ impl Workspace {
         let out_dir = self.settings.voices_dir();
         let copied = copy_again(&cache, &out_dir, &self.settings.state_dir.join(MANIFEST), &result.changed)?;
         log::info!(
-            "voices: normalized {changed} files in the cache ({cut} with an unwanted sound at the start), {kept} files \
+            "voices: normalized {changed} files in the cache ({with_breaths} with breaths), {kept} files \
              need no change, {copied} files copied again to {}",
             out_dir.display()
         );

@@ -333,11 +333,11 @@ pub fn run_jobs(
     samples.extend(more);
     let servers = backends.iter().map(|b| b.server.name.clone()).collect();
     let rate = Rate::measure(&samples, start.elapsed().as_secs_f64(), &cfg.tts.model, servers);
-    let cut = tts.take_cut();
-    if cut > 0 {
+    let with_breaths = tts.take_with_breaths();
+    if with_breaths > 0 {
         log::info!(
-            "voices: removed a short, quiet sound before the speech from {cut} texts. With --verbose, the log shows \
-             these texts."
+            "voices: removed breaths (short, quiet sounds before the speech) from {with_breaths} texts. With --verbose, \
+             the log shows these texts."
         );
     }
     let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
@@ -380,12 +380,16 @@ mod tests {
     }
 
     #[rstest]
-    fn the_log_shows_the_number_of_removed_sounds(dir: TempDir, #[values(0, 2)] cut: usize) {
-        let tts = FakeTts { cut, ..FakeTts::default() };
+    fn the_log_shows_the_number_of_texts_with_breaths(dir: TempDir, #[values(0, 2)] with_breaths: usize) {
+        let tts = FakeTts { with_breaths, ..FakeTts::default() };
         let list = jobs(&[job("1", "a")]);
         let (result, logs) = crate::util::capture_logs(|| run_jobs(&list, &cfg(), dir.path(), &tts, &one()));
         result.unwrap();
-        assert_eq!(logs.iter().any(|(_, line)| line.contains("before the speech from 2 texts")), cut == 2, "{logs:?}");
+        assert_eq!(
+            logs.iter().any(|(_, line)| line.contains("the speech) from 2 texts")),
+            with_breaths == 2,
+            "{logs:?}"
+        );
     }
 
     /// Two servers: "tts" (the first server of `cfg`) and "b". Each server has its own profile of the voice "v".
