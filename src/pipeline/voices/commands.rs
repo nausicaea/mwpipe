@@ -9,6 +9,7 @@ use crate::bail;
 use crate::pipeline::Workspace;
 use crate::util::{Context, Reports, Result};
 use crate::voices::cloning::HttpCloner;
+use crate::voices::filter::Filter;
 use crate::voices::normalize::normalize_cache;
 use crate::voices::output::copy_again;
 use crate::voices::transfer::{self, STDIO};
@@ -120,7 +121,7 @@ impl Workspace {
                 config.display()
             );
         }
-        self.make_voices(reports, None)
+        self.make_voices(reports, None, &Filter::default())
     }
 }
 

@@ -36,6 +36,10 @@ pub struct TtsConfig {
     /// Seconds for one line.
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    /// More JSON fields of each speech request, for example the seed. In each text, also in a table or a list,
+    /// `RANDOM_SEED` is a new random number for each request.
+    #[serde(default)]
+    pub fields: BTreeMap<String, serde_json::Value>,
     /// `[[tts.servers]]`: the other servers.
     #[serde(default, rename = "servers")]
     more: Vec<ServerEntry>,
@@ -43,6 +47,11 @@ pub struct TtsConfig {
     #[serde(skip)]
     pub servers: Vec<Server>,
 }
+
+/// The placeholder for a random number in `[tts.fields]`.
+pub const RANDOM_SEED: &str = "{random_seed}";
+/// The fields of the speech request that `[tts.fields]` cannot set: mwpipe or another setting sets them.
+const REQUEST_FIELDS: [&str; 5] = ["model", "voice", "input", "response_format", "language"];
 
 /// An entry of `[[tts.servers]]`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -357,6 +366,16 @@ impl VoiceConfig {
                 "method = \"inline\" in [cloning] needs [cloning.fields], for example ref_audio = \"{{audio_base64}}\""
             );
         }
+        for field in cfg.tts.fields.keys() {
+            if REQUEST_FIELDS.contains(&field.as_str()) {
+                bail!(
+                    "[tts.fields] must not have {field}: mwpipe sets this field of the request (see [tts] and [voices])"
+                );
+            }
+            if cloning.method == Method::Inline && cloning.fields.contains_key(field) {
+                bail!("[tts.fields] and [cloning.fields] both have {field}. Set it only in one of them");
+            }
+        }
         cfg.cloning.references = std::mem::take(&mut cfg.cloning.references)
             .into_iter()
             .map(|(name, files)| (name.to_lowercase(), files.iter().map(|f| sound_path(f)).collect()))
@@ -544,6 +563,23 @@ mod tests {
         assert_eq!(skip.all(), all);
         for key in ["name", "rank", "class"] {
             assert_eq!(skip.listed(key), listed.contains(&key), "{key}");
+        }
+    }
+
+    #[rstest]
+    #[case::seed("params = { seed = \"{random_seed}\" }", None)]
+    #[case::field_of_mwpipe("voice = \"x\"", Some("must not have voice"))]
+    #[case::language("language = \"en\"", Some("must not have language"))]
+    #[case::field_of_the_clip("ref_text = \"x\"", Some("both have ref_text"))]
+    fn tts_fields_must_not_replace_other_fields(#[case] fields: &str, #[case] expected: Option<&str>) {
+        let text = format!(
+            "[tts]\nendpoint = \"http://tts\"\n[tts.fields]\n{fields}\n\
+             [cloning]\nmethod = \"inline\"\n[cloning.fields]\nref_text = \"{{text}}\"\n"
+        );
+        match (VoiceConfig::parse(&text), expected) {
+            (Ok(cfg), None) => assert_eq!(cfg.tts.fields.len(), 1),
+            (Err(err), Some(expected)) => assert!(err.to_string().contains(expected), "{err}"),
+            (result, _) => panic!("{result:?}"),
         }
     }
 

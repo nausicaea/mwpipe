@@ -22,6 +22,11 @@ timeout = 300            # seconds for one line
 # An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
 # Never put it in this file.
 
+# More fields of each speech request. {random_seed} is a new random number for each request. LocalAI always makes the
+# same audio for the same text without it. audio.cpp does not need it.
+# [tts.fields]
+# params = { seed = "{random_seed}" }
+
 # More servers with the same model: they share the lines (a fast server makes more). With keys, write one
 # line "name=key" for each server in secrets/tts_api_key. The name is `name`, or the host of the endpoint. A
 # line without a name is the key of the first server ([tts]).

@@ -1,7 +1,7 @@
 //! The voices step: generate Voices of Vvardenfell files for the lines that have none (see `crate::voices`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
@@ -13,6 +13,7 @@ use crate::voices::cache::Job;
 use crate::voices::cloning::{self, CONSENT_VAR, Cloner, HttpCloner};
 use crate::voices::config::{ORIGINAL, SKIP, VoiceConfig};
 use crate::voices::estimate::Rate;
+use crate::voices::filter::Filter;
 use crate::voices::output::{apply, output_dirs};
 use crate::voices::records::{LoadOrder, read_load_order};
 use crate::voices::tts::{HttpTts, Keys, Tts};
@@ -22,10 +23,12 @@ use super::Workspace;
 use super::plugins::{archive_files, plugins_by_name};
 
 mod commands;
+mod forget;
 mod generation;
 mod preview;
 mod references;
 
+pub use forget::ForgetOptions;
 use generation::{Inputs, Services};
 use references::{References, references};
 
@@ -34,6 +37,10 @@ use references::{References, references};
 const PROFILES: &str = "voice-profiles.json";
 const MANIFEST: &str = "voices.json";
 const RATE: &str = "voices-rate.json";
+
+/// Why a filter that selects files can have no file to make.
+const NO_FILES: &str = "voices.toml gives no voice for these lines ('skip', or no voice for the creature), 'skip_macros' \
+     skips their texts, or the texts have no words (for example only a stage direction in brackets).";
 
 impl Workspace {
     pub fn voices(&self, reports: &mut Reports) -> Result<()> {
@@ -65,15 +72,16 @@ impl Workspace {
         cloner: &dyn Cloner,
         consent: bool,
     ) -> Result<()> {
-        self.make_voices(reports, Some(Services { tts, cloner, consent }))
+        self.make_voices(reports, Some(Services { tts, cloner, consent }), &self.options.voices_filter)
     }
 
-    /// The voices step. `services: None`: make no new files, use only the files in the cache.
-    fn make_voices(&self, reports: &mut Reports, services: Option<Services>) -> Result<()> {
-        let mut cfg = self.load_cfg()?;
+    /// The voices step. `services: None`: make no new files, use only the files in the cache. The step makes and places
+    /// only the files of `filter`, and does not change the other files.
+    fn make_voices(&self, reports: &mut Reports, services: Option<Services>, filter: &Filter) -> Result<()> {
+        let cfg = self.load_cfg()?;
         let out_dir = self.settings.voices_dir();
         let data_dirs = self.game_dirs(&cfg)?;
-        let inputs = self.voice_jobs(reports, &cfg, &data_dirs)?;
+        let inputs = self.voice_jobs(reports, &cfg, &data_dirs, filter)?;
         let rate_file = self.settings.state_dir.join(RATE);
         if self.settings.dry_run {
             if services.is_some() {
@@ -103,11 +111,27 @@ impl Workspace {
             }
             None => Vec::new(),
         };
-        let (placed, removed) = apply(&inputs.jobs, &inputs.cache, &out_dir, &self.settings.state_dir.join(MANIFEST))?;
-        log::info!("voices: {placed} files in {}, {removed} old files removed", out_dir.display());
-        report_result(inputs.jobs.len(), placed, &failed, services.is_none());
-        // one data directory for each source, with the highest priority
-        let data: Vec<PathBuf> = data_dirs.into_iter().chain(output_dirs(&out_dir)).collect();
+        let manifest = self.settings.state_dir.join(MANIFEST);
+        let result = apply(&inputs.jobs, &inputs.cache, &out_dir, &manifest, !filter.is_empty())?;
+        log::info!("voices: {} files in {}, {} old files removed", result.placed, out_dir.display(), result.removed);
+        if !filter.is_empty() {
+            log::info!("voices: {} files outside the filters stay as they are", result.others);
+        }
+        if result.kept > 0 {
+            log::info!(
+                "voices: {} files keep the audio that 'voices forget' removed from the cache, because there is no new \
+                 audio",
+                result.kept
+            );
+        }
+        report_result(inputs.jobs.len(), result.placed, &failed, services.is_none());
+        self.save_voice_data(cfg, data_dirs)
+    }
+
+    /// Set the data directories in openmw.cfg: `data_dirs`, then one for each source with voice files (the highest
+    /// priority).
+    fn save_voice_data(&self, mut cfg: OpenMWConfig, data_dirs: Vec<PathBuf>) -> Result<()> {
+        let data: Vec<PathBuf> = data_dirs.into_iter().chain(output_dirs(&self.settings.voices_dir())).collect();
         if cfg.data != data {
             cfg.data = data;
             self.save_cfg(&cfg)?;
@@ -123,10 +147,17 @@ impl Workspace {
         Ok(data_dirs)
     }
 
-    /// Read the plugins of the load order and the references, and calculate the files to make. Stop if
+    /// Read the plugins of the load order and the references, and calculate the files to make for `filter`. Stop if
     /// voices.toml gives no voice for some files.
-    fn voice_jobs(&self, reports: &mut Reports, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Inputs> {
-        let scan = self.scan_voices(cfg, data_dirs)?;
+    fn voice_jobs(
+        &self,
+        reports: &mut Reports,
+        cfg: &OpenMWConfig,
+        data_dirs: &[PathBuf],
+        filter: &Filter,
+    ) -> Result<Inputs> {
+        let mut scan = self.scan_voices(cfg, data_dirs)?;
+        filter.apply(&mut scan.plan, &scan.order)?;
         let (jobs, removed) = scan.jobs(reports)?;
         voices::report(reports, &scan.plan, &jobs);
         voices::report_changed(reports, &scan.plan);
@@ -138,7 +169,8 @@ impl Workspace {
             );
         }
         let unused = voices::unused_dictionaries(&scan.vcfg, &jobs);
-        if !unused.is_empty() {
+        // with a filter, the speaker can have files outside the filter
+        if filter.is_empty() && !unused.is_empty() {
             log::warn!(
                 "voices: [pronunciation] of voices.toml has {}, but no file of this run is for this speaker. Use a race, \
                  \"race/sex\", \"creature\", or the ID of an actor that has a voice of its own",
@@ -150,13 +182,17 @@ impl Workspace {
 
     /// Read the plugins of the load order and the references, and calculate the plan.
     fn scan_voices(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Scan> {
-        let mut vcfg = VoiceConfig::load(&self.settings.voices_config())?;
+        self.scan_with(cfg, data_dirs, VoiceConfig::load(&self.settings.voices_config())?)
+    }
+
+    /// `scan_voices` with the settings `vcfg`.
+    fn scan_with(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf], mut vcfg: VoiceConfig) -> Result<Scan> {
         let available = plugins_by_name(data_dirs);
         let plugins: Vec<PathBuf> = cfg
             .content
             .iter()
             .filter_map(|c| available.get(&c.to_lowercase()))
-            .filter(|p| matches!(ext_lower(p).as_str(), "esm" | "esp" | "omwaddon" | "omwgame"))
+            .filter(|p| has_lines(p))
             .cloned()
             .collect();
         let archives = archive_files(&cfg.archives, data_dirs);
@@ -169,8 +205,9 @@ impl Workspace {
         let cloned = references.cloned_voices();
         let base =
             if vcfg.lines.regenerate_changed { voices::base_texts(&available, &cfg.content)? } else { HashMap::new() };
-        let plan = voices::plan(&order, &voices::voice_index(data_dirs, &archives), &vcfg, &base);
-        Ok(Scan { vcfg, references, cloned, order, plan })
+        let index = voices::voice_index(data_dirs, &archives);
+        let plan = voices::plan(&order, &index, &vcfg, &base);
+        Ok(Scan { vcfg, references, cloned, order, index, base, plan })
     }
 
     /// The jobs of a scan, with the settings and the references that make them.
@@ -186,7 +223,16 @@ struct Scan {
     /// The voices of the references.
     cloned: voices::ClonedVoices,
     order: LoadOrder,
+    /// The voice files that the user has.
+    index: voices::VoiceIndex,
+    /// The texts of the base game (empty without `regenerate_changed`).
+    base: HashMap<String, String>,
     plan: voices::Plan,
+}
+
+/// Return true if a plugin can have dialogue lines, from its extension.
+fn has_lines(plugin: &Path) -> bool {
+    matches!(ext_lower(plugin).as_str(), "esm" | "esp" | "omwaddon" | "omwgame")
 }
 
 impl Scan {
@@ -259,7 +305,7 @@ fn report_result(jobs: usize, placed: usize, failed: &[String], offline: bool) {
     if !failed.is_empty() {
         // one text can be the audio of many files: count the files, not the texts
         log::warn!(
-            "voices: {} files have no audio, because {} texts failed. Run the step again to try them again.",
+            "voices: {} files have no new audio, because {} texts failed. Run the step again to try them again.",
             jobs - placed,
             failed.len()
         );
@@ -328,11 +374,11 @@ mod tests {
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
     use crate::voices::cloning::tests::FakeCloner;
+    use crate::voices::filter::tests::filter;
     use crate::voices::records::tests::{cell, dial, info, npc, plugin, script};
     use crate::voices::tts::tests::FakeTts;
     use rstest::rstest;
     use std::fs;
-    use std::path::Path;
     use tempfile::TempDir;
 
     /// The tests make all lines, not only the greetings of the defaults.
@@ -534,6 +580,47 @@ mod tests {
         run(&s, &FakeTts::default()).unwrap();
         assert_eq!(output(&s), [("nord/m/3.mp3".to_string(), "New line.".to_string())]);
         assert_eq!(voice_data(&s), ["Mod.esp.voices"]);
+    }
+
+    /// Run the step with a filter. Return the log.
+    fn run_filter(s: &Settings, tts: &FakeTts, flags: &[(&str, &str)]) -> Vec<String> {
+        let options = Options { voices_filter: filter(flags), ..Options::default() };
+        let ws = Workspace::new(s.clone(), options).unwrap();
+        let (result, logs) = capture_logs(|| ws.voices_with(&mut no_reports(), tts, &FakeCloner::default(), true));
+        result.unwrap();
+        logs.into_iter().map(|(_, line)| line).collect()
+    }
+
+    #[rstest]
+    fn a_filter_makes_its_files_and_keeps_the_others(dir: TempDir) {
+        let mut s = setup(dir.path());
+        let tts = FakeTts::default();
+        run_filter(&s, &tts, &[("--plugin", "mod.esp")]);
+        assert_eq!(output(&s), [("nord/m/3.mp3".to_string(), "New line.".to_string())]);
+
+        // a different voice changes the keys of all files: the file outside the filter stays with its old audio
+        fs::write(s.config_dir.join("voices.toml"), CONFIG.replace("\"n\"", "\"other\"")).unwrap();
+        run_filter(&s, &tts, &[("--line", "2")]);
+        let calls: Vec<String> = tts.calls.lock().unwrap().iter().map(|(v, t)| format!("{v}: {t}")).collect();
+        assert_eq!(calls, ["n: New line.", "other: Goodbye."]);
+        assert_eq!(output(&s).len(), 2);
+        assert_eq!(voice_data(&s), ["Mod.esp.voices", "Morrowind.esm.voices"]);
+
+        // the dry run counts only the files of the filter
+        s.dry_run = true;
+        let logs = run_filter(&s, &tts, &[("--line", "3")]);
+        assert!(logs.iter().any(|l| l.ends_with("would make 1 texts (1 files)")), "{logs:?}");
+    }
+
+    /// The limit applies after the filter: line 3 is not a part of the sample.
+    #[rstest]
+    fn the_limit_applies_to_the_files_of_the_filter(dir: TempDir) {
+        let s = setup(dir.path());
+        fs::write(s.config_dir.join("voices.toml"), CONFIG.replace("[tts]", "limit = 1\n[tts]")).unwrap();
+        for line in ["2", "3"] {
+            run_filter(&s, &FakeTts::default(), &[("--line", line)]);
+        }
+        assert_eq!(output(&s).len(), 2);
     }
 
     #[rstest]
@@ -959,7 +1046,7 @@ mod tests {
 
     #[rstest]
     #[case::all_placed(3, &[], false, None)]
-    #[case::failed_texts(1, &["a"], false, Some("voices: 2 files have no audio, because 1 texts failed."))]
+    #[case::failed_texts(1, &["a"], false, Some("voices: 2 files have no new audio, because 1 texts failed."))]
     #[case::import_without_audio(1, &[], true, Some("voices: 2 files have no audio in the cache."))]
     #[case::import_with_all_audio(3, &[], true, None)]
     fn the_result_warns_about_files_without_audio(

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Context, Result, load_json, save_json, write_atomic};
+use crate::util::{Context, Result, load_json, map_texts, save_json, write_atomic};
 
 use super::{Cloner, Reference, Speaker};
 use crate::voices::config::{Method, Server, VoiceConfig};
@@ -294,16 +294,6 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex.lock().map_err(|_| crate::util::Error::new("lock failed"))
 }
 
-/// `fill` for each text in a JSON value. The keys and the other values stay the same.
-fn fill_value(value: &Value, reference: &Reference) -> Value {
-    match value {
-        Value::String(text) => Value::String(fill(text, reference)),
-        Value::Array(list) => list.iter().map(|v| fill_value(v, reference)).collect(),
-        Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), fill_value(v, reference))).collect(),
-        other => other.clone(),
-    }
-}
-
 /// The start of an error answer, for a message.
 fn answer(body: &[u8]) -> String {
     String::from_utf8_lossy(body).chars().take(200).collect::<String>().trim().to_string()
@@ -329,7 +319,8 @@ impl<H: Http> Cloner for HttpCloner<H> {
                 Ok(Speaker::named(&fill(&cloning.voice, reference)))
             }
             Method::Inline => {
-                let fields = cloning.fields.iter().map(|(k, v)| (k.clone(), fill_value(v, reference))).collect();
+                let fill_all = |value| map_texts(value, &|text| fill(text, reference));
+                let fields = cloning.fields.iter().map(|(k, v)| (k.clone(), fill_all(v))).collect();
                 Ok(Speaker { voice: fill(&cloning.voice, reference), fields })
             }
         }

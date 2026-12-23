@@ -35,16 +35,16 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::downloads::DownloadCache;
 use crate::nexus::{Nexus, NexusClient, parse_collection_ref};
-use crate::pipeline::{ClientFactory, Options, Pipeline, SortMode, Step, Workspace, default_steps};
+use crate::pipeline::{ClientFactory, ForgetOptions, Options, Pipeline, SortMode, Step, Workspace, default_steps};
 use crate::publish::{BuildOptions, build_collection};
 use crate::settings::{PathOptions, Settings, read_api_key};
 use crate::tools::SystemRunner;
 use crate::util::{Context, Error, Reports, Result, file_stem, init_logging};
-use crate::voices::preview::Filter;
+use crate::voices::filter::Filter;
 
 const EPILOG: &str = "These environment variables are equivalent to the path flags: OPENMW_DATA_DIR, OPENMW_CONFIG_DIR, \
     OPENMW_CONFIG, MORROWIND_DATA_FILES, MODS_DIR, DOWNLOADS_DIR, GENERATED_DIR, MWPIPE_CACHE_DIR, MWPIPE_STATE_DIR, \
@@ -206,8 +206,9 @@ enum Command {
 /// The subcommands of `voices`.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum VoicesCommand {
-    /// make the files that are not in the cache, then put the files into GeneratedVoices/ (the default)
-    Generate,
+    /// make the files that are not in the cache, then put the files into GeneratedVoices/ (the default). With filters,
+    /// make only the files that they select, and do not change the other files
+    Generate(FilterArgs),
     /// write the files of the last 'voices generate' to a ZIP file, for 'voices import' on a computer without a
     /// TTS service
     Export {
@@ -225,34 +226,65 @@ enum VoicesCommand {
     /// copy the changed files to GeneratedVoices/ again. Use it one time for the files of mwpipe 1.19 and
     /// earlier. This command does not use a TTS service
     Normalize,
-    /// make the files of one line or one character, and write them with an index.html to the folder
+    /// make the files that the filters select (at least one filter), and write them with an index.html to the folder
     /// VOICE_PREVIEW_DIR (default: ./voice-preview). This command replaces the contents of the folder. It does not
     /// change GeneratedVoices/. The files stay in the cache for 'voices generate'. With --dry-run, it only shows
     /// the texts
-    Preview(PreviewArgs),
+    #[command(group = ArgGroup::new("filter").args(FILTERS).required(true).multiple(true))]
+    Preview(FilterArgs),
+    /// remove the audio of the files that the filters select from the cache, thus the next 'voices generate' makes it
+    /// again. The files stay in GeneratedVoices/ until then. With --dry-run, only show the files
+    #[command(group = ArgGroup::new("what").args(FILTERS).arg("unused").required(true).multiple(true))]
+    Forget(ForgetArgs),
     /// remove all LocalAI voice profiles that the key of mwpipe can see on the servers of [tts] in voices.toml,
     /// also the profiles that mwpipe did not make. The next 'voices generate' makes the profiles again
     PurgeProfiles,
 }
 
-/// The arguments of `voices preview`: one of them.
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-#[group(required = true, multiple = false)]
-struct PreviewArgs {
-    /// the info ID of a dialogue line: make all files of this line
-    #[arg(long, value_name = "INFO_ID")]
-    line: Option<String>,
-    /// the ID of an NPC or a creature: make the files that only this character uses
+/// The names of the arguments in `FilterArgs`.
+const FILTERS: [&str; 5] = ["race", "sex", "actor", "line", "plugin"];
+
+/// The filters of the voices commands (ADR-0026). The user can give each flag more than one time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+#[command(next_help_heading = "Filters (the same flag two times: OR; different flags: AND)")]
+struct FilterArgs {
+    /// a race ID, for example "dark elf": the files for its speakers, also the files of single characters
+    #[arg(long, value_name = "RACE_ID")]
+    race: Vec<String>,
+    /// m or f: the files for speakers of this sex, also the files of single characters
+    #[arg(long, value_name = "SEX", value_parser = ["m", "f"], ignore_case = true)]
+    sex: Vec<String>,
+    /// the ID of an NPC or a creature: the files that only this character uses
     #[arg(long, value_name = "ACTOR_ID")]
-    actor: Option<String>,
+    actor: Vec<String>,
+    /// the info ID of a dialogue line: all files of this line
+    #[arg(long, value_name = "INFO_ID")]
+    line: Vec<String>,
+    /// the file name of a plugin: the files of the lines that this plugin adds first
+    #[arg(long, value_name = "PLUGIN")]
+    plugin: Vec<String>,
 }
 
-impl PreviewArgs {
+/// The arguments of `voices forget`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+struct ForgetArgs {
+    /// remove the audio that the current voices.toml and load order do not use, and not the audio of a filter. The
+    /// values in [lines] do not matter. This also removes the audio of mods that are not in the load order now
+    #[arg(long, conflicts_with_all = FILTERS)]
+    unused: bool,
+    /// also remove the selected files from GeneratedVoices/: the game does not play them until the next 'voices generate'
+    #[arg(long, conflicts_with = "unused")]
+    uninstall: bool,
+    /// do not ask for a confirmation (the command asks before it removes audio that other files use, and with --unused)
+    #[arg(long)]
+    yes: bool,
+    #[command(flatten)]
+    filter: FilterArgs,
+}
+
+impl FilterArgs {
     fn filter(self) -> Filter {
-        match (self.line, self.actor) {
-            (Some(line), _) => Filter::Line(line),
-            (None, actor) => Filter::Actor(actor.unwrap_or_default()), // clap requires one of them
-        }
+        Filter { races: self.race, sexes: self.sex, actors: self.actor, lines: self.line, plugins: self.plugin }
     }
 }
 
@@ -417,8 +449,16 @@ fn run(cli: Cli, reports: &mut Reports) -> Result<()> {
             log::info!("{} duplicate(s) {}", merged.len(), if dry_run { "found" } else { "removed" });
             Ok(())
         }
-        Command::Voices { command: None | Some(VoicesCommand::Generate) } => {
-            Pipeline::new(settings, Options::default())?.run(&[Step::Voices], None, reports)
+        Command::Voices { command: command @ (None | Some(VoicesCommand::Generate(_))) } => {
+            let voices_filter = match command {
+                Some(VoicesCommand::Generate(args)) => args.filter(),
+                _ => Filter::default(),
+            };
+            Pipeline::new(settings, Options { voices_filter, ..Options::default() })?.run(
+                &[Step::Voices],
+                None,
+                reports,
+            )
         }
         Command::Voices { command: Some(VoicesCommand::Export { file }) } | Command::ExportVoices { file } => {
             Workspace::new(settings, Options::default())?.export_voices(&file)
@@ -428,6 +468,11 @@ fn run(cli: Cli, reports: &mut Reports) -> Result<()> {
         }
         Command::Voices { command: Some(VoicesCommand::Preview(args)) } => {
             Workspace::new(settings, Options::default())?.preview_voices(reports, &args.filter())
+        }
+        Command::Voices { command: Some(VoicesCommand::Forget(args)) } => {
+            let ForgetArgs { unused, uninstall, yes, filter } = args;
+            let options = ForgetOptions { filter: filter.filter(), unused, uninstall, yes };
+            Workspace::new(settings, Options::default())?.forget_voices(reports, &options)
         }
         Command::Voices { command: Some(VoicesCommand::PurgeProfiles) } => {
             Workspace::new(settings, Options::default())?.purge_voice_profiles()
@@ -586,7 +631,7 @@ mod tests {
 
     #[rstest]
     #[case::alone(&["voices"], None)]
-    #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate))]
+    #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate(FilterArgs::default())))]
     #[case::purge(&["--dry-run", "voices", "purge-profiles"], Some(VoicesCommand::PurgeProfiles))]
     #[case::normalize(&["--dry-run", "voices", "normalize"], Some(VoicesCommand::Normalize))]
     fn voices_generates_by_default(#[case] args: &[&str], #[case] expected: Option<VoicesCommand>) {
@@ -594,23 +639,36 @@ mod tests {
         assert_eq!(command, expected);
     }
 
+    /// The filters of `voices generate`, `voices preview` and `voices forget`. None: a usage error.
     #[rstest]
-    #[case::line(&["voices", "preview", "--line", "123"], Some(Filter::Line("123".into())))]
-    #[case::actor(&["--dry-run", "voices", "preview", "--actor", "fargoth"], Some(Filter::Actor("fargoth".into())))]
-    #[case::nothing(&["voices", "preview"], None)]
-    #[case::both(&["voices", "preview", "--line", "1", "--actor", "a"], None)]
-    fn voices_preview_takes_one_filter(#[case] args: &[&str], #[case] expected: Option<Filter>) {
-        let filter = match parse(args) {
-            Ok(Cli { command: Command::Voices { command: Some(VoicesCommand::Preview(args)) }, .. }) => {
-                Some(args.filter())
-            }
-            Ok(_) => panic!("not voices preview"),
+    #[case::line(&["preview", "--line", "123"], Some(&[("--line", "123")][..]))]
+    #[case::two_lines(&["preview", "--line", "1", "--line", "2"], Some(&[("--line", "1"), ("--line", "2")][..]))]
+    #[case::two_flags(&["preview", "--line", "1", "--actor", "a"], Some(&[("--line", "1"), ("--actor", "a")][..]))]
+    #[case::preview_needs_a_filter(&["preview"], None)]
+    #[case::generate_needs_none(&["generate"], Some(&[][..]))]
+    #[case::race_and_sex(&["generate", "--race", "dark elf", "--sex", "M"], Some(&[("--race", "dark elf"), ("--sex", "M")][..]))]
+    #[case::plugin(&["generate", "--plugin", "Mod.esp"], Some(&[("--plugin", "Mod.esp")][..]))]
+    #[case::forget(&["forget", "--actor", "a", "--uninstall", "--yes"], Some(&[("--actor", "a")][..]))]
+    #[case::forget_unused(&["forget", "--unused", "--yes"], Some(&[][..]))]
+    #[case::forget_needs_a_filter(&["forget", "--uninstall"], None)]
+    #[case::forget_unused_without_a_filter(&["forget", "--unused", "--line", "1"], None)]
+    #[case::forget_unused_without_uninstall(&["forget", "--unused", "--uninstall"], None)]
+    #[case::unknown_sex(&["generate", "--sex", "x"], None)]
+    #[case::export_has_none(&["export", "--line", "1", "-"], None)]
+    fn voices_commands_take_filters(#[case] args: &[&str], #[case] expected: Option<&[(&str, &str)]>) {
+        let filter = match parse(&[&["voices"], args].concat()) {
+            Ok(Cli { command: Command::Voices { command: Some(command) }, .. }) => match command {
+                VoicesCommand::Generate(args) | VoicesCommand::Preview(args) => Some(args.filter()),
+                VoicesCommand::Forget(args) => Some(args.filter.filter()),
+                _ => panic!("no filters"),
+            },
+            Ok(_) => panic!("not a voices command"),
             Err(err) => {
                 assert_eq!(err.exit_code(), 2);
                 None
             }
         };
-        assert_eq!(filter, expected);
+        assert_eq!(filter, expected.map(crate::voices::filter::tests::filter));
     }
 
     #[rstest]

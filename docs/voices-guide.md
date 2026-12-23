@@ -7,8 +7,10 @@ mwpipe distributes no audio and no voices: your own TTS server makes the files.
 | I want to | Read |
 | --- | --- |
 | Make voices the first time | [Requirements](#requirements), [Procedure: make the first voices](#procedure-make-the-first-voices) |
-| Listen to one line or one character | [Listen to one line or one character](#listen-to-one-line-or-one-character) |
-| Make fewer or other lines | [Select the lines](#select-the-lines) |
+| Listen to some lines or one character | [Listen to some files](#listen-to-some-files) |
+| Make one race, character or line in one run | [Filters](#filters) |
+| Make some audio again | [Make audio again](#make-audio-again) |
+| Make fewer or other lines in all runs | [Select the lines](#select-the-lines) |
 | Correct the words or the pronunciation | [Change the spoken text](#change-the-spoken-text) |
 | Start a TTS server | [The TTS server of `compose.yaml`](#the-tts-server-of-composeyaml) |
 | Know the time and the cost before a long run | [Estimate the time and the cost](#estimate-the-time-and-the-cost) |
@@ -109,7 +111,7 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
   container, `localhost` is the container itself. On Linux, the server must also accept connections from the Docker
   network, not only on `127.0.0.1`.
 - **LocalAI:** Install the model with `local-ai models install omnivoice-cpp-hq`. Then set `model = "omnivoice-cpp-hq"`
-  in `[tts]` and `method = "localai"` in `[cloning]`.
+  in `[tts]` and `method = "localai"` in `[cloning]`, and add the [random seed](#the-seed).
 - **audio.cpp outside Docker:** Start it with the options of [`docker/tts/start.sh`](../docker/tts/start.sh). Keep
   `model` and `[cloning]` of the example.
 - **Other servers:** See [How the server gets the clip](voices-cloning.md#how-the-server-gets-the-clip).
@@ -118,8 +120,9 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
 
 | Command | Use |
 | --- | --- |
-| `voices` (`voices generate`) | Make the files. |
-| `voices preview` | [Listen to one line or one character](#listen-to-one-line-or-one-character). |
+| `voices` (`voices generate`) | Make the files. With [filters](#filters), make a part of them. |
+| `voices preview` | [Listen to some files](#listen-to-some-files). |
+| `voices forget` | [Make audio again](#make-audio-again), or [remove unused audio](#remove-unused-audio) from the cache. |
 | `voices export`, `voices import` | [Move the voices to another computer](#move-the-voices-to-another-computer). |
 | `voices normalize` | [Set the peak](#normalize-old-files) of the files of mwpipe 1.19 and earlier. |
 | `voices purge-profiles` | [Remove the LocalAI voice profiles](voices-cloning.md#how-the-server-gets-the-clip). |
@@ -148,10 +151,40 @@ Each run calculates the complete set of files again. If a voice pack later suppl
 file. The step skips the types that VoV does not play (`voice`, `journal`) and the lines whose speaker it cannot find.
 VoV writes `VoV: Missing Line at <path>` to `openmw.log` for each line that it cannot play.
 
-## Listen to one line or one character
+## Filters
 
-Use `voices preview` to examine a voice or a text rule before a long run. The command makes the files of one line
-or of one character:
+With filters, `voices generate`, `voices preview` and `voices forget` select only a part of the files:
+
+| Filter | It selects |
+| --- | --- |
+| `--race <race ID>` | The files for speakers of this race, also the files of single characters. |
+| `--sex <m or f>` | The files for speakers of this sex, also the files of single characters. |
+| `--actor <actor ID>` | The files that only this NPC or creature uses: the lines with a condition for this character, and the files of its own voice (an entry in `[actors]`, or a character with a cloned voice of its own). |
+| `--line <info ID>` | All files of this dialogue line. |
+| `--plugin <file name>` | The files of this source: the [plugin that adds the line first](#what-the-step-does). |
+
+```sh
+./mwpipe.sh voices generate --race "dark elf" --sex m            # the men of one race
+./mwpipe.sh voices generate --race nord --race redguard          # two races
+./mwpipe.sh --dry-run voices generate --plugin Bloodmoon.esm     # the time for one source
+```
+
+- The same flag two times means OR. Different flags mean AND. Upper and lower case are the same.
+- `voices generate` does not change the files outside the filters: they stay in `GeneratedVoices/`. This is the
+  difference from `plugins` in `[lines]`, which removes the files of the other sources.
+- The filters select from the lines that [`[lines]`](#select-the-lines) selects. `limit` applies after the filters.
+- The report and the estimate give only the selected files. The counts of the lines are for all lines that `[lines]`
+  selects, but `changed by mods` counts only the selected lines.
+- Most lines of a character use the files of its race and sex. `--actor` does not select them: use `--race` and
+  `--sex`, or `--line`.
+- A creature has no race and no sex. Use `--actor`.
+- The command stops if the load order does not have the race, the character, the line or the plugin, or if the filters
+  select no file.
+
+## Listen to some files
+
+Use `voices preview` to examine a voice or a text rule before a long run. The command needs at least one
+[filter](#filters):
 
 ```sh
 ./mwpipe.sh --dry-run voices preview --line 1234567890   # show the texts, make no file
@@ -165,15 +198,51 @@ and an audio player. The page needs no web server.
 - The command uses the same plan, text rules, servers and cache as the step. Thus it makes only the files that
   the step makes. For example, with `greetings_only = true` it makes only greetings, and it makes no file for a
   line that has a file of VoV. The command stops with an error if there is no file to make.
-- With `--actor`, the command makes the lines with a condition for this character, and the files of its own
-  voice (an entry in `[actors]`, or a character with a cloned voice of its own). All other lines of the character
-  use the files of its race and sex. Use `--line` for these.
 - The command does not write to `GeneratedVoices/`, and it does not change `openmw.cfg` or the manifest. The files
   stay in the cache, thus the next `voices generate` does not send them to the server again.
 - The files go to `./voice-preview` next to `mwpipe.sh`. Set `VOICE_PREVIEW_DIR` in `.env` for a different folder.
 - Each command replaces the page and the MP3 files of the folder. If the folder has files, but no page of
   `voices preview`, the command stops and removes nothing.
 - `limit` in `[lines]` also applies. The page shows "no audio" for a file that the command did not make.
+
+## Make audio again
+
+The step makes each text only one time, and keeps the audio in the cache. If you do not like the audio of some files,
+remove it from the cache with `voices forget` and at least one [filter](#filters). Then make it again:
+
+```sh
+./mwpipe.sh --dry-run voices forget --line 1234567890   # show the files, remove nothing
+./mwpipe.sh voices forget --line 1234567890
+./mwpipe.sh voices generate --line 1234567890
+```
+
+- **LocalAI:** Add the [random seed](#the-seed) first. Else the server makes the same audio again.
+- The report shows the selected files, the number of audio files in the cache, and the estimated time to make them
+  again.
+- The files stay in `GeneratedVoices/`: the game plays the old audio until `voices generate` makes new audio. To remove
+  the files from the game too, add `--uninstall`. This also works after `voices forget`.
+- Files with the same voice and text use the same audio. If files outside the filters use it too, the command asks you
+  first. `--yes` skips the question. Without a terminal (for example with `-d`, or if you send the report to a file),
+  the command stops and removes nothing, unless you give `--yes`.
+- `voices export` cannot export the removed audio. It gives a warning.
+
+### Remove unused audio
+
+A change of the voices, the texts or the load order leaves old audio in the cache. To remove it:
+
+```sh
+./mwpipe.sh voices forget --unused
+```
+
+The command shows the number and the size of the files, and always asks you before it removes them (or give `--yes`).
+
+- **Examine the load order first.** mwpipe cannot see why audio is not used. The command also removes the audio of a mod
+  that you removed for a short time, and of a voice that you want to use again.
+- The values in `[lines]` do not matter: the audio of all sources and line types stays, with and without the ranks of
+  the player. The audio of the files in `GeneratedVoices/` stays too.
+- The command stops if a data directory, a plugin or an archive of `openmw.cfg` is missing, or if a voice is missing in
+  `voices.toml`.
+- You cannot use `--unused` with a filter or with `--uninstall`.
 
 ## Select the lines
 
@@ -193,7 +262,8 @@ The example file does this for some races of mods that have no voice files.
 
 ### Make the lines of some plugins first
 
-To make the lines of some sources only, list their plugins in `plugins` in `[lines]`. For example:
+To make the lines of some sources only, in all runs, list their plugins in `plugins` in `[lines]`. For one run, use the
+filter [`--plugin`](#filters). For example:
 
 ```toml
 [lines]
@@ -402,6 +472,29 @@ the voices before a full run, set `language` and use `voices preview`.
 - **A change of `language` makes all files again**, because the language changes the audio. Without `language`, the
   files in the cache stay good.
 
+### The seed
+
+A TTS model uses random numbers. The seed selects them: the same seed gives the same audio for the same text. mwpipe
+sends no seed by default, because the name of the field is different for each server:
+
+| Server | Without a seed | Field for the seed |
+| --- | --- | --- |
+| audio.cpp | Different audio each time | `seed` |
+| LocalAI (OmniVoice) | The same audio each time | `seed` in `params` |
+
+With LocalAI, add a random seed to `config/voices.toml`. Else you get the same audio when you make a line again:
+
+```toml
+[tts.fields]
+params = { seed = "{random_seed}" }
+```
+
+- mwpipe adds the fields of `[tts.fields]` to each speech request, for all servers and all voices.
+- `{random_seed}` is a new random number for each request, from 0 to 2147483647. It is always a text. For a fixed seed,
+  write a value in its place, for example `"7"` for LocalAI.
+- `[tts.fields]` does not change the names of the files in the cache. Thus a change of it does not make files again.
+- A field must not be in `[cloning.fields]` too.
+
 ## More TTS servers
 
 The step can use more than one TTS server at the same time, for example LocalAI on this computer and LocalAI on
@@ -508,8 +601,10 @@ The object of the voices step has these fields in `voices` (a field is missing i
 | `skipped` | The files that the voice `skip` removes: race/sex (or `creature`) and the number of files. |
 | `macros` | A list of the text macros that have no value: `written`, `lines`, `example` and `skipped` (true if `skip_macros` lists the macro). |
 | `preview` | Only for `voices preview`: a list of its files: `path` (below `Sound/Vo/AIV`), `speaker`, `voice`, `text`, and `file` (the name in the folder, or null without audio or in a dry run). |
+| `forget` | Only for `voices forget` with a filter: `files` (a list of `path`, `speaker`, `voice`, `text`, and `cached`: true if the cache has its audio), `cache_files` (the number of audio files to remove) and `shared_files` (the number of files outside the filters that use them). |
+| `unused` | Only for `voices forget --unused`: the number of `files`, and their `bytes`. |
 | `estimate.rate` | The measured rate: `model`, `servers`, `texts` (the measured texts), `seconds_per_text` and `seconds_per_character`. |
-| `estimate.hours`, `estimate.texts`, `estimate.characters` | The estimate for the texts that are not in the cache. |
+| `estimate.hours`, `estimate.texts`, `estimate.characters` | The estimate for the texts that are not in the cache. For `voices forget`: for the removed audio. |
 | `estimate.sources` | A list: `source`, `hours`, `texts` and `characters` for each source. |
 
 There is no `estimate` if all texts are in the cache, or if no run measured the rate of the model.
@@ -546,6 +641,9 @@ size of the audio must be less than `--extract-limit`. You can import again afte
 import removes the files that the plan no longer has, as the voices step does.
 
 ## Notes for updates
+
+If you go back to mwpipe 1.19 or earlier after `voices forget`, make the audio again first: an old version removes the
+files whose audio is not in the cache.
 
 | Version before the update | Effect of the update |
 | --- | --- |

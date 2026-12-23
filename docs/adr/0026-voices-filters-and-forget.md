@@ -111,5 +111,7 @@ It cannot be used with a filter or with `--uninstall`, because an unused file ha
 - Bad: `--unused` removes the audio of a mod that the user removed for a short time, and of a voice that the user wants
   to use again. The confirmation is the only protection.
 - Bad: `--unused` leaves some unused files in the cache.
-- Open: mwpipe sends no seed to the TTS server. If a server always uses the same seed, it makes the same audio again,
-  and `voices forget` does not help. Test this with audio.cpp and LocalAI before the implementation of `voices forget`.
+- Bad: `voices forget` does not help if a server always uses the same seed. A test showed this for LocalAI 5.2.0 with
+  OmniVoice, but not for audio.cpp 0.9.9. Thus the user can add fields to each speech request (`[tts.fields]`), and
+  `{random_seed}` in a field is a new random number for each request. mwpipe sends no seed by default: the field is
+  different for each server, and a server can reject a field that it does not know.
