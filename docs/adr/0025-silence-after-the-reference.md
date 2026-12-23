@@ -1,6 +1,6 @@
 # ADR-0025: Add silence at the end of each reference clip
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context
