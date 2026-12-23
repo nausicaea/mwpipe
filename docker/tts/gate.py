@@ -45,6 +45,7 @@ BODY_TIME = 90  # seconds for the complete body, with the key
 # The settings below are different only in the tests.
 MAX_CONNECTIONS = int(os.environ.get("GATE_MAX_CONNECTIONS", "500"))
 HEADER_TIME = float(os.environ.get("GATE_HEADER_TIME", "10"))  # seconds for all data of a client without the key
+HOST = os.environ.get("GATE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("GATE_PORT", "8080"))
 SERVER_PORT = int(os.environ.get("GATE_SERVER_PORT", "8081"))
 
@@ -213,12 +214,12 @@ def main() -> int:
         print("gate: MWPIPE_TTS_KEY_SHA256 is not a SHA-256. The gate does not start without it.", file=sys.stderr)
         return 1
     Gate.key_hash = bytes.fromhex(key_hash)
-    gate = Server(("0.0.0.0", PORT))
+    gate = Server((HOST, PORT))
     env = {**os.environ, "TTS_HOST": "127.0.0.1", "TTS_PORT": str(SERVER_PORT)}
     child = subprocess.Popen(sys.argv[1:], env=env)
     signal.signal(signal.SIGTERM, lambda *_: child.terminate())
     threading.Thread(target=gate.serve_forever, daemon=True).start()
-    print(f"gate: listening on port {PORT}", file=sys.stderr, flush=True)
+    print(f"gate: listening on {HOST}:{gate.server_port}", file=sys.stderr, flush=True)
     code = child.wait()
     print(f"gate: the server stopped with code {code}", file=sys.stderr)
     return code if code > 0 else 1
