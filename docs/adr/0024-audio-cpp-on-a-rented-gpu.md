@@ -1,6 +1,6 @@
 # ADR-0024: Run audio.cpp on a rented GPU behind a small access check
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
 
 ## Context

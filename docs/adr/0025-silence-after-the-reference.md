@@ -1,6 +1,6 @@
 # ADR-0025: Add silence at the end of each reference clip
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context
@@ -17,7 +17,14 @@ same 11 lines of the voice `wood elf/m` with the old clip, and with the same cli
 | Lines with the muttering at the start | 10 of 11 | 0 of 11 |
 | Muttering inside the line of 34 s | 2 | 0 |
 
-A listening test gave the same result.
+Then we made the lines of two more voices with mwpipe, before and after this change:
+
+| Files with a quiet sound of 0.2 s or more before the speech | Before | After |
+| --- | --- | --- |
+| Dagoth Ur (his clip has a constant background sound) | 19 of 38 | 2 of 38 |
+| `imperial/m` | 1 of 172 | 0 of 172 |
+
+The listening tests of the three voices agreed: the muttering was gone. All tests used OmniVoice on audio.cpp.
 
 ## Options
 
@@ -38,4 +45,5 @@ We use option 1, because it corrects the cause.
 
 - Good: The generated lines need no correction.
 - Bad: Each reference has a new hash. Thus mwpipe makes all lines of the cloned voices again, one time.
-- Bad: We tested one voice with one model. We do not know the effect on other models, for example Qwen3-TTS.
+- Bad: We tested three voices, but only with OmniVoice on audio.cpp. We do not know the effect on other models (for example
+  Qwen3-TTS) or on OmniVoice in LocalAI.
