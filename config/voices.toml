@@ -80,7 +80,7 @@ t_yok_duadri = "skip"
 
 # A voice for a specific NPC or creature (record ID). mwpipe puts its files in an actor directory. "original"
 # clones the voice of that character from its own voice files. With unique_actors = true (in [cloning]),
-# mwpipe does this for each character with voice files of its own (for example Vivec, Almalexia, Dagoth Ur);
+# mwpipe does this for each character with voice files of its own (for example Vivec or Almalexia);
 # an entry here replaces that voice.
 [actors]
 # "caius cosades" = "caius"
@@ -158,3 +158,4 @@ reference_text = "{text}"
 # [cloning.references]
 # "dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
 # "khajiit/m" = ['Vo\k\m\Hlo_KM017.mp3', 'Vo\k\m\Hlo_KM027.mp3', 'Vo\k\m\Hlo_KM011.mp3']
+# "dagoth_ur_1" = ['Vo\Misc\Dagoth Ur Welcome A.mp3']   # only a script plays this file: no automatic clip
