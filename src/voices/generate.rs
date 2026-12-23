@@ -334,10 +334,15 @@ pub fn run_jobs(
     let servers = backends.iter().map(|b| b.server.name.clone()).collect();
     let rate = Rate::measure(&samples, start.elapsed().as_secs_f64(), &cfg.tts.model, servers);
     let with_breaths = tts.take_with_breaths();
-    if with_breaths > 0 {
+    if with_breaths > 0 && cfg.tts.remove_breaths {
         log::info!(
             "voices: removed breaths (short, quiet sounds before the speech) from {with_breaths} texts. With --verbose, \
              the log shows these texts."
+        );
+    } else if with_breaths > 0 {
+        log::info!(
+            "voices: {with_breaths} texts have breaths (short, quiet sounds before the speech). To remove them from new \
+             files, set remove_breaths = true in [tts]. For these files, use 'voices post-process --remove-breaths'."
         );
     }
     let mut by_error: IndexMap<&str, Vec<&Job>> = IndexMap::new();
@@ -379,17 +384,26 @@ mod tests {
         assert_eq!(tts.calls.lock().unwrap()[0].0, "localai://voice-profiles/1");
     }
 
+    /// The log gives the number of texts with breaths, and says if the step removed them.
     #[rstest]
-    fn the_log_shows_the_number_of_texts_with_breaths(dir: TempDir, #[values(0, 2)] with_breaths: usize) {
+    #[case::none(0, true, None)]
+    #[case::removed(2, true, Some("removed breaths (short, quiet sounds before the speech) from 2 texts"))]
+    #[case::kept(2, false, Some("2 texts have breaths"))]
+    fn the_log_shows_the_number_of_texts_with_breaths(
+        dir: TempDir,
+        #[case] with_breaths: usize,
+        #[case] remove_breaths: bool,
+        #[case] expected: Option<&str>,
+    ) {
         let tts = FakeTts { with_breaths, ..FakeTts::default() };
+        let mut cfg = cfg();
+        cfg.tts.remove_breaths = remove_breaths;
         let list = jobs(&[job("1", "a")]);
-        let (result, logs) = crate::util::capture_logs(|| run_jobs(&list, &cfg(), dir.path(), &tts, &one()));
+        let (result, logs) = crate::util::capture_logs(|| run_jobs(&list, &cfg, dir.path(), &tts, &one()));
         result.unwrap();
-        assert_eq!(
-            logs.iter().any(|(_, line)| line.contains("the speech) from 2 texts")),
-            with_breaths == 2,
-            "{logs:?}"
-        );
+        let line = logs.iter().map(|(_, line)| line).find(|line| line.contains("breaths"));
+        assert_eq!(line.is_some(), expected.is_some(), "{logs:?}");
+        assert!(expected.is_none_or(|text| line.unwrap().contains(text)), "{logs:?}");
     }
 
     /// Two servers: "tts" (the first server of `cfg`) and "b". Each server has its own profile of the voice "v".

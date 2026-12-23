@@ -19,6 +19,9 @@ model = "omnivoice"
 concurrency = 1          # requests at the same time. audio.cpp and LocalAI make the requests for one model one
                          # after the other: more than 1 does not make the step faster there.
 timeout = 300            # seconds for one line
+# Remove the breaths of the model before the speech from new files. Not set: false. OmniVoice on audio.cpp makes them.
+# For the files in the cache, use: ./mwpipe.sh voices post-process --remove-breaths
+remove_breaths = true
 # An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
 # Never put it in this file.
 

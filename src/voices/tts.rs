@@ -24,7 +24,8 @@ const ATTEMPTS: u32 = 3;
 pub trait Tts: Sync {
     /// The audio of one line from one server, as MP3 (the file of the cache).
     fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>>;
-    /// The number of lines from which `speak` removed breaths, since the last call.
+    /// The number of lines where `speak` found breaths, since the last call. With `remove_breaths` in `[tts]`, `speak`
+    /// removed them.
     fn take_with_breaths(&self) -> usize {
         0
     }
@@ -175,10 +176,11 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
             Attempt::Done(result) => result?,
             Attempt::Rejected(err) | Attempt::Retry(err) => return Err(err),
         };
-        let (mp3, breaths) = audio::encode_line(&answer)?;
+        let (mp3, breaths) = audio::encode_line(&answer, cfg.remove_breaths)?;
         if breaths > 0 {
             self.with_breaths.fetch_add(1, Ordering::Relaxed);
-            log::debug!("voices: removed {breaths} breaths from the line of {}: {text:?}", server.name);
+            let result = if cfg.remove_breaths { "removed" } else { "kept" };
+            log::debug!("voices: {result} {breaths} breaths in the line of {}: {text:?}", server.name);
         }
         Ok(mp3)
     }
@@ -352,14 +354,23 @@ pub(crate) mod tests {
         assert_eq!(body.as_ref(), Some(&expected));
     }
 
-    #[test]
-    fn speak_removes_the_breaths() {
+    /// `speak` counts the breaths, and removes them only with `remove_breaths`.
+    #[rstest]
+    #[case::removed(true, 1.0..1.3, "removed 1 breaths")]
+    #[case::kept(false, 1.55..1.8, "kept 1 breaths")]
+    fn speak_removes_the_breaths_on_request(
+        #[case] remove_breaths: bool,
+        #[case] length: std::ops::Range<f32>,
+        #[case] message: &str,
+    ) {
+        let mut cfg = cfg();
+        cfg.tts.remove_breaths = remove_breaths;
         let source = audio::tests::parts(24_000, &[(0.2, 0.02), (0.4, 0.0), (1.0, 0.4)]);
         let tts = http_tts(Some((200, &audio::wav(&source))), None);
-        let (mp3, logs) = crate::util::capture_logs(|| tts.speak(&cfg().tts, &first(), &Speaker::named("v"), "Hello."));
+        let (mp3, logs) = crate::util::capture_logs(|| tts.speak(&cfg.tts, &first(), &Speaker::named("v"), "Hello."));
         let seconds = audio::decode_mp3(&mp3.unwrap()).unwrap().seconds();
-        assert!((1.0..1.3).contains(&seconds), "{seconds}");
-        assert!(logs.iter().any(|(_, line)| line.contains("removed 1 breaths") && line.contains("Hello.")), "{logs:?}");
+        assert!(length.contains(&seconds), "{seconds}");
+        assert!(logs.iter().any(|(_, line)| line.contains(message) && line.contains("Hello.")), "{logs:?}");
         assert_eq!((tts.take_with_breaths(), tts.take_with_breaths()), (1, 0));
     }
 

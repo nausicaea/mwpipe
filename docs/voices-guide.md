@@ -121,7 +121,7 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
 | `voices` (`voices generate`) | Make the files. |
 | `voices preview` | [Listen to one line or one character](#listen-to-one-line-or-one-character). |
 | `voices export`, `voices import` | [Move the voices to another computer](#move-the-voices-to-another-computer). |
-| `voices normalize` | [Correct the start and the peak](#normalize-old-files) of the files of mwpipe 1.19 and earlier. |
+| `voices post-process` | [Set the peak and remove the breaths](#change-the-files-in-the-cache) of the files in the cache. |
 | `voices purge-profiles` | [Remove the LocalAI voice profiles](voices-cloning.md#how-the-server-gets-the-clip). |
 
 These options are useful with `voices`: `--dry-run` (make nothing), `--progress` (a progress bar, only on a terminal),
@@ -355,21 +355,26 @@ the server sends a format that is not WAV or MP3. For the details, see
 [ADR-0019](adr/0019-voices-peak-normalization.md).
 
 Some models make a short muttering, the sound of a breath, before the speech. OmniVoice on audio.cpp does this at the start
-of each part of a text, and a text of more than 30 s has more than one part. The step removes a sound if it has at most
-0.3 s, is at least 20 dB quieter than the speech, is between two pauses, and is at the start of a part
-([ADR-0025](adr/0025-remove-the-breaths.md)). The log shows the number of these texts. If a line has no first word, start
-mwpipe with `--verbose`: then the log shows each of these texts.
+of each part of a text, and a text of more than 30 s has more than one part. To remove these sounds from new files, set
+`remove_breaths = true` in `[tts]`. The example `voices.toml` sets it. The default is `false`: then the log only shows the
+number of texts with breaths. The step removes a sound if it has at most 0.3 s, is at least 20 dB quieter than the speech,
+is between two pauses, and is at the start of a part ([ADR-0025](adr/0025-remove-the-breaths.md)). The log shows the number
+of the changed texts. If a line has no first word, start mwpipe with `--verbose`: then the log shows each of these texts.
 
-### Normalize old files
+### Change the files in the cache
 
 mwpipe 1.18 and earlier did not change the level of the files. In mwpipe 1.19, the peak of approximately one file in
-five was 0.5 to 1 dB too low, and a muttering before the speech stayed. The step does not change the files that are in the
-cache already. To correct them, use `voices normalize` one time. It does not use the TTS server:
+five was 0.5 to 1 dB too low, and the breaths stayed. The step does not change the files that are in the cache already, also
+if you change `remove_breaths`. To change them, use `voices post-process`. It does not use the TTS server:
 
 ```sh
-./mwpipe.sh --dry-run voices normalize   # count the files that need a change, write nothing
-./mwpipe.sh voices normalize
+./mwpipe.sh --dry-run voices post-process           # count the files that need a change, write nothing
+./mwpipe.sh voices post-process                     # set only the peak
+./mwpipe.sh voices post-process --remove-breaths    # set the peak and remove the breaths
 ```
+
+Without `--remove-breaths`, the log shows the number of files with breaths. `voices normalize`, the name in mwpipe 1.19, is
+the same command. You cannot undo the changes.
 
 Each changed file gets a second MP3 encoding, thus it loses a small quantity of quality. Listen to some files before and
 after. A correct file stays as it is. Thus a second run changes nothing. For the
@@ -558,7 +563,7 @@ import removes the files that the plan no longer has, as the voices step does.
 | 1.19 and older | The example `voices.toml` uses the [TTS server of `compose.yaml`](#the-tts-server-of-composeyaml), not LocalAI. If you use LocalAI, keep `endpoint`, `model` and `[cloning]` of your file. A different `model` makes all files again. |
 | 1.18 and older | The first run makes some lines again: the lines with stage directions, a player name between two commas, or a wrong "a" or "an". It removes the files of the lines without words. |
 | 1.18 and older | The defaults of `reference_seconds` (12) and `unique_min_seconds` (10) are now 6. If `voices.toml` does not set `reference_seconds`, the step makes all files of the voice `original` again. To keep the old files and characters, set the old values. |
-| 1.19 and older | The files in the cache keep their old level, and a muttering before the speech. See [Normalize old files](#normalize-old-files). |
+| 1.19 and older | The files in the cache keep their old level and their breaths. See [Change the files in the cache](#change-the-files-in-the-cache). For new files, add `remove_breaths = true` to `[tts]` of your `voices.toml` if you use the server of `compose.yaml`. |
 | 1.11 and older | The next `run`, `voices` or `voices import` adds `.voices` to the names of the directories in `GeneratedVoices/`, and changes the `data=` entries. |
 | 1.8 and older | The first run moves the files from `GeneratedVoices/` into the directories of the sources. |
 | 1.6 and older | `run --voices`, `run --steps voices`, `export-voices` and `import-voices` are deprecated. They still work, but a later version removes them. |

@@ -226,6 +226,11 @@ fn mp3_rate(rate: u32) -> u32 {
     MP3_RATES.into_iter().find(|&r| r <= rate).unwrap_or(8_000)
 }
 
+/// The number of breaths that `remove_breaths` finds. The audio stays as it is.
+pub fn count_breaths(pcm: &Pcm) -> usize {
+    remove_breaths(&mut pcm.clone())
+}
+
 /// Encode mono audio as an MP3 file with LAME: mono, 64 kbps CBR (the bit rate of the files of VoV), the sample rate of the audio (see
 /// `mp3_rate`). The file has no ID3 tag and no VBR tag.
 pub fn encode_mp3(pcm: &Pcm) -> Result<Vec<u8>> {
@@ -279,11 +284,12 @@ pub fn encode_at_peak(mut pcm: Pcm) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, remove the breaths, and encode
-/// it with `encode_at_peak`. Also return the number of breaths.
-pub fn encode_line(data: &[u8]) -> Result<(Vec<u8>, usize)> {
+/// The MP3 file of a generated line (ADR-0019): decode the WAV or MP3 file of the server, and encode it with
+/// `encode_at_peak`. With `without_breaths`, remove the breaths first. Also return the number of breaths that the audio of
+/// the server has.
+pub fn encode_line(data: &[u8], without_breaths: bool) -> Result<(Vec<u8>, usize)> {
     let mut pcm = decode_line(data)?;
-    let breaths = remove_breaths(&mut pcm);
+    let breaths = if without_breaths { remove_breaths(&mut pcm) } else { count_breaths(&pcm) };
     Ok((encode_at_peak(pcm)?, breaths))
 }
 
@@ -440,7 +446,7 @@ pub(crate) mod tests {
         assert!(change.abs() < 0.2, "{change} dB");
     }
 
-    /// The MP3 file has the correct peak, also if the encoding changes the peak much. Thus `voices normalize` does not
+    /// The MP3 file has the correct peak, also if the encoding changes the peak much. Thus `voices post-process` does not
     /// change the file again. `more_than_one`: one encoding is not sufficient.
     #[rstest]
     #[case::tone(tone(RATE, 0.5, 1.0), false)]
@@ -514,7 +520,7 @@ pub(crate) mod tests {
     #[case::loud_wav(wav(&tone(RATE, 0.5, 1.0)), RATE)]
     #[case::mp3(TONE.to_vec(), 22_050)]
     fn encode_line_sets_the_peak(#[case] data: Vec<u8>, #[case] rate: u32) {
-        let pcm = decode_mp3(&encode_line(&data).unwrap().0).unwrap();
+        let pcm = decode_mp3(&encode_line(&data, true).unwrap().0).unwrap();
         assert_eq!(pcm.rate, rate);
         assert!((0.85..0.95).contains(&peak(&pcm.samples)), "{}", peak(&pcm.samples));
     }

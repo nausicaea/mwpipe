@@ -36,6 +36,9 @@ pub struct TtsConfig {
     /// Seconds for one line.
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    /// Remove the breaths (`audio::remove_breaths`) from the files that the step makes (ADR-0025).
+    #[serde(default)]
+    pub remove_breaths: bool,
     /// `[[tts.servers]]`: the other servers.
     #[serde(default, rename = "servers")]
     more: Vec<ServerEntry>,
@@ -582,6 +585,17 @@ mod tests {
     #[test]
     fn repository_example_is_valid() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/voices.toml");
-        assert!(!VoiceConfig::load(&path).unwrap().tts.endpoint.is_empty());
+        let tts = VoiceConfig::load(&path).unwrap().tts;
+        assert!(!tts.endpoint.is_empty());
+        assert!(tts.remove_breaths); // the server of the example makes breaths
+    }
+
+    /// An old voices.toml has no `remove_breaths`: the audio of the server stays.
+    #[rstest]
+    #[case::not_set("", false)]
+    #[case::on("remove_breaths = true", true)]
+    fn remove_breaths_is_off_by_default(#[case] line: &str, #[case] expected: bool) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\n{line}\n");
+        assert_eq!(VoiceConfig::parse(&text).unwrap().tts.remove_breaths, expected);
     }
 }

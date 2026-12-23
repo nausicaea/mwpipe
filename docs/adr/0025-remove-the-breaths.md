@@ -39,13 +39,18 @@ We use option 1. Option 2 stays possible: with a corrected engine, the rule find
   breath becomes silence, thus the time between the sentences stays. The last sound of a line always stays.
 - Inside the line, a sound is a breath only if exact silence (samples of 0) of 0.04 s comes before it. The MP3 encoding makes
   the 0.1 s of audio.cpp shorter.
-- The rule applies to all models and servers. It has no setting.
-- The log shows the number of the changed texts, and with `--verbose` each text.
-- `voices normalize` applies the same rule to the files in the cache. The cache key does not change.
+- The user selects the rule, because it removes a part of the audio. `remove_breaths` in `[tts]` applies it to new files, for
+  all models and servers. The default is `false`, thus an old `voices.toml` gives the same files as before. The example
+  `voices.toml` sets it to `true`, because its server is audio.cpp.
+- `voices post-process --remove-breaths` applies the same rule to the files in the cache. Without the flag, the command sets
+  only the peak (ADR-0019). It is the new name of `voices normalize`, because it does more now. The old name still works.
+- The log shows the number of texts or files with breaths, also if mwpipe keeps them. With `--verbose`, it shows each text.
+- The cache key does not contain the setting, thus a change of the setting makes no file again.
 
 ## Consequences
 
 - Good: The files are correct without new work of the TTS server.
+- Bad: The files in the cache can be with and without breaths, until the user starts `voices post-process --remove-breaths`.
 - Bad: The rule can remove a real word that is very quiet and has a pause before and after it. The audio of the server is
   not in the cache, thus only a new request brings the word back.
 - Bad: Inside a line, the rule finds only the breaths of a server that puts exact silence between the parts.

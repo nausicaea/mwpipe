@@ -1,4 +1,4 @@
-//! The commands that work on the files of the voices step and make no lines: `voices normalize`, `voices export`,
+//! The commands that work on the files of the voices step and make no lines: `voices post-process`, `voices export`,
 //! `voices import` and `voices purge-profiles`.
 
 use std::fs;
@@ -9,20 +9,20 @@ use crate::bail;
 use crate::pipeline::Workspace;
 use crate::util::{Context, Reports, Result};
 use crate::voices::cloning::HttpCloner;
-use crate::voices::normalize::normalize_cache;
 use crate::voices::output::copy_again;
+use crate::voices::post_process::post_process_cache;
 use crate::voices::transfer::{self, STDIO};
 
 use super::{MANIFEST, PROFILES};
 
 impl Workspace {
-    /// Remove the breaths from the files in the cache, set their peak to −1 dBFS, and copy the
-    /// changed files to the voices directory again (`voices normalize`, ADR-0019 and ADR-0025). This command does not
-    /// use a TTS service.
-    pub fn normalize_voices(&self) -> Result<()> {
+    /// Set the peak of the files in the cache to −1 dBFS, with `without_breaths` also remove their breaths, and copy the
+    /// changed files to the voices directory again (`voices post-process`, ADR-0019 and ADR-0025). This command does
+    /// not use a TTS service.
+    pub fn post_process_voices(&self, without_breaths: bool) -> Result<()> {
         let cache = self.settings.voices_cache();
         let dry_run = self.settings.dry_run;
-        let result = normalize_cache(&cache, dry_run)?;
+        let result = post_process_cache(&cache, without_breaths, dry_run)?;
         if let Some((name, err)) = result.failed.first() {
             log::warn!(
                 "voices: {} files in the cache stay as they are, because they are not MP3 files that mwpipe can \
@@ -31,18 +31,22 @@ impl Workspace {
             );
         }
         let (changed, with_breaths, kept) = (result.changed.len(), result.with_breaths, result.kept);
-        if dry_run {
+        if with_breaths > 0 && !without_breaths {
             log::info!(
-                "[dry-run] voices: would normalize {changed} files ({with_breaths} with breaths), {kept} \
-                 files need no change"
+                "voices: {with_breaths} files have breaths (short, quiet sounds before the speech). To remove them, use \
+                 --remove-breaths"
             );
+        }
+        let removed = if without_breaths { format!(" ({with_breaths} with breaths)") } else { String::new() };
+        if dry_run {
+            log::info!("[dry-run] voices: would change {changed} files{removed}, {kept} files need no change");
             return Ok(());
         }
         let out_dir = self.settings.voices_dir();
         let copied = copy_again(&cache, &out_dir, &self.settings.state_dir.join(MANIFEST), &result.changed)?;
         log::info!(
-            "voices: normalized {changed} files in the cache ({with_breaths} with breaths), {kept} files \
-             need no change, {copied} files copied again to {}",
+            "voices: changed {changed} files in the cache{removed}, {kept} files need no change, {copied} files copied \
+             again to {}",
             out_dir.display()
         );
         Ok(())
@@ -176,9 +180,9 @@ mod tests {
         assert!(logs.iter().any(|(_, line)| line.contains("1 files have no audio in the cache")), "{logs:?}");
     }
 
-    /// `voices normalize` sets the peak of the cache files and copies them to the voices directory again.
+    /// `voices post-process` sets the peak of the cache files and copies them to the voices directory again.
     #[rstest]
-    fn normalize_changes_the_cache_and_the_voices_directory(dir: TempDir) {
+    fn post_process_changes_the_cache_and_the_voices_directory(dir: TempDir) {
         let s = setup(dir.path());
         run(&s, &FakeTts::default()).unwrap();
         // the files of an older mwpipe: quiet MP3 files of the server
@@ -186,11 +190,11 @@ mod tests {
         let cache = walk_files(&s.cache_dir.join("voices"));
         cache.iter().for_each(|file| fs::write(file, &quiet).unwrap());
         let ws = Workspace::new(s.clone(), Options::default()).unwrap();
-        let (result, logs) = capture_logs(|| ws.normalize_voices());
+        let (result, logs) = capture_logs(|| ws.post_process_voices(false));
         result.unwrap();
-        assert!(logs.iter().any(|(_, line)| line.contains("normalized 2 files")), "{logs:?}");
-        let normalized = fs::read(&cache[0]).unwrap();
-        assert_ne!(normalized, quiet);
+        assert!(logs.iter().any(|(_, line)| line.contains("changed 2 files in the cache")), "{logs:?}");
+        let louder = fs::read(&cache[0]).unwrap();
+        assert_ne!(louder, quiet);
         let placed = walk_files(&s.voices_dir());
         assert_eq!(placed.len(), 2);
         assert!(placed.iter().all(|file| cache.iter().any(|c| fs::read(c).unwrap() == fs::read(file).unwrap())));

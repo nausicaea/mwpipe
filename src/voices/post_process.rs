@@ -1,5 +1,5 @@
-//! `voices normalize`: change the files that are in the cache as `audio::encode_line` changes the new files: remove the
-//! breaths (ADR-0025), and set the peak (ADR-0019). This command does not use the TTS server.
+//! `voices post-process`: change the files that are in the cache as `audio::encode_line` changes the new files: set the
+//! peak (ADR-0019), and on request remove the breaths (ADR-0025). This command does not use the TTS server.
 
 use std::collections::HashSet;
 use std::fs;
@@ -9,15 +9,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::util::{Context, Result, file_name, sorted_dir, write_atomic};
 
-use super::audio::{self, decode_line, encode_at_peak, needs_gain, remove_breaths};
+use super::audio::{self, count_breaths, decode_line, encode_at_peak, needs_gain, remove_breaths};
 use super::cache::is_cache_name;
 
-/// The result of `normalize_cache`.
+/// The result of `post_process_cache`.
 #[derive(Debug, Default)]
-pub struct Normalized {
+pub struct PostProcessed {
     /// The cache keys of the changed files (or, with `dry_run`, the files that need a change).
     pub changed: HashSet<String>,
-    /// The number of the changed files that had breaths.
+    /// The number of files with breaths. With `without_breaths`, they are also in `changed`.
     pub with_breaths: usize,
     /// The number of files that need no change.
     pub kept: usize,
@@ -25,55 +25,56 @@ pub struct Normalized {
     pub failed: Vec<(String, String)>,
 }
 
-/// What `normalize_file` did with one file.
-enum Outcome {
-    Changed { had_breaths: bool },
-    Kept,
+/// What `post_process_file` did with one file.
+struct Outcome {
+    changed: bool,
+    had_breaths: bool,
 }
 
-/// Remove the breaths of one cache file, and set its peak, if the file needs it.
-fn normalize_file(path: &Path, dry_run: bool) -> Result<Outcome> {
+/// Set the peak of one cache file, and with `without_breaths` remove its breaths, if the file needs it.
+fn post_process_file(path: &Path, without_breaths: bool, dry_run: bool) -> Result<Outcome> {
     let mut pcm = decode_line(&fs::read(path).ctx(path)?)?;
-    let had_breaths = remove_breaths(&mut pcm) > 0;
-    if !had_breaths && !needs_gain(audio::peak(&pcm.samples)) {
-        return Ok(Outcome::Kept);
-    }
-    if !dry_run {
+    let had_breaths = if without_breaths { remove_breaths(&mut pcm) } else { count_breaths(&pcm) } > 0;
+    let changed = (without_breaths && had_breaths) || needs_gain(audio::peak(&pcm.samples));
+    if changed && !dry_run {
         write_atomic(path, &encode_at_peak(pcm)?)?;
     }
-    Ok(Outcome::Changed { had_breaths })
+    Ok(Outcome { changed, had_breaths })
 }
 
-/// Change each file in `cache` that needs it (`normalize_file`), with one thread for each CPU. The other files stay
+/// Change each file in `cache` that needs it (`post_process_file`), with one thread for each CPU. The other files stay
 /// as they are, thus a second run changes nothing. `dry_run`: write nothing.
-pub fn normalize_cache(cache: &Path, dry_run: bool) -> Result<Normalized> {
+pub fn post_process_cache(cache: &Path, without_breaths: bool, dry_run: bool) -> Result<PostProcessed> {
     let files: Vec<PathBuf> = if cache.is_dir() {
         sorted_dir(cache).into_iter().filter(|path| is_cache_name(&file_name(path))).collect()
     } else {
         Vec::new()
     };
     let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let result = Mutex::new(Normalized::default());
+    let result = Mutex::new(PostProcessed::default());
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len().max(1));
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let name = file_name(path);
-                    let outcome = normalize_file(path, dry_run);
+                    let outcome = post_process_file(path, without_breaths, dry_run);
                     let mut result = result.lock().unwrap();
                     match outcome {
-                        Ok(Outcome::Changed { had_breaths }) => {
+                        Ok(Outcome { changed, had_breaths }) => {
                             result.with_breaths += usize::from(had_breaths);
-                            result.changed.insert(name.trim_end_matches(".mp3").to_string());
+                            if changed {
+                                result.changed.insert(name.trim_end_matches(".mp3").to_string());
+                            } else {
+                                result.kept += 1;
+                            }
                         }
-                        Ok(Outcome::Kept) => result.kept += 1,
                         Err(err) => result.failed.push((name, err.to_string())),
                     }
                     drop(result);
                     let count = done.fetch_add(1, Ordering::Relaxed) + 1;
                     if count % 1000 == 0 {
-                        log::info!("voices: normalize: {count} of {} files", files.len());
+                        log::info!("voices: post-process: {count} of {} files", files.len());
                     }
                 }
             });
@@ -105,7 +106,7 @@ mod tests {
 
     /// A quiet and a loud file get the peak −1 dBFS. A file at the peak, a damaged file and other files stay.
     #[rstest]
-    fn normalize_cache_sets_the_peak(dir: TempDir, #[values(false, true)] dry_run: bool) {
+    fn post_process_sets_the_peak(dir: TempDir, #[values(false, true)] dry_run: bool) {
         let cache = dir.path();
         let (quiet, loud, good, damaged) = (key('a'), key('b'), key('c'), key('d'));
         for (k, data) in [(&quiet, line(0.05)), (&loud, line(1.0)), (&good, line(0.891)), (&damaged, b"ID3".to_vec())] {
@@ -113,7 +114,7 @@ mod tests {
         }
         touch(&cache.join("other.mp3"), b"not a cache file");
         let before = fs::read(cache.join(format!("{good}.mp3"))).unwrap();
-        let result = normalize_cache(cache, dry_run).unwrap();
+        let result = post_process_cache(cache, false, dry_run).unwrap();
         assert_eq!(result.changed, HashSet::from([quiet.clone(), loud.clone()]));
         assert_eq!(result.kept, 1);
         assert_eq!(result.failed.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(), [format!("{damaged}.mp3")]);
@@ -125,19 +126,23 @@ mod tests {
         assert!(!cache.join(format!("{quiet}.mp3.tmp")).exists());
         if !dry_run {
             // a second run changes nothing
-            let again = normalize_cache(cache, false).unwrap();
+            let again = post_process_cache(cache, false, false).unwrap();
             assert!(again.changed.is_empty() && again.kept == 3, "{again:?}");
         }
     }
 
-    /// A file with the correct peak and a breath at the start becomes shorter, one time.
+    /// A file with the correct peak and a breath at the start becomes shorter, one time, only with `without_breaths`.
     #[rstest]
-    fn normalize_cache_removes_the_breaths(dir: TempDir) {
+    fn post_process_removes_the_breaths_on_request(dir: TempDir) {
         let path = dir.path().join(format!("{}.mp3", key('a')));
         let source = parts(24_000, &[(0.2, 0.02), (0.4, 0.0), (1.0, 0.891)]);
-        touch(&path, &encode_mp3(&source).unwrap());
+        let old = encode_mp3(&source).unwrap();
+        touch(&path, &old);
+        let result = post_process_cache(dir.path(), false, false).unwrap();
+        assert_eq!((result.changed.len(), result.with_breaths, result.kept), (0, 1, 1));
+        assert_eq!(fs::read(&path).unwrap(), old);
         for (dry_run, changed) in [(true, 1), (false, 1), (false, 0)] {
-            let result = normalize_cache(dir.path(), dry_run).unwrap();
+            let result = post_process_cache(dir.path(), true, dry_run).unwrap();
             assert_eq!((result.changed.len(), result.with_breaths), (changed, changed), "dry_run {dry_run}");
         }
         let seconds = decode_mp3(&fs::read(&path).unwrap()).unwrap().seconds();
@@ -146,7 +151,7 @@ mod tests {
 
     #[rstest]
     fn no_cache_is_no_work(dir: TempDir) {
-        let result = normalize_cache(&dir.path().join("voices"), false).unwrap();
+        let result = post_process_cache(&dir.path().join("voices"), true, false).unwrap();
         assert!(result.changed.is_empty() && result.kept == 0 && result.failed.is_empty());
     }
 }

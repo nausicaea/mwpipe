@@ -15,7 +15,7 @@ Status: implemented, except the sections marked "Later". This note tells how the
 | --- | --- |
 | `generation.rs` | The servers that answer, and the groups of cloned voices |
 | `references.rs` | The characters with a voice of their own, and the clips of each reference |
-| `commands.rs` | `voices normalize`, `voices export`, `voices import` and `voices purge-profiles` |
+| `commands.rs` | `voices post-process`, `voices export`, `voices import` and `voices purge-profiles` |
 | `preview.rs` | `voices preview` |
 
 The other files are in `src/voices/`:
@@ -35,7 +35,7 @@ The other files are in `src/voices/`:
 | `cloning.rs`, `cloning/http.rs` | The voice `original`: the reference clips, and the client for the cloning server |
 | `audio.rs` | Decode, set the peak, and encode MP3 with LAME |
 | `estimate.rs` | The rate and the time estimate |
-| `normalize.rs`, `preview.rs`, `transfer.rs` | `voices normalize`, `voices preview`, `voices export` and `voices import` |
+| `post_process.rs`, `preview.rs`, `transfer.rs` | `voices post-process`, `voices preview`, `voices export` and `voices import` |
 
 ## Scope
 

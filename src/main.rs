@@ -221,10 +221,15 @@ enum VoicesCommand {
         /// the ZIP file to read, or - for stdin
         file: String,
     },
-    /// change the files in the cache as 'voices generate' changes the files that it makes now: remove the breaths
-    /// before the speech, and set the peak to -1 dBFS. Then copy the changed files to GeneratedVoices/ again.
-    /// Use it one time for the files of mwpipe 1.19 and earlier. This command does not use a TTS service
-    Normalize,
+    /// set the peak of the files in the cache to -1 dBFS, as 'voices generate' does for new files. Then copy the
+    /// changed files to GeneratedVoices/ again. This command does not use a TTS service. You cannot undo the changes
+    #[command(visible_alias = "normalize")]
+    PostProcess {
+        /// also remove the breaths: short, quiet sounds before the speech. For new files, set remove_breaths in
+        /// voices.toml
+        #[arg(long)]
+        remove_breaths: bool,
+    },
     /// make the files of one line or one character, and write them with an index.html to the folder
     /// VOICE_PREVIEW_DIR (default: ./voice-preview). This command replaces the contents of the folder. It does not
     /// change GeneratedVoices/. The files stay in the cache for 'voices generate'. With --dry-run, it only shows
@@ -432,8 +437,8 @@ fn run(cli: Cli, reports: &mut Reports) -> Result<()> {
         Command::Voices { command: Some(VoicesCommand::PurgeProfiles) } => {
             Workspace::new(settings, Options::default())?.purge_voice_profiles()
         }
-        Command::Voices { command: Some(VoicesCommand::Normalize) } => {
-            Workspace::new(settings, Options::default())?.normalize_voices()
+        Command::Voices { command: Some(VoicesCommand::PostProcess { remove_breaths }) } => {
+            Workspace::new(settings, Options::default())?.post_process_voices(remove_breaths)
         }
         Command::BuildCollection(build) => cmd_build_collection(&settings, client()?, reports, &build),
         Command::Run(args) => cmd_run(settings, client, reports, args),
@@ -588,7 +593,12 @@ mod tests {
     #[case::alone(&["voices"], None)]
     #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate))]
     #[case::purge(&["--dry-run", "voices", "purge-profiles"], Some(VoicesCommand::PurgeProfiles))]
-    #[case::normalize(&["--dry-run", "voices", "normalize"], Some(VoicesCommand::Normalize))]
+    #[case::post_process(&["voices", "post-process"], Some(VoicesCommand::PostProcess { remove_breaths: false }))]
+    #[case::breaths(
+        &["--dry-run", "voices", "post-process", "--remove-breaths"],
+        Some(VoicesCommand::PostProcess { remove_breaths: true })
+    )]
+    #[case::old_name(&["voices", "normalize"], Some(VoicesCommand::PostProcess { remove_breaths: false }))]
     fn voices_generates_by_default(#[case] args: &[&str], #[case] expected: Option<VoicesCommand>) {
         let Command::Voices { command } = parse(args).unwrap().command else { panic!("not voices") };
         assert_eq!(command, expected);
