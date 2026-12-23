@@ -1,6 +1,6 @@
 # ADR-0026: Use the same filters for voices generate, preview and forget
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context
