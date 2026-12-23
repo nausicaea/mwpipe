@@ -8,7 +8,7 @@
 # (see renovate.json5). Base images get their @sha256 digest from Renovate too.
 
 # ---- Rust tools: built from source at a pinned tag -------------------------------------------
-FROM rust:1-alpine@sha256:b8769b1979dc43609b76fbdedeef1cf9eab05958d18dea18cf8a73e6f50a4ba8 AS rust-base
+FROM rust:1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS rust-base
 # g++ is needed by delta_plugin's directxtex crate (C++ build script); the others are for plox and git deps.
 RUN apk add --no-cache g++ musl-dev openssl-dev openssl-libs-static git python3
 # Remove the debug symbols from the tools (approximately 5 MiB less in the image).
@@ -115,7 +115,7 @@ ARG TES3CMD_COMMIT=f72e9ed9dd18e8545dd0dc2a4056c250cf505790
 ADD https://github.com/john-moonsugar/tes3cmd.git#${TES3CMD_COMMIT} /
 
 # ---- mwpipe itself: a static musl binary, built from this checkout with the locked dependencies -------
-FROM rust:1-alpine@sha256:b8769b1979dc43609b76fbdedeef1cf9eab05958d18dea18cf8a73e6f50a4ba8 AS mwpipe
+FROM rust:1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS mwpipe
 # aws-lc-rs (TLS) and mp3lame-sys (LAME, the MP3 encoder of the voices step) compile C code. They need no CMake,
 # Go or bindgen on x86_64 and aarch64 musl.
 RUN apk add --no-cache gcc musl-dev
