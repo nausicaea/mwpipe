@@ -102,6 +102,27 @@ example `voices.toml` uses it. The first start downloads the image and the model
    docker compose stop tts-cuda
    ```
 
+### Options of the TTS server
+
+`tts-cuda` uses flash attention, which makes each line faster
+([ADR-0027](adr/0027-flash-attention-for-the-tts-server.md)). To give audio.cpp other options, set `command` in
+`compose.override.yaml`. Its first word is the backend. This list replaces the list of `compose.yaml`. For example,
+this file stops flash attention:
+
+```yaml
+services:
+  tts-cuda:
+    command: [cuda, --session-option, omnivoice.perf_mode=off]
+```
+
+Then start the service again with `docker compose up -d --wait tts-cuda`. The
+[audio.cpp documentation](https://github.com/0xShug0/audio.cpp/blob/v0.9.9/docs/models/omnivoice.md#session-options-use-with---session-option)
+lists the session options of OmniVoice.
+
+mwpipe does not know these options. Thus a change does not make the files in the cache again.
+
+### Docker on macOS
+
 Docker on macOS cannot use the GPU. On a Mac, start a server outside Docker, for example LocalAI or the macOS release of
 audio.cpp, and [use it as a different server](#use-a-different-tts-server).
 

@@ -41,7 +41,8 @@ MIN_CUDA = "12.9"
 # The entrypoint writes the two files and starts the gate. -I: Python imports nothing from the current directory.
 ENTRYPOINT = ('cd /tmp && printf %s "$MWPIPE_START" | base64 -d > start.sh && '
               'printf %s "$MWPIPE_GATE" | base64 -d > gate.py && unset MWPIPE_START MWPIPE_GATE && cd /app && '
-              "exec python3 -I /tmp/gate.py sh /tmp/start.sh cuda")
+              "exec python3 -I /tmp/gate.py sh /tmp/start.sh cuda "
+              "--session-option omnivoice.perf_mode=flash_attention")
 LOG = logging.getLogger("runpod-audio-cpp")
 
 

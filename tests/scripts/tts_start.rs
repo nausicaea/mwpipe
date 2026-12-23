@@ -47,11 +47,15 @@ impl TtsStart {
     }
 
     fn run_with(&self, backend: &str, more: &[(&str, &str)]) -> (Output, String) {
+        self.run_args(&[backend], more)
+    }
+
+    fn run_args(&self, args: &[&str], more: &[(&str, &str)]) -> (Output, String) {
         let path = |name: &str| self.dir.path().join(name).to_str().unwrap().to_string();
         let (models, devices, server) = (path("models"), path("dri"), path("server"));
         let env =
             [&[("TTS_MODELS_DIR", &*models), ("TTS_DEVICES_DIR", &*devices), ("TTS_SERVER", &*server)], more].concat();
-        let output = sh(&root("docker/tts/start.sh"), &[backend], &self.dir.path().join("bin"), &env, None);
+        let output = sh(&root("docker/tts/start.sh"), args, &self.dir.path().join("bin"), &env, None);
         (output, fs::read_to_string(self.dir.path().join("log")).unwrap_or_default())
     }
 }
@@ -95,6 +99,16 @@ fn tts_start_with_vulkan_needs_a_usable_gpu(#[case] device: bool) {
     assert_eq!(output.status.success(), device);
     assert_eq!(log.contains("--backend vulkan"), device, "{log}");
     assert_eq!(stderr(&output).contains("RENDER_GID"), !device);
+}
+
+/// The `command` of a TTS service gives the server its options, each as one argument.
+#[rstest]
+#[case::none(&["cuda"], "--no-ui")]
+#[case::options(&["cpu", "--session-option", "a=b", "--log"], "--no-ui --session-option a=b --log")]
+fn tts_start_gives_more_arguments_to_the_server(#[case] args: &[&str], #[case] end: &str) {
+    let (output, log) = TtsStart::new("good").run_args(args, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(log.trim_end().ends_with(end), "{log}");
 }
 
 /// The gate of a rented GPU starts the server on a local address (`docker/tts/gate.py`).

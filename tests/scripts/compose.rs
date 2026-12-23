@@ -50,7 +50,7 @@ fn compose_mounts_both_secrets() {
     assert!(compose.contains("${TTS_API_KEY_SECRET:-./secrets/tts_api_key}"));
 }
 
-fn yaml(path: &str) -> yaml_rust2::Yaml {
+pub(super) fn yaml(path: &str) -> yaml_rust2::Yaml {
     yaml_rust2::YamlLoader::load_from_str(&read(path)).unwrap().remove(0)
 }
 

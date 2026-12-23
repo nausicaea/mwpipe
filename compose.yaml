@@ -80,7 +80,7 @@ services:
     <<: *tts
     image: ghcr.io/0xshug0/audio.cpp:0.9.9-full-cuda12@sha256:46247936bdf79043995beb96eb15fe9de46a24e47b6dc695b52e0c4c801d04e9
     profiles: [tts-cuda]
-    command: [cuda]
+    command: [cuda, --session-option, omnivoice.perf_mode=flash_attention]   # start.sh gives the options to audio.cpp
     deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }] } } }
 
   # AMD or Intel GPU on a Linux host. Set RENDER_GID in .env.
