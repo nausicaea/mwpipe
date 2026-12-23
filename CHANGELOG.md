@@ -1,3 +1,9 @@
+## v1.21.0 (2026-12-24)
+
+### Feat
+
+- **voices**: make batches of lines, and use flash attention on all backends (#187)
+
 ## v1.20.1 (2026-12-23)
 
 ### Fix
