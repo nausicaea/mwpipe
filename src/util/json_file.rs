@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use super::{Context, Error, Result, write_atomic};
 
@@ -23,6 +24,16 @@ pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 /// Read a JSON file. Return the default value if the file does not exist.
 pub fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
     Ok(load_json(path)?.unwrap_or_default())
+}
+
+/// Replace each text in a JSON value, also in its tables and lists. The keys and the other values stay the same.
+pub fn map_texts(value: &Value, replace: &dyn Fn(&str) -> String) -> Value {
+    match value {
+        Value::String(text) => Value::String(replace(text)),
+        Value::Array(list) => list.iter().map(|v| map_texts(v, replace)).collect(),
+        Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), map_texts(v, replace))).collect(),
+        other => other.clone(),
+    }
 }
 
 /// Write a JSON file atomically, with sorted keys and an indent of 2.

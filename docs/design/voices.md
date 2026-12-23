@@ -209,7 +209,9 @@ The request is:
 {"model": "<model>", "voice": "<voice>", "input": "<text>", "response_format": "wav"}
 ```
 
-The request also has `language` if `[tts]` sets it. If the server does not accept `wav`, mwpipe asks for `mp3` (ADR-0019).
+The request also has `language` if `[tts]` sets it, and the fields of `[tts.fields]` with a new `{random_seed}` for each
+request (LocalAI uses a fixed seed; see [the guide](../voices-guide.md#the-seed)). If the server does not accept `wav`,
+mwpipe asks for `mp3` (ADR-0019).
 
 A voice in `voices.toml` is a voice name of the service, or `original`. For a voice name, mwpipe sends only
 that name, and the service selects the voice.

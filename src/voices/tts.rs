@@ -1,17 +1,19 @@
 //! The client for the TTS servers: servers with the OpenAI-compatible endpoint `POST /v1/audio/speech`.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::io::Read;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
-use crate::util::{Error, Result};
+use crate::util::{Error, Result, map_texts};
 
 use super::audio;
 use super::cloning::Speaker;
-use super::config::{Server, TtsConfig};
+use super::config::{RANDOM_SEED, Server, TtsConfig};
 
 /// The largest audio answer for one line.
 pub const MAX_AUDIO: u64 = 64 << 20;
@@ -57,6 +59,12 @@ impl HttpTts {
     pub fn new(keys: Keys) -> Self {
         HttpTts { http: UreqHttp::new(), keys, sleep: std::thread::sleep, mp3_only: Mutex::default() }
     }
+}
+
+/// A random number for `RANDOM_SEED`. It is less than 2^31, because some servers read a signed number of 32 bits.
+fn random_seed() -> u64 {
+    // the standard library gives each `RandomState` different keys
+    RandomState::new().hash_one(0) >> 33
 }
 
 /// The result of one request for a line. `Retry`: the connection failed, or a proxy answered with a temporary
@@ -106,8 +114,11 @@ impl<H: Http + Sync> HttpTts<H> {
 
     /// The requests for a line in the format `format` ("wav" or "mp3"). The result is `Done` or `Rejected`.
     fn post(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str, format: &str) -> Attempt {
-        // the fields of the speaker first: they cannot replace the fields of the OpenAI request
-        let mut body = speaker.fields.clone();
+        // the fields of the settings and the speaker first: they cannot replace the fields of the OpenAI request
+        let seed = random_seed().to_string();
+        let fill = |value| map_texts(value, &|text| text.replace(RANDOM_SEED, &seed));
+        let mut body: serde_json::Map<_, _> = cfg.fields.iter().map(|(k, v)| (k.clone(), fill(v))).collect();
+        body.extend(speaker.fields.clone());
         for (field, value) in [("model", cfg.model.as_str()), ("voice", &speaker.voice), ("input", text)] {
             body.insert(field.into(), value.into());
         }
@@ -336,6 +347,33 @@ pub(crate) mod tests {
             {"model": "m", "voice": "ref", "input": "Hi.", "response_format": "wav", "ref_text": "Hello there."}
         );
         assert_eq!(sent[0].3.as_ref(), Some(&expected));
+    }
+
+    #[test]
+    fn each_request_has_the_fields_of_the_settings_with_a_new_seed() {
+        let tts = http_tts(Some((200, &wav_answer())), None);
+        let mut cfg = cfg().tts;
+        cfg.fields.insert("params".into(), serde_json::json!({"seed": RANDOM_SEED, "steps": 32}));
+        let mut speaker = Speaker::named("ref");
+        speaker.fields.insert("ref_text".into(), "Say {random_seed}.".into());
+        for _ in 0..3 {
+            tts.speak(&cfg, &first(), &speaker, "Hi {random_seed}.").unwrap();
+        }
+        let sent = tts.http.sent.lock().unwrap();
+        let seeds: HashSet<u32> = sent
+            .iter()
+            .map(|request| {
+                let body = request.3.as_ref().unwrap();
+                assert_eq!(body["params"]["steps"], 32);
+                // only the fields of the settings have the placeholder
+                assert_eq!(
+                    (&body["ref_text"], &body["input"]),
+                    (&"Say {random_seed}.".into(), &"Hi {random_seed}.".into())
+                );
+                body["params"]["seed"].as_str().unwrap().parse().unwrap()
+            })
+            .collect();
+        assert!(seeds.len() == 3 && seeds.iter().all(|seed| *seed < 1 << 31), "{seeds:?}");
     }
 
     #[rstest]

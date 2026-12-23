@@ -110,7 +110,7 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
   container, `localhost` is the container itself. On Linux, the server must also accept connections from the Docker
   network, not only on `127.0.0.1`.
 - **LocalAI:** Install the model with `local-ai models install omnivoice-cpp-hq`. Then set `model = "omnivoice-cpp-hq"`
-  in `[tts]` and `method = "localai"` in `[cloning]`.
+  in `[tts]` and `method = "localai"` in `[cloning]`, and add the [random seed](#the-seed).
 - **audio.cpp outside Docker:** Start it with the options of [`docker/tts/start.sh`](../docker/tts/start.sh). Keep
   `model` and `[cloning]` of the example.
 - **Other servers:** See [How the server gets the clip](voices-cloning.md#how-the-server-gets-the-clip).
@@ -430,6 +430,29 @@ the voices before a full run, set `language` and use `voices preview`.
 - LocalAI gives the value to the model. A different server can ignore it.
 - **A change of `language` makes all files again**, because the language changes the audio. Without `language`, the
   files in the cache stay good.
+
+### The seed
+
+A TTS model uses random numbers. The seed selects them: the same seed gives the same audio for the same text. mwpipe
+sends no seed by default, because the name of the field is different for each server:
+
+| Server | Without a seed | Field for the seed |
+| --- | --- | --- |
+| audio.cpp | Different audio each time | `seed` |
+| LocalAI (OmniVoice) | The same audio each time | `seed` in `params` |
+
+With LocalAI, add a random seed to `config/voices.toml`. Else you get the same audio when you make a line again:
+
+```toml
+[tts.fields]
+params = { seed = "{random_seed}" }
+```
+
+- mwpipe adds the fields of `[tts.fields]` to each speech request, for all servers and all voices.
+- `{random_seed}` is a new random number for each request, from 0 to 2147483647. It is always a text. For a fixed seed,
+  write a value in its place, for example `"7"` for LocalAI.
+- `[tts.fields]` does not change the names of the files in the cache. Thus a change of it does not make files again.
+- A field must not be in `[cloning.fields]` too.
 
 ## More TTS servers
 
