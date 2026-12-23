@@ -1,3 +1,20 @@
+## v1.20.0 (2026-12-23)
+
+### Feat
+
+- **voices**: add filters, a random seed and voices forget (#170)
+- **voices**: select the voice files that only scripts play in [cloning.references] (#167)
+- **voices**: run audio.cpp on a rented GPU behind a small access check (#161)
+- **voices**: give an optional TTS server (audio.cpp with OmniVoice) in compose.yaml (#157)
+
+### Fix
+
+- **voices**: add silence at the end of each reference clip (#168)
+- **voices**: keep the peak in the MP3 encoding, thus normalize is idempotent (#158)
+- **install**: apply the size limit and the containment to all installs (#150)
+- **voice-designer**: correct the findings of the JavaScript examination (#148)
+- **compose**: pass GOCOVERIFY_ARGS and LUMENAIRE_ARGS into the container (#147)
+
 ## v1.19.0 (2026-12-22)
 
 ### BREAKING CHANGE
