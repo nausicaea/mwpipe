@@ -22,6 +22,8 @@ You do not prepare voices on the server. mwpipe does these things:
    that voice. A line for one character gives a clip of that character.
 2. It joins some of these clips into one WAV clip of about `reference_seconds`, with their words as the transcript. The
    greetings come first, because they have the normal speaking voice.
+   It adds 0.3 s of silence at the end of each clip, also of the clips that you select or design. Without silence, OmniVoice
+   can make a short muttering before the speech ([ADR-0025](adr/0025-silence-after-the-reference.md)).
 3. It gives the clip to the TTS server.
 
 ### How the server gets the clip
