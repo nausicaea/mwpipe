@@ -140,10 +140,34 @@ pub fn find_clips(order: &LoadOrder) -> BTreeMap<String, Vec<Clip>> {
     clips
 }
 
+/// All usable `Say` lines of the scripts, also the lines that `find_clips` gives to no voice: `Player->Say` (the scripts
+/// of Dagoth Ur play his voice in this way) and the scripts of no character. Only the user can know the speaker, thus
+/// only `pick` uses them. A script can name a WAV file where the game has an MP3 file: the name of the clip is then the
+/// MP3 file, as the game finds it.
+pub fn script_clips(order: &LoadOrder) -> Vec<Clip> {
+    let mut clips = Vec::new();
+    for text in order.scripts.values() {
+        for say in SAY.captures_iter(text) {
+            let sound = game_path(say[3].trim());
+            let sound = sound.strip_suffix(".wav").map(|stem| format!("{stem}.mp3")).unwrap_or(sound);
+            clips.extend(usable(&sound, &say[4], SAY_RANK));
+        }
+    }
+    sort_clips(&mut clips); // the scripts have no order
+    clips
+}
+
 /// The clips of a hand-picked reference (`[cloning.references]`): the voiced lines with these sound files, in this
-/// order. A file can be a line of any voice. Return the files that are not a usable voiced line of `clips`.
-pub fn pick(clips: &BTreeMap<String, Vec<Clip>>, files: &[String]) -> std::result::Result<Vec<Clip>, Vec<String>> {
-    let by_sound: HashMap<&str, &Clip> = clips.values().flatten().map(|c| (c.sound.as_str(), c)).collect();
+/// order. A file can be a line of any voice (`clips`, from `find_clips`) or of any script (`said`, from `script_clips`).
+/// Return the files that are not a usable voiced line.
+pub fn pick(
+    clips: &BTreeMap<String, Vec<Clip>>,
+    said: &[Clip],
+    files: &[String],
+) -> std::result::Result<Vec<Clip>, Vec<String>> {
+    // a line of `clips` has priority
+    let by_sound: HashMap<&str, &Clip> =
+        said.iter().chain(clips.values().flatten()).map(|c| (c.sound.as_str(), c)).collect();
     let (found, unknown): (Vec<_>, Vec<_>) = files.iter().partition(|f| by_sound.contains_key(f.as_str()));
     if !unknown.is_empty() {
         return Err(unknown.into_iter().cloned().collect());
@@ -374,6 +398,29 @@ pub(crate) mod tests {
         assert_eq!(clips["twin_a"][0].text, "We are two of us.");
     }
 
+    /// The lines of a script for the player or without a character are only for `pick`.
+    #[rstest]
+    fn script_clips_have_the_lines_without_a_known_speaker(dir: TempDir) {
+        let order = load(
+            dir.path(),
+            &[
+                npc("dagoth", "Dark Elf", false, "", ""),
+                script(
+                    "Welcome",
+                    "begin Welcome\r\n\tPlayer->Say, \"Vo\\Misc\\Welcome B.wav\", \"Welcome to this place.\"\r\nend",
+                ),
+                script("Taunt", "begin Taunt\nPlayer->Say  \"vo\\misc\\Taunt 1.mp3\" \"Come to me, friend.\"\nend"),
+                script("Short", "begin Short\nPlayer->Say \"vo\\misc\\hm.mp3\" \"Hmm.\"\nend"),
+            ],
+        );
+        assert!(find_clips(&order).is_empty());
+        let clips = script_clips(&order);
+        let found: Vec<_> = clips.iter().map(|c| (c.sound.as_str(), c.text.as_str())).collect();
+        let expected =
+            [("vo/misc/taunt 1.mp3", "Come to me, friend."), ("vo/misc/welcome b.mp3", "Welcome to this place.")];
+        assert_eq!(found, expected);
+    }
+
     #[rstest]
     fn the_greetings_come_first_and_cries_and_mumbling_are_not_used(dir: TempDir) {
         let line = |id: &str| {
@@ -477,6 +524,7 @@ pub(crate) mod tests {
     #[rstest]
     #[case::given_order(&["vo/d/m/two.mp3", "vo/k/m/one.mp3"], Ok(vec!["Two.", "Khajiit one."]))]
     #[case::one_voice(&["vo/d/m/one.mp3"], Ok(vec!["One."]))]
+    #[case::script(&["vo/d/m/said.mp3", "vo/d/m/one.mp3"], Ok(vec!["Said.", "One."]))]
     #[case::unknown(&["vo/d/m/one.mp3", "vo/d/m/x.mp3", "vo/k/m/y.mp3"], Err(vec!["vo/d/m/x.mp3", "vo/k/m/y.mp3"]))]
     fn pick_finds_the_files_in_the_given_order(
         #[case] files: &[&str],
@@ -490,7 +538,8 @@ pub(crate) mod tests {
             ),
         ]);
         let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        let result = pick(&clips, &files).map(|list| list.into_iter().map(|c| c.text).collect::<Vec<_>>());
+        let result = pick(&clips, &[clip("one", "Not this."), clip("said", "Said.")], &files)
+            .map(|list| list.into_iter().map(|c| c.text).collect::<Vec<_>>());
         let expected = expected
             .map(|texts| texts.iter().map(|t| t.to_string()).collect())
             .map_err(|files| files.iter().map(|f| f.to_string()).collect());

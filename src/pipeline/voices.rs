@@ -328,7 +328,7 @@ mod tests {
     use crate::util::{capture_logs, walk_files};
     use crate::voices::audio::tests::TONE;
     use crate::voices::cloning::tests::FakeCloner;
-    use crate::voices::records::tests::{cell, dial, info, npc, plugin};
+    use crate::voices::records::tests::{cell, dial, info, npc, plugin, script};
     use crate::voices::tts::tests::FakeTts;
     use rstest::rstest;
     use std::fs;
@@ -776,6 +776,33 @@ mod tests {
         capture_logs(|| run_with(&s, &tts, &cloner, true)).0.unwrap();
         let texts = cloner.texts.lock().unwrap().clone();
         assert_eq!(texts["nord/m"], ["I am the one and only."; 3].join(" "));
+    }
+
+    /// A script plays the voice of a creature from the player, and names a WAV file (Dagoth Ur). The automatic clips do
+    /// not have the line, but the user can select it.
+    #[rstest]
+    #[case::not_picked("", None)]
+    #[case::picked("\n[cloning.references]\ndagoth = ['Vo/a/God.mp3']", Some("I am a god, my friend."))]
+    fn a_creature_gets_the_picked_lines_of_the_player(
+        dir: TempDir,
+        #[case] picked: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        let s = setup_cloning(dir.path(), &format!("[voices]\ndefault = \"original\"{picked}"));
+        touch(&s.morrowind_data.join("Sound/Vo/a/God.mp3"), &TONE.repeat(4));
+        let records = [
+            crate::testutil::record(b"CREA", &[(b"NAME", b"dagoth\0")]),
+            script("Welcome", "begin Welcome\nPlayer->Say, \"Vo\\a\\God.wav\", \"I am a god, my friend.\"\nend"),
+            cell("Red Mountain", None, "", &["dagoth"]),
+            dial("t", 0),
+            info("g", "Come to me.", -1, &[(b"ONAM", "dagoth")]),
+        ];
+        plugin(&s.mods_dir.join("Mod/Mod.esp"), &records);
+        let (tts, cloner) = (FakeTts::default(), FakeCloner::default());
+        capture_logs(|| run_with(&s, &tts, &cloner, true)).0.unwrap();
+        assert_eq!(cloner.texts.lock().unwrap().get("dagoth").map(String::as_str), expected);
+        let made = tts.calls.lock().unwrap().iter().any(|(_, text)| text == "Come to me.");
+        assert_eq!(made, expected.is_some());
     }
 
     #[rstest]

@@ -325,6 +325,7 @@ fn picked_clips(
     copies: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Vec<Clip>>> {
     let mut picked = BTreeMap::new();
+    let said = if vcfg.cloning.references.is_empty() { Vec::new() } else { cloning::script_clips(order) };
     for (name, files) in &vcfg.cloning.references {
         if !cloning::is_group(name) && !order.npcs.contains_key(name) && !order.creatures.contains(name) {
             bail!(
@@ -332,7 +333,7 @@ fn picked_clips(
                  an NPC or creature"
             );
         }
-        match cloning::pick(all, files) {
+        match cloning::pick(all, &said, files) {
             Ok(list) => {
                 picked.insert(copies.get(name).cloned().unwrap_or_else(|| name.clone()), list);
             }

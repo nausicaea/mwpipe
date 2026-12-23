@@ -50,7 +50,7 @@ you made yourself. The next run makes the profiles of mwpipe again:
 
 ### Characters with a voice of their own
 
-With `unique_actors = true` (the default), each character with voice files of its own (for example Vivec or Dagoth Ur)
+With `unique_actors = true` (the default), each character with voice files of its own (for example Vivec or Almalexia)
 gets its own voice. A clone of a short clip is weak: a character with less than `unique_min_seconds` (default 6) of usable
 voice files keeps the voice of its race and sex. An entry in `[actors]` replaces that voice; `"original"` there has no
 minimum.
@@ -85,6 +85,19 @@ order. `reference_seconds` does not apply; the clip can have at most 60 seconds.
 `[cloning.references]` gets its own voice also if its clip is shorter than `unique_min_seconds`. The step stops
 if a file is not a usable voiced line (a greeting, a topic or a `Say` in a script, with 3 or more words and no
 text macros), or if the files give less than 3 seconds of audio. A new clip makes the lines of that voice again.
+
+### Voices that only scripts play
+
+mwpipe does not use the lines that a script plays from the player (`Player->Say`) for the automatic clips, because it cannot
+know who speaks. An example is Dagoth Ur. Select these files yourself:
+
+```toml
+[cloning.references]
+"dagoth_ur_1" = ['Vo\Misc\Dagoth Ur Welcome A.mp3']
+"dagoth_ur_2" = ['Vo\Misc\Dagoth Ur Welcome A.mp3']
+```
+
+If the script names a `.wav` file but the game has an `.mp3` file, write the name with `.mp3`.
 
 ## Races without voice files
 
