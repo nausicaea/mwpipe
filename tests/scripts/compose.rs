@@ -93,7 +93,7 @@ fn example_settings_use_the_tts_service() {
     let alias = yaml("compose.yaml")["x-tts"]["networks"]["default"]["aliases"][0].as_str().unwrap().to_string();
     let (settings, script) = (read("config/voices.toml"), read("docker/tts/start.sh"));
     assert!(settings.contains(&format!("\nendpoint = \"http://{alias}:8080/v1\"\n")));
-    assert!(script.contains("--port 8080"));
+    assert!(script.contains("--port \"${TTS_PORT:-8080}\""));
     // without --model-id, the name of the model is its family
     assert!(settings.contains("\nmodel = \"omnivoice\"\n") && script.contains("--family omnivoice"));
 }

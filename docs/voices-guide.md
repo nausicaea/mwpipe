@@ -13,7 +13,7 @@ mwpipe distributes no audio and no voices: your own TTS server makes the files.
 | Start a TTS server | [The TTS server of `compose.yaml`](#the-tts-server-of-composeyaml) |
 | Know the time and the cost before a long run | [Estimate the time and the cost](#estimate-the-time-and-the-cost) |
 | Use the voices of the game, or design a voice | [Cloned and designed voices](voices-cloning.md) |
-| Use more computers or a rented GPU | [More TTS servers](#more-tts-servers), [LocalAI on a rented GPU](voices-rented-gpu.md) |
+| Use more computers or a rented GPU | [More TTS servers](#more-tts-servers), [A TTS server on a rented GPU](voices-rented-gpu.md) |
 | Make the voices on one computer and play on another | [Move the voices to another computer](#move-the-voices-to-another-computer) |
 | Update from an old mwpipe version | [Notes for updates](#notes-for-updates) |
 
@@ -405,7 +405,8 @@ the voices before a full run, set `language` and use `voices preview`.
 ## More TTS servers
 
 The step can use more than one TTS server at the same time, for example LocalAI on this computer and LocalAI on
-a second computer of your network. Each server needs the same `model`. Add each other server to
+a second computer of your network. `model` and `[cloning]` apply to all servers. Thus you can use audio.cpp together with
+audio.cpp, or LocalAI together with LocalAI, but not audio.cpp together with LocalAI. Add each other server to
 `config/voices.toml`:
 
 ```toml

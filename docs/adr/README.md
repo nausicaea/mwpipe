@@ -41,3 +41,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0021](0021-third-party-licences.md) | Obey the licences of the software in the images, and publish its source code | Accepted |
 | [0022](0022-test-the-voice-designer-with-node.md) | Keep the voice designer in one HTML file, and test it with Node.js | Accepted |
 | [0023](0023-audio-cpp-as-default-tts-server.md) | Give an optional TTS server (audio.cpp) in `compose.yaml` | Accepted |
+| [0024](0024-audio-cpp-on-a-rented-gpu.md) | Run audio.cpp on a rented GPU behind a small access check | Proposed |

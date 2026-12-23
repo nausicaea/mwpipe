@@ -31,6 +31,8 @@ fn python_scripts_are_valid_for_python_3_9(
     #[values(
         "scripts/voices-cost.py",
         "scripts/runpod-localai.py",
+        "scripts/runpod-audio-cpp.py",
+        "docker/tts/gate.py",
         "scripts/import-voicedesign-models.py",
         "docker/third-party.py"
     )]

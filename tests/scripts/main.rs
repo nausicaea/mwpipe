@@ -2,14 +2,17 @@
 //! helpers that two or more modules use.
 
 mod compose;
+mod fake_http;
 mod fetch_gitlab_tool;
 mod image;
 mod import_voicedesign_models;
 mod licences;
 mod localai_image;
 mod mwpipe_sh;
+mod runpod_audio_cpp;
 mod runpod_localai;
 mod syntax;
+mod tts_gate;
 mod tts_start;
 mod update_tool_hashes;
 mod voice_designer;

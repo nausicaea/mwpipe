@@ -2,6 +2,8 @@
 # start.sh BACKEND: the entrypoint of the TTS services in compose.yaml (ADR-0023). BACKEND is cuda, vulkan or cpu.
 # It downloads the pinned OmniVoice model if it is missing or has a different SHA-256, and starts the audio.cpp server.
 #
+# TTS_HOST and TTS_PORT give the address of the server. gate.py uses them on a rented GPU (ADR-0024).
+#
 # OmniVoice has the licence CC-BY-NC 4.0. The 16-bit file (BF16) has the precision of the listening tests of mwpipe.
 # To update the model, set the commit and the SHA-256 of the file from
 # https://huggingface.co/api/models/audio-cpp/audio.cpp-gguf?blobs=true. A new model can change the voices.
@@ -42,4 +44,4 @@ if ! has_pinned_hash "$model"; then
 fi
 
 exec "${TTS_SERVER:-/app/entrypoint.sh}" server --family omnivoice --task tts --model "$model" \
-    --backend "$backend" --host 0.0.0.0 --port 8080 --no-ui
+    --backend "$backend" --host "${TTS_HOST:-0.0.0.0}" --port "${TTS_PORT:-8080}" --no-ui
