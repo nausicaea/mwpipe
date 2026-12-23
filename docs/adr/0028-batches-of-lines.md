@@ -1,6 +1,6 @@
 # ADR-0028: Send batches of lines to audio.cpp
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context

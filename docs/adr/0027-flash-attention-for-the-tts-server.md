@@ -1,6 +1,6 @@
 # ADR-0027: Use flash attention in the TTS server
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 
 ## Context
