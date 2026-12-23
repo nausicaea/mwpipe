@@ -8,9 +8,17 @@ use std::time::Duration;
 use rstest::rstest;
 
 use super::fake_http::FakeHttp;
-use super::{root, sha256_hex};
+use super::{read, root, sha256_hex, stderr};
 
 const KEY: &str = "test-only-key";
+
+/// The gate with the arguments `args`. It listens only on this computer: with the default address 0.0.0.0, the firewall
+/// of macOS asks the user to permit incoming connections.
+fn gate(args: &[&str]) -> Command {
+    let mut command = Command::new("python3");
+    command.arg("-I").arg(root("docker/tts/gate.py")).args(args).env("GATE_HOST", "127.0.0.1");
+    command
+}
 
 struct Gate {
     process: Child,
@@ -24,8 +32,7 @@ impl Gate {
         let server = FakeHttp::start(routes.iter().map(|(r, c, b)| (r.to_string(), *c, b.to_string())).collect());
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // `cat` is the command that the gate starts: it stops when the test closes its input
-        let process = Command::new("python3")
-            .args(["-I", root("docker/tts/gate.py").to_str().unwrap(), "cat"])
+        let process = gate(&["cat"])
             .env("GATE_PORT", port.to_string())
             .env("GATE_SERVER_PORT", server.url.rsplit(':').next().unwrap())
             .env("GATE_HEADER_TIME", "1")
@@ -191,11 +198,7 @@ fn the_gate_refuses(#[case] route: &str, #[case] headers: &str, #[case] status: 
 /// The gate has no open mode: without a correct hash, it does not start, and it does not start the server.
 #[rstest]
 fn the_gate_does_not_start_without_a_hash(#[values("", "abc", "{{ RUNPOD_SECRET_x }}")] hash: &str) {
-    let output = Command::new("python3")
-        .args(["-I", root("docker/tts/gate.py").to_str().unwrap(), "echo", "started"])
-        .env("MWPIPE_TTS_KEY_SHA256", hash)
-        .output()
-        .unwrap();
+    let output = gate(&["echo", "started"]).env("MWPIPE_TTS_KEY_SHA256", hash).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
 }
@@ -204,12 +207,18 @@ fn the_gate_does_not_start_without_a_hash(#[values("", "abc", "{{ RUNPOD_SECRET_
 #[test]
 fn the_server_listens_only_in_the_pod() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let output = Command::new("python3")
-        .args(["-I", root("docker/tts/gate.py").to_str().unwrap(), "sh", "-c", "echo $TTS_HOST:$TTS_PORT"])
+    let output = gate(&["sh", "-c", "echo $TTS_HOST:$TTS_PORT"])
         .env("GATE_PORT", port.to_string())
         .env("MWPIPE_TTS_KEY_SHA256", sha256_hex(KEY.as_bytes()))
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "127.0.0.1:8081\n");
+    assert!(stderr(&output).contains(&format!("listening on 127.0.0.1:{port}")), "{}", stderr(&output));
+}
+
+/// On a pod, the gate must listen for other computers. The test does not start it with this address (see `gate`).
+#[test]
+fn the_gate_listens_for_other_computers_by_default() {
+    assert!(read("docker/tts/gate.py").contains(r#"HOST = os.environ.get("GATE_HOST", "0.0.0.0")"#));
 }

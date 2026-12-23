@@ -35,7 +35,9 @@ fi
 name="$1"
 version="$2"
 want="${3:-}"
-asset="$name-linux-${TARGETARCH:?TARGETARCH not set (build with BuildKit)}"
+# Not ${TARGETARCH:?}: with an EXIT trap, bash 3.2 (the sh of macOS) then stops with the exit code 0.
+[ -n "${TARGETARCH:-}" ] || { echo "TARGETARCH not set (build with BuildKit)" >&2; exit 1; }
+asset="$name-linux-$TARGETARCH"
 base="https://gitlab.com/api/v4/projects/modding-openmw%2F$name/jobs/artifacts/$version/raw/dist"
 
 curl -fsSL -o "$tmp/$asset.zip" "$base/$asset.zip?job=package" ||
