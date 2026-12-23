@@ -38,7 +38,7 @@ RUN git config --global advice.detachedHead false \
     done
 
 # ---- Go tools: prebuilt binaries from the GitLab CI artifacts of a pinned tag ----------------
-FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS go-tools
+FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS go-tools
 RUN apk add --no-cache curl git go unzip
 ARG TARGETARCH
 # The commit of the tag is for the source image. The build stops if the zip is from a different commit.
@@ -77,7 +77,7 @@ ADD --checksum=sha256:911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467
     https://raw.githubusercontent.com/golang/go/go1.27.3/LICENSE /out/licenses/go/LICENSE
 
 # ---- 7-Zip: the official static build. The Alpine package cannot extract RAR archives. ----------
-FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS seven-zip
+FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS seven-zip
 RUN apk add --no-cache curl xz
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=ip7z/7zip
@@ -156,13 +156,13 @@ RUN sh /usr/local/lib/mwpipe/rust-sources.sh /sources/mwpipe mwpipe /licenses/mw
  && cp "$doc/COPYRIGHT-library.html" /licenses/rust/
 
 # ---- The Alpine packages of the program image ----------------------------------------------------
-FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime-base
+FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime-base
 # Alpine packages are not version-pinned: Alpine drops old versions from its mirrors, so pins
 # break builds within weeks. The base image digest (Renovate) is what moves them forward.
 RUN apk add --no-cache perl libarchive-tools
 
 # ---- The source code and the licences of these packages ------------------------------------------
-FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine-sources
+FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS alpine-sources
 RUN apk add --no-cache abuild curl git
 COPY docker/alpine-sources.sh /usr/local/bin/alpine-sources
 # From rust-base: only the packages that the static binaries contain.
