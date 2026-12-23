@@ -104,7 +104,7 @@ example `voices.toml` uses it. The first start downloads the image and the model
 
 ### Options of the TTS server
 
-`tts-cuda` uses flash attention, which makes each line faster
+The three services use flash attention, which makes each line faster
 ([ADR-0027](adr/0027-flash-attention-for-the-tts-server.md)). To give audio.cpp other options, set `command` in
 `compose.override.yaml`. Its first word is the backend. This list replaces the list of `compose.yaml`. For example,
 this file stops flash attention:
@@ -132,10 +132,10 @@ audio.cpp, and [use it as a different server](#use-a-different-tts-server).
   container, `localhost` is the container itself. On Linux, the server must also accept connections from the Docker
   network, not only on `127.0.0.1`.
 - **LocalAI:** Install the model with `local-ai models install omnivoice-cpp-hq`. Then set `model = "omnivoice-cpp-hq"`
-  in `[tts]` and `method = "localai"` in `[cloning]`, and add the [random seed](#the-seed).
+  and `batch = 1` in `[tts]`, and `method = "localai"` in `[cloning]`. Add the [random seed](#the-seed).
 - **audio.cpp outside Docker:** Start it with the options of [`docker/tts/start.sh`](../docker/tts/start.sh). Keep
   `model` and `[cloning]` of the example.
-- **Other servers:** See [How the server gets the clip](voices-cloning.md#how-the-server-gets-the-clip).
+- **Other servers:** Set `batch = 1` in `[tts]`. See [How the server gets the clip](voices-cloning.md#how-the-server-gets-the-clip).
 
 ## Commands
 
@@ -469,8 +469,14 @@ A TTS model that clones voices can need many seconds for one text. These setting
   to 5 s, but its voices are less close.
 - `reference_seconds` in `[cloning]`: a shorter clip makes each line faster (see
   [Cloned and designed voices](voices-cloning.md#the-length-of-the-clip)).
-- `concurrency`: audio.cpp and LocalAI make the requests for one model one after the other. More than 1 does not make the
-  step faster there.
+- `concurrency`: the number of requests at the same time (default 1). audio.cpp and LocalAI make the requests for one model
+  one after the other. But with 2, the server does not wait for the network between two lines. With a rented GPU, this made
+  the step 2 times faster.
+- `batch`: the number of lines in one request, from 1 to 64 (default 1). Only audio.cpp has this function, with
+  `method = "inline"`. With `concurrency = 2`, batches of 4 lines made the step 1.15 times faster with CUDA and 1.2 times
+  faster with Vulkan. Larger batches were not faster. On a CPU, a batch is not faster. A batch needs more memory: if it
+  fails, mwpipe logs a warning and makes its lines one at a time. The numbers are in
+  [ADR-0028](adr/0028-batches-of-lines.md).
 
 A change of the model, of a voice or of its clip makes all files of the voice again.
 
@@ -531,7 +537,8 @@ model = "omnivoice-cpp-hq"
 [[tts.servers]]
 endpoint = "http://federated.local:8080/v1"
 # name = "federated"   # default: the host name of the endpoint
-# concurrency = 1
+# concurrency = 1      # each server has its own values: see Models and speed
+# batch = 1
 ```
 
 All servers take their lines from one queue: when a server is free, it takes the next line. Thus a fast server
@@ -600,7 +607,7 @@ To get the cost on a rented server:
    the Xcode Command Line Tools (`xcode-select --install`) if `python3 --version` does not work.
 
 The script writes the rate, and the hours and the cost for each source and in total. The estimate is good only
-for the servers of the measured run: other servers, or a different `concurrency`, need a new test run. The rate is
+for the servers of the measured run: other servers, or a different `concurrency` or `batch`, need a new test run. The rate is
 a fit of the measured texts, thus a small test run gives a less accurate estimate.
 
 ## The reports as JSON

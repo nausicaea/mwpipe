@@ -101,10 +101,11 @@ fn tts_start_with_vulkan_needs_a_usable_gpu(#[case] device: bool) {
     assert_eq!(stderr(&output).contains("RENDER_GID"), !device);
 }
 
-/// The `command` of a TTS service gives the server its options, each as one argument.
+/// The `command` of a TTS service gives the server its options, each as one argument. They replace the default option.
 #[rstest]
-#[case::none(&["cuda"], "--no-ui")]
-#[case::options(&["cpu", "--session-option", "a=b", "--log"], "--no-ui --session-option a=b --log")]
+#[case::cuda(&["cuda"], "--busy-timeout-ms 0 --session-option omnivoice.perf_mode=flash_attention")]
+#[case::cpu(&["cpu"], "--busy-timeout-ms 0 --session-option omnivoice.perf_mode=flash_attention")]
+#[case::options(&["cpu", "--session-option", "a=b", "--log"], "--busy-timeout-ms 0 --session-option a=b --log")]
 fn tts_start_gives_more_arguments_to_the_server(#[case] args: &[&str], #[case] end: &str) {
     let (output, log) = TtsStart::new("good").run_args(args, &[]);
     assert!(output.status.success(), "{}", stderr(&output));

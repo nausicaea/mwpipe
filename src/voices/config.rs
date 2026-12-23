@@ -33,6 +33,9 @@ pub struct TtsConfig {
     /// thus more than 1 does not make the step faster there.
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    /// The number of lines in one request (`Server::batch`).
+    #[serde(default = "default_batch")]
+    pub batch: usize,
     /// Seconds for one line.
     #[serde(default = "default_timeout")]
     pub timeout: u64,
@@ -53,6 +56,11 @@ pub const RANDOM_SEED: &str = "{random_seed}";
 /// The fields of the speech request that `[tts.fields]` cannot set: mwpipe or another setting sets them.
 const REQUEST_FIELDS: [&str; 5] = ["model", "voice", "input", "response_format", "language"];
 
+/// The field of audio.cpp for the reference clip. Only the lines with this field can go into a batch.
+pub const VOICE_REF: &str = "voice_ref";
+/// The most lines in one request. `docker/tts/gate.py` has the same limit.
+pub const MAX_BATCH: usize = 64;
+
 /// An entry of `[[tts.servers]]`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +70,8 @@ struct ServerEntry {
     name: Option<String>,
     #[serde(default = "default_concurrency")]
     concurrency: usize,
+    #[serde(default = "default_batch")]
+    batch: usize,
 }
 
 /// One TTS server. The servers share the jobs: each worker takes the next job when it is free, thus a fast
@@ -74,10 +84,12 @@ pub struct Server {
     pub endpoint: String,
     /// The number of requests at the same time on this server.
     pub concurrency: usize,
+    /// The number of lines in one request (`POST <endpoint>/tasks/batch` of audio.cpp). 1: one line in each request.
+    pub batch: usize,
 }
 
 /// Check an endpoint and make the server. `table` names the entry in an error message.
-fn server(endpoint: &str, name: Option<&str>, concurrency: usize, table: &str) -> Result<Server> {
+fn server(endpoint: &str, name: Option<&str>, (concurrency, batch): (usize, usize), table: &str) -> Result<Server> {
     let endpoint = endpoint.trim().trim_end_matches('/');
     if endpoint.is_empty() {
         bail!("set endpoint in {table}, for example http://localai:8080/v1");
@@ -90,7 +102,10 @@ fn server(endpoint: &str, name: Option<&str>, concurrency: usize, table: &str) -
     if name.is_empty() || name.contains(['=', '#']) || name.chars().any(char::is_whitespace) {
         bail!("the name of the server in {table} must not be empty or have '=', '#' or spaces");
     }
-    Ok(Server { name, endpoint: endpoint.to_string(), concurrency: concurrency.max(1) })
+    if !(1..=MAX_BATCH).contains(&batch) {
+        bail!("batch in {table} must be from 1 to {MAX_BATCH}");
+    }
+    Ok(Server { name, endpoint: endpoint.to_string(), concurrency: concurrency.max(1), batch })
 }
 
 /// The voice value that clones the voice of the original game: from its voice files (see `crate::voices::cloning`).
@@ -246,6 +261,9 @@ fn default_model() -> String {
 fn default_concurrency() -> usize {
     1
 }
+fn default_batch() -> usize {
+    1
+}
 fn default_timeout() -> u64 {
     300
 }
@@ -299,14 +317,14 @@ impl VoiceConfig {
             Err(err) => bail!("{}", err.message()),
         };
         let tts = &mut cfg.tts;
-        let first = server(&tts.endpoint, tts.name.as_deref(), tts.concurrency, "[tts]")?;
+        let first = server(&tts.endpoint, tts.name.as_deref(), (tts.concurrency, tts.batch), "[tts]")?;
         tts.endpoint = first.endpoint.clone();
         tts.concurrency = first.concurrency;
         tts.servers = vec![first];
         tts.language = tts.language.take().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
         for (i, entry) in tts.more.iter().enumerate() {
             let table = format!("[[tts.servers]] number {}", i + 1);
-            let added = server(&entry.endpoint, entry.name.as_deref(), entry.concurrency, &table)?;
+            let added = server(&entry.endpoint, entry.name.as_deref(), (entry.concurrency, entry.batch), &table)?;
             if let Some(same) = tts.servers.iter().find(|s| s.name == added.name || s.endpoint == added.endpoint) {
                 bail!(
                     "two TTS servers have the name {} or the endpoint {}. Give each server its own name and \
@@ -364,6 +382,15 @@ impl VoiceConfig {
         if cloning.method == Method::Inline && cloning.fields.is_empty() {
             bail!(
                 "method = \"inline\" in [cloning] needs [cloning.fields], for example ref_audio = \"{{audio_base64}}\""
+            );
+        }
+        let has_clip = cloning.method == Method::Inline && cloning.fields.contains_key(VOICE_REF);
+        if let Some(server) = cfg.tts.servers.iter().find(|s| s.batch > 1).filter(|_| !has_clip) {
+            bail!(
+                "batch = {} for the TTS server {} needs audio.cpp, with method = \"inline\" in [cloning] and {VOICE_REF} in \
+                 [cloning.fields]. Set batch = 1 for a different server",
+                server.batch,
+                server.name
             );
         }
         for field in cfg.tts.fields.keys() {
@@ -540,6 +567,27 @@ mod tests {
     fn invalid_servers(#[case] servers: &str) {
         let text = format!("[tts]\nendpoint = \"http://x/v1\"\n{servers}");
         assert!(VoiceConfig::parse(&text).is_err(), "{text}");
+    }
+
+    const CLIP: &str = "[cloning]\nmethod = \"inline\"\n[cloning.fields]\nvoice_ref = \"{audio_base64}\"\n";
+
+    #[test]
+    fn each_server_has_its_batch() {
+        let server = "[[tts.servers]]\nendpoint = \"http://y\"\n";
+        let text = format!("[tts]\nendpoint = \"http://x\"\nbatch = 4\n{server}{CLIP}");
+        let servers = VoiceConfig::parse(&text).unwrap().tts.servers;
+        assert_eq!(servers.iter().map(|s| s.batch).collect::<Vec<_>>(), [4, 1]);
+    }
+
+    #[rstest]
+    #[case::zero(0, CLIP, "batch in [tts] must be from 1 to 64")]
+    #[case::too_large(65, CLIP, "batch in [tts] must be from 1 to 64")]
+    #[case::profiles(2, "", "needs audio.cpp")]
+    #[case::other_field(2, "[cloning]\nmethod = \"inline\"\n[cloning.fields]\nref_audio = \"x\"\n", "needs audio.cpp")]
+    fn invalid_batches(#[case] batch: usize, #[case] cloning: &str, #[case] message: &str) {
+        let text = format!("[tts]\nendpoint = \"http://x\"\nbatch = {batch}\n{cloning}");
+        let err = VoiceConfig::parse(&text).unwrap_err().to_string();
+        assert!(err.contains(message), "{err}");
     }
 
     #[test]

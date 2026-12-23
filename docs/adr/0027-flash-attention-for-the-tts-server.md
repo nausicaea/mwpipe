@@ -1,4 +1,4 @@
-# ADR-0027: Use flash attention in the TTS server with CUDA
+# ADR-0027: Use flash attention in the TTS server
 
 - Status: Proposed
 - Date: 2026-12-23
@@ -31,24 +31,32 @@ times are medians of 4 voices and include the network:
 Two speaker encoders (WeSpeaker and ReDimNet2+) compared the 16 cloned lines of each setting with the original voices. The
 mean similarity changed by 0.004 or less. A different seed changed it by 0.013 or less.
 
+For Vulkan, we made 32 lines on a rented RTX 5080, with 4 requests at the same time and 2 measurements for each setting:
+32.4 s and 32.6 s with `off`, 30.0 s and 30.0 s with `flash_attention`. The mean similarity (WeSpeaker, 16 lines) was 0.810
+and 0.811. For a CPU, the generator needed 129 s and 107 s for one line (2 threads, 32 steps, one measurement). We did
+not measure an AMD or Intel GPU.
+
 `docker/tts/start.sh` ignored all arguments after the backend. Thus a user could not set an option of audio.cpp.
 
 ## Options
 
 1. **Keep the default** of audio.cpp.
-2. **Set the option in `start.sh`.** audio.cpp stops if it gets the same option two times with different values. Thus a user
-   could not set a different value.
-3. **Set the option in `command` of `compose.yaml`**, and give all arguments of `start.sh` to audio.cpp.
+2. **Set the option in `command` of each service** in `compose.yaml` and in `scripts/runpod-audio-cpp.py`. The same value is
+   in four places.
+3. **Set the option in `start.sh`**, for all backends. audio.cpp stops if it gets the same option two times with different
+   values. Thus `start.sh` can set it only if the user gives no arguments.
 
 ## Decision
 
-We use option 3, for `tts-cuda` and for the pod of `scripts/runpod-audio-cpp.py`. A test makes sure that the two have the
-same arguments. `tts-vulkan` and `tts-cpu` keep the default, because we have no measurements for them.
+We use option 3. All backends have the same settings, from one place. `start.sh` gives its arguments after the backend to
+audio.cpp. These arguments replace the option of `start.sh`.
 
 ## Consequences
 
-- Good: Each line is faster with CUDA.
-- Good: A user can replace the options in `compose.override.yaml`.
+- Good: Each line is faster with each backend that we measured.
+- Good: A user can set other options in `compose.override.yaml`.
+- Bad: A user who sets a different option must also give the flash attention again, if they want it.
 - Bad: The audio can be a little different from the audio without flash attention. The cache key does not contain this
   setting, thus the files in the cache stay.
-- Bad: The speaker encoders measure only the voice. They do not find a wrong word or a wrong intonation.
+- Bad: The speaker encoders measure only the voice. They do not find a wrong word or a wrong intonation. In a listening
+  test with CUDA, the maintainer heard no difference.

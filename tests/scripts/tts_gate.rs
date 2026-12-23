@@ -28,7 +28,12 @@ struct Gate {
 
 impl Gate {
     fn start() -> Self {
-        let routes = [("GET /health", 200, "ok"), ("POST /v1/audio/speech", 200, "RIFF"), ("GET /secret", 200, "x")];
+        let routes = [
+            ("GET /health", 200, "ok"),
+            ("POST /v1/audio/speech", 200, "RIFF"),
+            ("GET /secret", 200, "x"),
+            ("POST /v1/tasks/batch", 200, "data: x"),
+        ];
         let server = FakeHttp::start(routes.iter().map(|(r, c, b)| (r.to_string(), *c, b.to_string())).collect());
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // `cat` is the command that the gate starts: it stops when the test closes its input
@@ -112,6 +117,49 @@ fn the_gate_checks_the_fields_of_a_speech_request(#[case] body: &str, #[case] st
     }
 }
 
+/// The gate accepts each batch that mwpipe can make.
+#[test]
+fn the_gate_and_mwpipe_have_the_same_limit_for_a_batch() {
+    let (gate, config) = (read("docker/tts/gate.py"), read("src/voices/config.rs"));
+    assert!(gate.contains("\nMAX_LINES = 64 "));
+    assert!(config.contains("const MAX_BATCH: usize = 64;"));
+}
+
+/// The body of a batch: each line has the checks of a speech request.
+#[rstest]
+#[case::fields_of_mwpipe(&format!(r#"{{"text":"a","language":"en","reference_text":"t","options":{{"seed":"7"}},{CLIP}}}"#), 200)]
+#[case::path(r#"{"text":"a","voice_ref":"/etc/passwd"}"#, 400)]
+#[case::path_in_options(r#"{"text":"a","options":{"voice_ref":"/etc/passwd"}}"#, 400)]
+#[case::clip_in_options(&format!(r#"{{"text":"a","options":{{{CLIP}}}}}"#), 400)]
+#[case::other_option(r#"{"text":"a","options":{"source_audio":"/etc/passwd"}}"#, 400)]
+#[case::other_field(r#"{"text":"a","audio":"/etc/passwd"}"#, 400)]
+#[case::artifacts(r#"{"text":"a","artifacts":[{"path":"/etc/passwd"}]}"#, 400)]
+#[case::options_not_an_object(r#"{"text":"a","options":[]}"#, 400)]
+#[case::not_an_object(r#""a""#, 400)]
+fn the_gate_checks_each_line_of_a_batch(#[case] line: &str, #[case] status: u16) {
+    let gate = Gate::start();
+    // the bad line is the second line
+    let body = format!(r#"{{"model":"omnivoice","requests":[{{"text":"good"}},{line}]}}"#);
+    let answer = gate.send(&post("/v1/tasks/batch", &body));
+    assert_eq!(answer.0, status, "{}", answer.1);
+    let sent = gate.server.requests();
+    assert_eq!(sent.len(), usize::from(status == 200), "{sent:?}");
+}
+
+#[rstest]
+#[case::most_lines(r#"{"model":"m","requests":[LINES]}"#, 64, 200)]
+#[case::too_many_lines(r#"{"model":"m","requests":[LINES]}"#, 65, 400)]
+#[case::no_lines(r#"{"model":"m","requests":[]}"#, 0, 400)]
+#[case::no_list(r#"{"model":"m","requests":{}}"#, 0, 400)]
+#[case::no_model(r#"{"requests":[LINES]}"#, 1, 400)]
+#[case::other_field(r#"{"model":"m","requests":[LINES],"x":1}"#, 1, 400)]
+#[case::a_speech_request(r#"{"model":"m","input":"a"}"#, 0, 400)]
+fn the_gate_checks_a_batch(#[case] body: &str, #[case] lines: usize, #[case] status: u16) {
+    let gate = Gate::start();
+    let body = body.replace("LINES", &vec![r#"{"text":"a"}"#; lines].join(","));
+    assert_eq!(gate.send(&post("/v1/tasks/batch", &body)).0, status);
+}
+
 /// Two JSON parsers can select a different value. Thus audio.cpp gets only the value that the gate examined.
 #[test]
 fn a_field_that_occurs_two_times_is_sent_one_time() {
@@ -129,8 +177,12 @@ fn a_very_deep_body_is_refused() {
 }
 
 fn speech(body: &str) -> String {
+    post("/v1/audio/speech", body)
+}
+
+fn post(path: &str, body: &str) -> String {
     let length = body.len();
-    format!("POST /v1/audio/speech HTTP/1.1\r\nAuthorization: Bearer {KEY}\r\nContent-Length: {length}\r\n\r\n{body}")
+    format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer {KEY}\r\nContent-Length: {length}\r\n\r\n{body}")
 }
 
 /// A client without the key cannot keep its connection open with one byte after the other.
@@ -180,7 +232,7 @@ fn the_gate_limits_the_connections() {
 #[case::query("GET /health?x=1", "Authorization: Bearer {key}\r\n", 404)]
 #[case::path_with_dots("GET /health/../secret", "Authorization: Bearer {key}\r\n", 404)]
 #[case::method_without_a_route("DELETE /health", "Authorization: Bearer {key}\r\n", 501)]
-#[case::too_large("POST /v1/audio/speech", "Authorization: Bearer {key}\r\nContent-Length: 8388609\r\n", 413)]
+#[case::too_large("POST /v1/audio/speech", "Authorization: Bearer {key}\r\nContent-Length: 33554433\r\n", 413)]
 #[case::bad_length("POST /v1/audio/speech", "Authorization: Bearer {key}\r\nContent-Length: -1\r\n", 413)]
 #[case::two_lengths(
     "POST /v1/audio/speech",

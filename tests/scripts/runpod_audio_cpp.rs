@@ -5,7 +5,6 @@ use std::process::{Command, Output, Stdio};
 
 use rstest::rstest;
 
-use super::compose::yaml;
 use super::fake_http::{BUSY, FakeHttp, OLD_CONFIG, request_body};
 use super::{python, read, sha256_hex, stderr};
 
@@ -78,11 +77,7 @@ fn the_entrypoint_starts_the_files_of_the_repository() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().display().to_string();
     let command = pod["entrypoint"][2].as_str().unwrap();
-    // the pod starts the server with the same arguments as the service of compose.yaml
-    let service = yaml("compose.yaml")["services"]["tts-cuda"]["command"].clone();
-    let arguments: Vec<&str> = service.as_vec().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    let end = format!("&& cd /app && exec python3 -I /tmp/gate.py sh /tmp/start.sh {}", arguments.join(" "));
-    assert!(command.ends_with(&end), "{command}");
+    assert!(command.ends_with("&& cd /app && exec python3 -I /tmp/gate.py sh /tmp/start.sh cuda"), "{command}");
     let command = command.replace("/tmp", &work).replace("/app", &work).replace("exec python3", "echo");
     let output = Command::new("sh")
         .args(["-c", &command])

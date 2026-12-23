@@ -16,8 +16,10 @@ name = "local"
 model = "omnivoice"
 # language = "en"        # the language of the lines, for the TTS model. Not set: the model finds it from the text.
                          # A change makes all files again
-concurrency = 1          # requests at the same time. audio.cpp and LocalAI make the requests for one model one
-                         # after the other: more than 1 does not make the step faster there.
+concurrency = 2          # requests at the same time. audio.cpp and LocalAI make the requests for one model one
+                         # after the other. With 2, the next request is already there: faster over a network
+batch = 4                # lines in one request, 1 to 64. Only for audio.cpp with method = "inline" in [cloning].
+                         # Set 1 for a different server, or if the memory of the GPU is too small
 timeout = 300            # seconds for one line
 # An API key, if the server needs one: put it in secrets/tts_api_key (the Docker secret tts_api_key).
 # Never put it in this file.
@@ -33,7 +35,8 @@ timeout = 300            # seconds for one line
 # [[tts.servers]]
 # endpoint = "http://host.docker.internal:51437/v1"
 # name = "federated"
-# concurrency = 1
+# concurrency = 2
+# batch = 4
 
 [lines]
 regenerate_changed = true  # generate again the lines whose text a mod changed

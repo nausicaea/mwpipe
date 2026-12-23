@@ -34,8 +34,8 @@ We use option 4. `scripts/runpod-audio-cpp.py` makes the pod from the pinned ima
 
 - audio.cpp listens on `127.0.0.1`. Only the gate listens for other computers.
 - The gate checks the key before it does all other things. It gets only the SHA-256 of a random key of 256 bits.
-- The gate permits only `GET /health`, `GET /v1/models` and `POST /v1/audio/speech`. It makes a new request for audio.cpp. Thus
-  no header of the client comes to audio.cpp.
+- The gate permits only `GET /health`, `GET /v1/models`, `POST /v1/audio/speech` and `POST /v1/tasks/batch`
+  ([ADR-0028](0028-batches-of-lines.md)). It makes a new request for audio.cpp. Thus no header of the client comes to audio.cpp.
 - audio.cpp can also read a clip from a file in the pod (`voice_ref` with a path). The gate permits only a clip in the
   request. It permits a fixed list of fields and makes a new JSON body from them.
 - The scripts do not follow a redirect, because it could send a key to a different server.
