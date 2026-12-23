@@ -552,6 +552,7 @@ import removes the files that the plan no longer has, as the voices step does.
 | 1.19 and older | The example `voices.toml` uses the [TTS server of `compose.yaml`](#the-tts-server-of-composeyaml), not LocalAI. If you use LocalAI, keep `endpoint`, `model` and `[cloning]` of your file. A different `model` makes all files again. |
 | 1.18 and older | The first run makes some lines again: the lines with stage directions, a player name between two commas, or a wrong "a" or "an". It removes the files of the lines without words. |
 | 1.18 and older | The defaults of `reference_seconds` (12) and `unique_min_seconds` (10) are now 6. If `voices.toml` does not set `reference_seconds`, the step makes all files of the voice `original` again. To keep the old files and characters, set the old values. |
+| 1.19 and older | The step makes all files of the cloned voices (`original`) again, because each reference clip now has silence at its end. This removes the muttering of OmniVoice before the speech ([ADR-0025](adr/0025-silence-after-the-reference.md)). |
 | 1.19 and older | The files in the cache keep their old level. See [Normalize old files](#normalize-old-files). |
 | 1.11 and older | The next `run`, `voices` or `voices import` adds `.voices` to the names of the directories in `GeneratedVoices/`, and changes the `data=` entries. |
 | 1.8 and older | The first run moves the files from `GeneratedVoices/` into the directories of the sources. |

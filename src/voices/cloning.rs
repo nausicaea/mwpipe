@@ -39,6 +39,9 @@ const MIN_CLIP_SECONDS: f32 = 0.8;
 const MIN_WORDS: usize = 3;
 /// The silence between two clips, in seconds.
 const GAP_SECONDS: f32 = 0.25;
+/// The silence at the end of each reference, in seconds. Many clips of the game stop in the sound of the last word. Without
+/// silence, OmniVoice makes a short muttering at the start of each generated part (ADR-0025).
+const END_SECONDS: f32 = 0.3;
 /// The environment variable that gives the consent to clone voices.
 pub const CONSENT_VAR: &str = "VOICE_CLONING_CONSENT";
 
@@ -235,20 +238,22 @@ impl Sounds {
 pub struct Reference {
     /// The actor ID, or "race/sex".
     pub name: String,
-    /// 16-bit PCM mono WAV, 24 kHz.
+    /// 16-bit PCM mono WAV, 24 kHz, with `END_SECONDS` of silence at the end.
     pub wav: Vec<u8>,
     /// The words of the clip.
     pub text: String,
+    /// The length of the clip without the silence at the end.
     pub seconds: f32,
     /// The SHA-256 of the clip and its words. The cache keys of the lines use it.
     pub hash: String,
 }
 
 impl Reference {
-    /// A reference from 24 kHz mono samples and their words.
+    /// A reference from 24 kHz mono samples and their words. This function adds the silence at the end.
     fn new(name: &str, samples: Vec<f32>, text: String) -> Reference {
-        let pcm = Pcm { rate: RATE, samples };
+        let mut pcm = Pcm { rate: RATE, samples };
         let seconds = pcm.seconds();
+        pcm.samples.extend(silence(END_SECONDS));
         let wav = audio::wav(&pcm);
         let mut digest = Sha256::new();
         digest.update(&wav);
@@ -261,6 +266,11 @@ impl Reference {
     pub fn file_name(&self) -> String {
         file_name(&self.name)
     }
+}
+
+/// Samples of silence at `RATE`.
+fn silence(seconds: f32) -> impl Iterator<Item = f32> {
+    std::iter::repeat_n(0.0, (seconds * RATE as f32) as usize)
 }
 
 /// Join clips into one reference of about `seconds` seconds. Skip the clips that are missing or that the code
@@ -286,7 +296,7 @@ pub fn build(name: &str, clips: &[Clip], sounds: &Sounds, seconds: f32) -> Optio
             continue;
         }
         if !samples.is_empty() {
-            samples.extend(std::iter::repeat_n(0.0, (GAP_SECONDS * RATE as f32) as usize));
+            samples.extend(silence(GAP_SECONDS));
         }
         samples.extend(pcm.samples);
         texts.push(clip.text.as_str());
@@ -546,6 +556,15 @@ pub(crate) mod tests {
         assert_eq!(result, expected);
     }
 
+    /// The WAV file has the clip and then `END_SECONDS` of silence. `seconds` is the length of the clip only.
+    fn assert_silent_end(reference: &Reference) {
+        let pcm = audio::decode_wav(&reference.wav).unwrap();
+        assert!((pcm.seconds() - reference.seconds - END_SECONDS).abs() < 0.001, "{}", pcm.seconds());
+        let (clip, end) = pcm.samples.split_at(pcm.samples.len() - (END_SECONDS * RATE as f32) as usize);
+        assert!(end.iter().all(|s| *s == 0.0));
+        assert!(audio::peak(&clip[clip.len() - 2400..]) > 0.01, "the clip has sound until its end");
+    }
+
     #[rstest]
     fn build_joins_clips(dir: TempDir) {
         let sounds = sounds(dir.path());
@@ -560,6 +579,7 @@ pub(crate) mod tests {
         assert_eq!(reference.text, "First. Second. Third.");
         assert!((3.0..4.0).contains(&reference.seconds), "{}", reference.seconds);
         assert_eq!(&reference.wav[..4], b"RIFF");
+        assert_silent_end(&reference);
         assert_eq!(reference.file_name(), "dark-elf-m");
         // the same clips give the same hash; fewer clips give another hash
         assert_eq!(build("dark elf/m", &clips, &sounds, 3.0).unwrap().hash, reference.hash);
@@ -595,6 +615,7 @@ pub(crate) mod tests {
                 assert_eq!((reference.name.as_str(), reference.text.as_str()), ("t_val_imga/m", text));
                 assert!((reference.seconds - seconds).abs() < 0.01, "{}", reference.seconds);
                 assert_eq!(u32::from_le_bytes(reference.wav[24..28].try_into().unwrap()), RATE);
+                assert_silent_end(&reference);
             }
             Err(message) => assert_eq!(result.unwrap_err().to_string(), message),
         }
