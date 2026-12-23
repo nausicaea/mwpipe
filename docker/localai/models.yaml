@@ -10,7 +10,7 @@
 # renovate-hashes workflow sets the commit in each uri and the new SHA-256 values (docker/update-tool-hashes.sh).
 - name: omnivoice-cpp-hq
   # renovate: datasource=github-tags depName=mudler/LocalAI
-  url: github:mudler/LocalAI/gallery/virtual.yaml@v5.2.0
+  url: github:mudler/LocalAI/gallery/virtual.yaml@v5.3.0
   description: OmniVoice (C++ / GGML), BF16 high-quality variant, pinned for mwpipe.
   # renovate: datasource=git-refs depName=omnivoice-gguf packageName=https://huggingface.co/Serveurperso/OmniVoice-GGUF branch=main
   # OMNIVOICE_GGUF_COMMIT=017094167b5c9ed565a5076ac9b3b93c5ecf5c73
