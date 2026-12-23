@@ -1,5 +1,6 @@
 //! Generation: the texts that a run makes, and the workers that ask the TTS servers for them.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -15,7 +16,7 @@ use crate::util::{Context, Result, write_atomic};
 use super::Dir;
 use super::cache::{Job, cached, pending};
 use super::cloning::Speaker;
-use super::config::{Server, VoiceConfig};
+use super::config::{Server, VOICE_REF, VoiceConfig};
 use super::estimate::{Rate, Sample};
 use super::target::Target;
 use super::tts::Tts;
@@ -43,7 +44,7 @@ struct Queue<'a> {
 struct QueueState<'a> {
     /// The jobs that no worker took.
     waiting: VecDeque<&'a Job>,
-    /// The number of jobs that workers make now.
+    /// The number of workers that make jobs now.
     active: usize,
     /// True if the run stopped: the workers get no more jobs.
     stopped: bool,
@@ -55,27 +56,31 @@ impl<'a> Queue<'a> {
         Queue { state: Mutex::new(state), changed: Condvar::new() }
     }
 
-    /// The next job. Wait while the queue is empty and other workers make jobs: a job can come back. `None`
-    /// when no jobs are left.
-    fn take(&self) -> Option<&'a Job> {
-        let mut state = self.state.lock().ok()?;
+    /// The next jobs, at most `most`. Wait while the queue is empty and other workers make jobs: a job can come back.
+    /// Empty when no jobs are left.
+    fn take(&self, most: usize) -> Vec<&'a Job> {
+        let Ok(mut state) = self.state.lock() else { return Vec::new() };
         loop {
             if state.stopped {
-                return None;
+                return Vec::new();
             }
-            if let Some(job) = state.waiting.pop_front() {
+            let count = most.min(state.waiting.len());
+            if count > 0 {
                 state.active += 1;
-                return Some(job);
+                return state.waiting.drain(..count).collect();
             }
             if state.active == 0 {
-                return None;
+                return Vec::new();
             }
-            state = self.changed.wait(state).ok()?;
+            match self.changed.wait(state) {
+                Ok(changed) => state = changed,
+                Err(_) => return Vec::new(),
+            }
         }
     }
 
-    /// A worker stopped with a job: `back` puts the job into the queue again.
-    fn finish(&self, back: Option<&'a Job>) {
+    /// A worker stopped with the jobs of `take`: `back` puts jobs into the queue again.
+    fn finish(&self, back: Vec<&'a Job>) {
         if let Ok(mut state) = self.state.lock() {
             state.active -= 1;
             state.waiting.extend(back);
@@ -168,35 +173,96 @@ struct Answer<'a> {
     time: Duration,
 }
 
-/// One worker of `speak_all`: make the jobs of the queue on one server.
+/// A worker makes no more batches after this number of batches that failed one after the other.
+const FAILED_BATCHES: usize = 2;
+
+/// One worker of `speak_all`: make the jobs of the queue on one server, in batches of `batch` lines. If a batch fails,
+/// make its lines one at a time: one bad line does not stop the others, and the error names the line.
 fn work<'a>(queue: &Queue<'a>, sender: &mpsc::Sender<Answer<'a>>, cfg: &VoiceConfig, tts: &dyn Tts, backend: &Backend) {
     let server = &backend.server;
-    while let Some(job) = queue.take() {
-        let named;
-        let speaker = match backend.speakers.get(&job.voice) {
-            Some(speaker) => speaker,
-            None => {
-                named = Speaker::named(&job.voice);
-                &named
+    let mut failed_batches = 0;
+    loop {
+        let jobs = queue.take(if failed_batches < FAILED_BATCHES { server.batch } else { 1 });
+        if jobs.is_empty() {
+            return;
+        }
+        if jobs.len() > 1 {
+            match speak_batch(&jobs, cfg, tts, backend) {
+                Some(Ok(answers)) => {
+                    failed_batches = 0;
+                    let sent = answers.into_iter().all(|answer| sender.send(answer).is_ok());
+                    queue.finish(Vec::new());
+                    if !sent {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Err(err)) => {
+                    failed_batches += 1;
+                    let next = if failed_batches < FAILED_BATCHES { "" } else { ", and all lines after them" };
+                    log::warn!(
+                        "voices: a batch of {} lines failed on the TTS server {}: {err}. mwpipe makes these lines one \
+                         at a time{next}.",
+                        jobs.len(),
+                        server.name
+                    );
+                }
+                None => {}
             }
-        };
-        let start = Instant::now();
-        let audio = tts.speak(&cfg.tts, server, speaker, &job.text);
-        let time = start.elapsed();
-        if audio.is_err()
-            && let Err(down) = tts.check(server)
-        {
-            // the server failed, not the line: another server makes it
-            log::warn!("voices: mwpipe stops using the TTS server {}: {down}", server.name);
-            queue.finish(Some(job));
-            break;
         }
-        let sent = sender.send(Answer { job, audio, time });
-        queue.finish(None);
-        if sent.is_err() {
-            break;
+        for (n, job) in jobs.iter().enumerate() {
+            let start = Instant::now();
+            let audio = tts.speak(&cfg.tts, server, &speaker(backend, job), &job.text);
+            let time = start.elapsed();
+            if audio.is_err()
+                && let Err(down) = tts.check(server)
+            {
+                // the server failed, not the line: another server makes it
+                log::warn!("voices: mwpipe stops using the TTS server {}: {down}", server.name);
+                queue.finish(jobs[n..].to_vec());
+                return;
+            }
+            if sender.send(Answer { job, audio, time }).is_err() {
+                queue.finish(Vec::new());
+                return;
+            }
         }
+        queue.finish(Vec::new());
     }
+}
+
+/// The speaker of a job on a server.
+fn speaker<'a>(backend: &'a Backend, job: &Job) -> Cow<'a, Speaker> {
+    match backend.speakers.get(&job.voice) {
+        Some(speaker) => Cow::Borrowed(speaker),
+        None => Cow::Owned(Speaker::named(&job.voice)),
+    }
+}
+
+/// The answers for jobs in one request. `None` if a job has no reference clip: a batch cannot contain a voice name of
+/// the server.
+fn speak_batch<'a>(
+    jobs: &[&'a Job],
+    cfg: &VoiceConfig,
+    tts: &dyn Tts,
+    backend: &Backend,
+) -> Option<Result<Vec<Answer<'a>>>> {
+    let speakers: Vec<_> = jobs.iter().map(|job| speaker(backend, job)).collect();
+    if !speakers.iter().all(|speaker| speaker.fields.contains_key(VOICE_REF)) {
+        return None;
+    }
+    let lines: Vec<(&Speaker, &str)> = speakers.iter().map(AsRef::as_ref).zip(jobs.iter().map(|j| &*j.text)).collect();
+    let start = Instant::now();
+    let audio = match tts.speak_batch(&cfg.tts, &backend.server, &lines) {
+        Ok(audio) => audio,
+        Err(err) => return Some(Err(err)),
+    };
+    // a batch does not give the time of one line: divide the time by the characters
+    let time = start.elapsed();
+    let chars = |job: &Job| job.text.chars().count().max(1) as f64;
+    let total: f64 = jobs.iter().map(|job| chars(job)).sum();
+    let answers = jobs.iter().zip(audio);
+    Some(Ok(answers.map(|(job, a)| Answer { job, audio: Ok(a), time: time.mul_f64(chars(job) / total) }).collect()))
 }
 
 /// The texts that a run makes. Each text is one job (the first job with its cache key).
@@ -351,7 +417,7 @@ mod tests {
     use crate::voices::cache::needs_generation;
     use crate::voices::cache::tests::{job, jobs};
     use crate::voices::estimate::MIN_SAMPLES;
-    use crate::voices::tts::tests::{FakeTts, cfg, first};
+    use crate::voices::tts::tests::{FakeTts, cfg, first, with_clip};
     use rstest::rstest;
     use tempfile::TempDir;
 
@@ -377,7 +443,7 @@ mod tests {
         ["tts", "b"]
             .iter()
             .map(|name| Backend {
-                server: Server { name: name.to_string(), endpoint: format!("http://{name}/v1"), concurrency },
+                server: Server { name: name.to_string(), endpoint: format!("http://{name}/v1"), concurrency, batch: 1 },
                 speakers: Speakers::from([("v".to_string(), Speaker::named(&format!("{name}-profile")))]),
             })
             .collect()
@@ -398,6 +464,37 @@ mod tests {
         for (server, (voice, _)) in servers.iter().zip(&calls) {
             assert_eq!(voice, &format!("{server}-profile"));
         }
+    }
+
+    /// One server with batches of 4 lines. The voice "v" has a clip.
+    fn batches() -> Vec<Backend> {
+        let speakers = Speakers::from([("v".to_string(), with_clip("A"))]);
+        vec![Backend { server: Server { batch: 4, ..first() }, speakers }]
+    }
+
+    #[rstest]
+    #[case::all_good(&[], "v", &[4, 4, 2], &[])]
+    #[case::one_bad_line(&[3], "v", &[4, 4, 2], &["nord/m/3"])]
+    #[case::no_batches_after_two_failures(&[1, 6], "v", &[4, 4], &["nord/m/1", "nord/m/6"])]
+    #[case::voice_without_a_clip(&[], "w", &[], &[])]
+    fn a_server_makes_batches(
+        dir: TempDir,
+        #[case] bad: &[usize],
+        #[case] voice: &str,
+        #[case] sizes: &[usize],
+        #[case] failed: &[&str],
+    ) {
+        touch(&dir.path().join("old.mp3"), b"a");
+        let text = |i| if bad.contains(&i) { format!("fail {i}") } else { format!("t{i}") };
+        let mut list: Vec<Job> = (0..10).map(|i| job(&i.to_string(), &text(i))).collect();
+        list.push(Job { key: "old".into(), ..job("old", "old") }); // the voice works: no first line alone
+        list.iter_mut().for_each(|job| job.voice = voice.into());
+        let tts = FakeTts::default();
+        let (result, _) =
+            crate::util::capture_logs(|| run_jobs(&jobs(&list), &cfg(), dir.path(), &tts, &batches()).unwrap());
+        assert_eq!(*tts.batches.lock().unwrap(), sizes);
+        assert_eq!(result.failed, failed);
+        assert_eq!(sorted_dir(dir.path()).len(), 11 - bad.len());
     }
 
     #[rstest]

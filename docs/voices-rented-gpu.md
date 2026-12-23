@@ -48,7 +48,8 @@ before it, [`docker/tts/gate.py`](../docker/tts/gate.py), accepts the requests f
 - It answers HTTP 401 to each request without the key. The script makes a new random key for each pod. The pod gets only
   the SHA-256 of the key. If this value is missing, the pod does not start.
 - With the key, it permits only the requests that mwpipe and the script need. The functions of audio.cpp that change
-  models are not available. In a speech request, it permits only a fixed list of fields, and refuses the path of a file.
+  models are not available. In a speech request and in each line of a batch, it
+  permits only a fixed list of fields, and refuses the path of a file.
 - It limits the time and the number of the connections.
 - Before the script writes the key to `secrets/tts_api_key`, it makes sure that the pod refuses a request without the key.
   If the pod does not refuse it, the script deletes the pod.
@@ -190,8 +191,8 @@ models, writes the key to `secrets/tts_api_key` (the line `runpod=<key>`), and w
 
 1. Make a RunPod API key with read and write access, and put it in `secrets/runpod_api_key`. Alternatively,
    set `RUNPOD_API_KEY`.
-2. In `config/voices.toml`, set `name = "runpod"` (or give another name with `--name`) and `model = "omnivoice-cpp-hq"`
-   in `[tts]`, `method = "localai"` in `[cloning]`, and the [random seed](voices-guide.md#the-seed).
+2. In `config/voices.toml`, set `name = "runpod"` (or give another name with `--name`), `model = "omnivoice-cpp-hq"`
+   and `batch = 1` in `[tts]`, `method = "localai"` in `[cloning]`, and the [random seed](voices-guide.md#the-seed).
 3. Run the script with the ID of the template and the GPU type:
 
    ```sh

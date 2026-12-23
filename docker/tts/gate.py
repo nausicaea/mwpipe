@@ -9,8 +9,8 @@ and it is the only program that listens for other computers:
 - Each request needs the header "Authorization: Bearer KEY". The gate gets only the SHA-256 of the key
   (MWPIPE_TTS_KEY_SHA256). Without a correct SHA-256, it does not start.
 - With the key, only the requests in ROUTES go to audio.cpp. The gate makes a new request, without the headers of the
-  client. For speech, it makes a new JSON body from the permitted fields. The clip must be in the request: audio.cpp
-  also accepts the path of a file in the pod, but the gate does not.
+  client. For speech, it makes a new JSON body from the permitted fields. This applies also to each line of a batch
+  (BATCH). The clip must be in the request: audio.cpp also accepts the path of a file in the pod, but the gate does not.
 - A client has a limited time to send its request, and the number of connections has a limit.
 - When audio.cpp stops, the gate stops with an error, and RunPod starts the pod again.
 
@@ -34,12 +34,16 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SPEECH = "/v1/audio/speech"
-ROUTES = {("GET", "/health"), ("GET", "/v1/models"), ("POST", SPEECH)}
+BATCH = "/v1/tasks/batch"
+ROUTES = {("GET", "/health"), ("GET", "/v1/models"), ("POST", SPEECH), ("POST", BATCH)}
 # The fields of a speech request with a text, a number or a boolean. "voice_ref" has its own check.
 FIELDS = {"model", "input", "voice", "response_format", "language", "reference_text", "instruct", "instructions",
           "speed", "speaking_rate", "seed", "temperature", "top_k", "top_p", "max_tokens", "max_steps", "repetition_penalty",
           "guidance_scale", "num_inference_steps"}
-MAX_BODY = 8 * 1024 * 1024  # a clip has at most 5 MiB
+# The same for one line of a batch. "voice_ref" and "options" have their own checks.
+LINE_FIELDS = {"text", "language", "reference_text"}
+MAX_BODY = 32 * 1024 * 1024  # a clip has at most 5 MiB, and each line of a batch has its clip
+MAX_LINES = 64  # the lines of a batch
 TIMEOUT = 600  # seconds for one answer of audio.cpp
 BODY_TIME = 90  # seconds for the complete body, with the key
 # The settings below are different only in the tests.
@@ -54,7 +58,35 @@ class Refused(Exception):
     """A speech request that the gate does not permit."""
 
 
-def speech_body(data: bytes) -> bytes:
+def check_fields(fields: dict, permitted: set) -> None:
+    """Refuse a field that is not in `permitted`, a value that is not simple, and a clip that is not in the request."""
+    for name, value in fields.items():
+        if name == "voice_ref":
+            if not (isinstance(value, dict) and set(value) == {"type", "data"} and value["type"] == "base64"
+                    and isinstance(value["data"], str)):
+                raise Refused('voice_ref must be {"type": "base64", "data": "..."}: the gate does not permit a path')
+        elif name not in permitted:
+            raise Refused(f"the gate does not permit the field {name[:40]!r}")
+        elif not isinstance(value, (str, int, float)):
+            raise Refused(f"the field {name} must be a text, a number or a boolean")
+
+
+def check_batch(body: dict) -> None:
+    """Refuse a batch with a field that a line must not have, or with too many lines."""
+    if set(body) != {"model", "requests"} or not isinstance(body["model"], str):
+        raise Refused("a batch must have only the fields model and requests")
+    lines = body["requests"]
+    if not (isinstance(lines, list) and 1 <= len(lines) <= MAX_LINES and all(isinstance(x, dict) for x in lines)):
+        raise Refused(f"requests must be a list of 1 to {MAX_LINES} objects")
+    for line in lines:
+        options = line.get("options", {})
+        if not isinstance(options, dict) or "voice_ref" in options:
+            raise Refused("options must be an object without voice_ref")
+        check_fields(options, FIELDS)
+        check_fields({name: value for name, value in line.items() if name != "options"}, LINE_FIELDS)
+
+
+def new_body(path: str, data: bytes) -> bytes:
     """A new JSON body with only the permitted fields. Thus audio.cpp cannot read the data in a different way."""
     try:
         body = json.loads(data)
@@ -62,15 +94,10 @@ def speech_body(data: bytes) -> bytes:
         raise Refused("the body is not JSON") from None
     if not isinstance(body, dict):
         raise Refused("the body is not a JSON object")
-    for name, value in body.items():
-        if name == "voice_ref":
-            if not (isinstance(value, dict) and set(value) == {"type", "data"} and value["type"] == "base64"
-                    and isinstance(value["data"], str)):
-                raise Refused('voice_ref must be {"type": "base64", "data": "..."}: the gate does not permit a path')
-        elif name not in FIELDS:
-            raise Refused(f"the gate does not permit the field {name[:40]!r}")
-        elif not isinstance(value, (str, int, float)):
-            raise Refused(f"the field {name} must be a text, a number or a boolean")
+    if path == BATCH:
+        check_batch(body)
+    else:
+        check_fields(body, FIELDS)
     try:
         return json.dumps(body, allow_nan=False).encode()
     except ValueError:
@@ -134,7 +161,7 @@ class Gate(BaseHTTPRequestHandler):
             self.input.end = time.monotonic() + BODY_TIME
             body = self.rfile.read(length)
             try:
-                self.forward(speech_body(body) if self.path == SPEECH else b"")
+                self.forward(new_body(self.path, body) if self.command == "POST" else b"")
             except Refused as err:
                 self.refuse(400, str(err))
 

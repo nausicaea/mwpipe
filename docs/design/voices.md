@@ -214,6 +214,13 @@ The request also has `language` if `[tts]` sets it, and the fields of `[tts.fiel
 request (LocalAI uses a fixed seed; see [the guide](../voices-guide.md#the-seed)). If the server does not accept `wav`,
 mwpipe asks for `mp3` (ADR-0019).
 
+With `batch` larger than 1, a worker sends more lines in one request to `POST <endpoint>/tasks/batch` of audio.cpp
+([ADR-0028](../adr/0028-batches-of-lines.md)). Each line has its own clip, thus one batch can have different voices:
+
+```json
+{"model": "<model>", "requests": [{"text": "<text>", "voice_ref": {}, "reference_text": "<words>", "options": {}}]}
+```
+
 A voice in `voices.toml` is a voice name of the service, or `original`. For a voice name, mwpipe sends only
 that name, and the service selects the voice.
 

@@ -44,3 +44,5 @@ ADR to "Superseded by ADR-NNNN".
 | [0024](0024-audio-cpp-on-a-rented-gpu.md) | Run audio.cpp on a rented GPU behind a small access check | Accepted |
 | [0025](0025-silence-after-the-reference.md) | Add silence at the end of each reference clip | Accepted |
 | [0026](0026-voices-filters-and-forget.md) | Use the same filters for voices generate, preview and forget | Accepted |
+| [0027](0027-flash-attention-for-the-tts-server.md) | Use flash attention in the TTS server | Proposed |
+| [0028](0028-batches-of-lines.md) | Send batches of lines to audio.cpp | Proposed |

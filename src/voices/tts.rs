@@ -7,16 +7,23 @@ use std::io::Read;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use base64::Engine;
+use serde_json::{Map, Value};
+
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
 use crate::util::{Error, Result, map_texts};
 
 use super::audio;
 use super::cloning::Speaker;
-use super::config::{RANDOM_SEED, Server, TtsConfig};
+use super::config::{RANDOM_SEED, Server, TtsConfig, VOICE_REF};
 
 /// The largest audio answer for one line.
 pub const MAX_AUDIO: u64 = 64 << 20;
+/// The largest answer for a batch of lines.
+const MAX_BATCH_ANSWER: u64 = 256 << 20;
+/// The fields of a line in a batch that audio.cpp reads directly. The other fields go into `options`.
+const LINE_FIELDS: [&str; 2] = [VOICE_REF, "reference_text"];
 
 /// The number of requests for one line when the connection fails or a proxy answers with a temporary error.
 const ATTEMPTS: u32 = 3;
@@ -25,6 +32,8 @@ const ATTEMPTS: u32 = 3;
 pub trait Tts: Sync {
     /// The audio of one line from one server, as MP3 (the file of the cache).
     fn speak(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str) -> Result<Vec<u8>>;
+    /// The same for more lines in one request, in the order of `lines`. If one line fails, the full batch fails.
+    fn speak_batch(&self, cfg: &TtsConfig, server: &Server, lines: &[(&Speaker, &str)]) -> Result<Vec<Vec<u8>>>;
     /// An error if the server does not answer.
     fn check(&self, server: &Server) -> Result<()>;
 }
@@ -77,15 +86,15 @@ enum Attempt {
 }
 
 impl<H: Http + Sync> HttpTts<H> {
-    /// One request for a line.
-    fn attempt(&self, request: Request) -> Attempt {
+    /// One request. The result is the body of the answer, with at most `max` bytes.
+    fn attempt(&self, request: Request, max: u64) -> Attempt {
         let response = match self.http.send(request) {
             Ok(response) => response,
             Err(err) => return Attempt::Retry(err),
         };
         let status = response.status;
         let mut audio = Vec::new();
-        if let Err(err) = response.body.take(MAX_AUDIO + 1).read_to_end(&mut audio) {
+        if let Err(err) = response.body.take(max + 1).read_to_end(&mut audio) {
             return Attempt::Retry(Error::new(format!("the TTS service did not send all of the audio: {err}")));
         }
         if status >= 400 {
@@ -98,27 +107,18 @@ impl<H: Http + Sync> HttpTts<H> {
                 _ => Attempt::Done(Err(err)),
             };
         }
-        if audio.len() as u64 > MAX_AUDIO {
+        if audio.len() as u64 > max {
             return Attempt::Done(Err(Error::new(format!(
-                "the audio of one line is larger than {} MiB",
-                MAX_AUDIO >> 20
+                "the audio of one request is larger than {} MiB",
+                max >> 20
             ))));
-        }
-        if !audio::is_wav(&audio) && !is_mp3(&audio) {
-            return Attempt::Done(Err(Error::new(
-                "the TTS service did not send WAV or MP3. Use a server that supports response_format \"wav\" or \"mp3\".",
-            )));
         }
         Attempt::Done(Ok(audio))
     }
 
     /// The requests for a line in the format `format` ("wav" or "mp3"). The result is `Done` or `Rejected`.
     fn post(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str, format: &str) -> Attempt {
-        // the fields of the settings and the speaker first: they cannot replace the fields of the OpenAI request
-        let seed = random_seed().to_string();
-        let fill = |value| map_texts(value, &|text| text.replace(RANDOM_SEED, &seed));
-        let mut body: serde_json::Map<_, _> = cfg.fields.iter().map(|(k, v)| (k.clone(), fill(v))).collect();
-        body.extend(speaker.fields.clone());
+        let mut body = more_fields(cfg, speaker);
         for (field, value) in [("model", cfg.model.as_str()), ("voice", &speaker.voice), ("input", text)] {
             body.insert(field.into(), value.into());
         }
@@ -126,19 +126,30 @@ impl<H: Http + Sync> HttpTts<H> {
         if let Some(language) = &cfg.language {
             body.insert("language".into(), language.as_str().into());
         }
-        let body = serde_json::Value::Object(body).to_string().into_bytes();
+        match self.send(server, "audio/speech", body, Duration::from_secs(cfg.timeout), MAX_AUDIO) {
+            Attempt::Done(Ok(audio)) if !audio::is_wav(&audio) && !is_mp3(&audio) => Attempt::Done(Err(Error::new(
+                "the TTS service did not send WAV or MP3. Use a server that supports response_format \"wav\" or \"mp3\".",
+            ))),
+            other => other,
+        }
+    }
+
+    /// Send a JSON body to `<endpoint>/<path>`, and send it again after a temporary error. The result is `Done` or
+    /// `Rejected`.
+    fn send(&self, server: &Server, path: &str, body: Map<String, Value>, timeout: Duration, max: u64) -> Attempt {
+        let body = Value::Object(body).to_string().into_bytes();
         let mut headers = auth_headers(&self.keys, server);
         headers.push(("content-type".into(), "application/json".into()));
         let mut attempt = 1;
         loop {
             let request = Request {
                 method: "POST".into(),
-                url: format!("{}/audio/speech", server.endpoint),
+                url: format!("{}/{path}", server.endpoint),
                 headers: headers.clone(),
                 body: Body::Bytes(body.clone()),
-                timeout: Duration::from_secs(cfg.timeout),
+                timeout,
             };
-            let err = match self.attempt(request) {
+            let err = match self.attempt(request, max) {
                 Attempt::Retry(err) => err,
                 done => return done,
             };
@@ -149,6 +160,61 @@ impl<H: Http + Sync> HttpTts<H> {
             (self.sleep)(Duration::from_secs(2 * u64::from(attempt)));
             attempt += 1;
         }
+    }
+}
+
+/// The JSON fields of `[tts.fields]` and the speaker, for one line.
+fn more_fields(cfg: &TtsConfig, speaker: &Speaker) -> Map<String, Value> {
+    // these fields come first in a request: they cannot replace the fields that mwpipe sets
+    let seed = random_seed().to_string();
+    let fill = |value| map_texts(value, &|text| text.replace(RANDOM_SEED, &seed));
+    let mut fields: Map<_, _> = cfg.fields.iter().map(|(k, v)| (k.clone(), fill(v))).collect();
+    fields.extend(speaker.fields.clone());
+    fields
+}
+
+/// One line of a batch. audio.cpp ignores a field that it does not know, but it reads all `options`.
+fn batch_line(cfg: &TtsConfig, speaker: &Speaker, text: &str) -> Value {
+    let (mut line, mut options): (Map<_, _>, Map<_, _>) =
+        more_fields(cfg, speaker).into_iter().partition(|(name, _)| LINE_FIELDS.contains(&name.as_str()));
+    if let Some(Value::Object(more)) = options.remove("options") {
+        options.extend(more);
+    }
+    line.insert("text".into(), text.into());
+    line.insert("options".into(), options.into());
+    if let Some(language) = &cfg.language {
+        line.insert("language".into(), language.as_str().into());
+    }
+    line.into()
+}
+
+/// The WAV files of a batch: audio.cpp sends server-sent events, one for each line, or an error.
+fn batch_audio(answer: &[u8], count: usize) -> Result<Vec<Vec<u8>>> {
+    let mut lines: Vec<Option<Vec<u8>>> = vec![None; count];
+    for event in String::from_utf8_lossy(answer).lines().filter_map(|line| line.strip_prefix("data: ")) {
+        if event == "[DONE]" {
+            break;
+        }
+        let event: Value = serde_json::from_str(event)
+            .map_err(|err| Error::new(format!("the TTS service sent a batch that mwpipe cannot read: {err}")))?;
+        match event["type"].as_str() {
+            Some("error") => bail!("the TTS service did not make a batch: {}", event["error"]["message"]),
+            Some("task.batch.result") => {
+                let place = event["index"].as_u64().and_then(|index| lines.get_mut(usize::try_from(index).ok()?));
+                let audio = event["result"]["audio"].as_str().and_then(|text| {
+                    base64::engine::general_purpose::STANDARD.decode(text).ok().filter(|audio| audio::is_wav(audio))
+                });
+                match (place, audio) {
+                    (Some(place), Some(audio)) => *place = Some(audio),
+                    _ => bail!("the TTS service sent a batch result without a line or without WAV audio"),
+                }
+            }
+            _ => {}
+        }
+    }
+    match lines.into_iter().collect() {
+        Some(lines) => Ok(lines),
+        None => bail!("the TTS service did not send all lines of a batch of {count}"),
     }
 }
 
@@ -174,6 +240,17 @@ impl<H: Http + Sync> Tts for HttpTts<H> {
             Attempt::Rejected(err) | Attempt::Retry(err) => return Err(err),
         };
         audio::encode_line(&answer)
+    }
+
+    fn speak_batch(&self, cfg: &TtsConfig, server: &Server, lines: &[(&Speaker, &str)]) -> Result<Vec<Vec<u8>>> {
+        let requests: Vec<Value> = lines.iter().map(|(speaker, text)| batch_line(cfg, speaker, text)).collect();
+        let body = Map::from_iter([("model".into(), cfg.model.as_str().into()), ("requests".into(), requests.into())]);
+        let timeout = Duration::from_secs(cfg.timeout.saturating_mul(lines.len() as u64));
+        let answer = match self.send(server, "tasks/batch", body, timeout, MAX_BATCH_ANSWER) {
+            Attempt::Done(result) => result?,
+            Attempt::Rejected(err) | Attempt::Retry(err) => return Err(err),
+        };
+        batch_audio(&answer, lines.len())?.iter().map(|wav| audio::encode_line(wav)).collect()
     }
 
     fn check(&self, server: &Server) -> Result<()> {
@@ -207,6 +284,8 @@ pub(crate) mod tests {
         pub calls: Mutex<Vec<(String, String)>>,
         /// The server of each call.
         pub servers: Mutex<Vec<String>>,
+        /// The number of lines of each batch.
+        pub batches: Mutex<Vec<usize>>,
         /// The servers that do not answer.
         pub down: std::collections::HashSet<String>,
     }
@@ -229,6 +308,14 @@ pub(crate) mod tests {
                 bail!("failed to read speaker reference audio: {voice}");
             }
             Ok(text.as_bytes().to_vec())
+        }
+
+        fn speak_batch(&self, cfg: &TtsConfig, server: &Server, lines: &[(&Speaker, &str)]) -> Result<Vec<Vec<u8>>> {
+            self.batches.lock().unwrap().push(lines.len());
+            if lines.iter().any(|(_, text)| text.contains("fail")) {
+                bail!("boom");
+            }
+            lines.iter().map(|(speaker, text)| self.speak(cfg, server, speaker, text)).collect()
         }
 
         fn check(&self, server: &Server) -> Result<()> {
@@ -335,6 +422,61 @@ pub(crate) mod tests {
         assert_eq!(body.as_ref(), Some(&expected));
     }
 
+    /// The answer of audio.cpp to a batch: one event for each of `indexes`, and then `last`.
+    fn batch_answer(indexes: &[usize], last: &str) -> Vec<u8> {
+        let audio = base64::engine::general_purpose::STANDARD.encode(wav_answer());
+        let event =
+            |index| serde_json::json!({"type": "task.batch.result", "index": index, "result": {"audio": audio}});
+        let events: String = indexes.iter().map(|&index| format!("data: {}\n\n", event(index))).collect();
+        format!("{events}data: {last}\n\ndata: [DONE]\n\n").into_bytes()
+    }
+
+    const DONE: &str = r#"{"type":"task.batch.done","result_count":2}"#;
+
+    /// A speaker with a clip, as `method = "inline"` for audio.cpp makes it.
+    pub fn with_clip(clip: &str) -> Speaker {
+        let mut speaker = Speaker::named("nord-m");
+        speaker.fields.insert(VOICE_REF.into(), clip.into());
+        speaker.fields.insert("reference_text".into(), "Words.".into());
+        speaker
+    }
+
+    #[test]
+    fn speak_batch_sends_all_lines_in_one_request() {
+        let tts = http_tts(Some((200, &batch_answer(&[1, 0], DONE))), Some("secret"));
+        let mut cfg = cfg().tts;
+        cfg.language = Some("en".into());
+        cfg.fields.insert("num_inference_steps".into(), 16.into());
+        cfg.fields.insert("options".into(), serde_json::json!({"shift": 0.2}));
+        let (a, b) = (with_clip("A"), with_clip("B"));
+        let audio = tts.speak_batch(&cfg, &first(), &[(&a, "One."), (&b, "Two.")]).unwrap();
+        assert!(audio.len() == 2 && audio.iter().all(|mp3| is_mp3(mp3)));
+        let sent = tts.http.sent.lock().unwrap();
+        let (method, url, headers, body) = &sent[0];
+        assert_eq!((method.as_str(), url.as_str()), ("POST", "http://tts/v1/tasks/batch"));
+        assert!(headers.contains(&("authorization".to_string(), "Bearer secret".to_string())));
+        let line = |clip: &str, text: &str| {
+            serde_json::json!({"text": text, "language": "en", "voice_ref": clip, "reference_text": "Words.",
+                               "options": {"num_inference_steps": 16, "shift": 0.2}})
+        };
+        let expected = serde_json::json!({"model": "m", "requests": [line("A", "One."), line("B", "Two.")]});
+        assert_eq!(body.as_ref(), Some(&expected));
+    }
+
+    #[rstest]
+    #[case::error_event(200, batch_answer(&[0], r#"{"type":"error","error":{"message":"boom"}}"#), "boom")]
+    #[case::line_missing(200, batch_answer(&[0], DONE), "did not send all lines of a batch of 2")]
+    #[case::unknown_line(200, batch_answer(&[0, 2], DONE), "without a line or without WAV")]
+    #[case::no_audio(200, br#"data: {"type":"task.batch.result","index":0,"result":{"audio":"AAAA"}}"#.to_vec(), "without WAV")]
+    #[case::not_json(200, b"data: x".to_vec(), "cannot read")]
+    #[case::other_server(404, b"not found".to_vec(), "HTTP 404")]
+    fn a_bad_batch_is_an_error(#[case] status: u16, #[case] answer: Vec<u8>, #[case] message: &str) {
+        let tts = http_tts(Some((status, &answer)), None);
+        let speaker = with_clip("A");
+        let err = tts.speak_batch(&cfg().tts, &first(), &[(&speaker, "One."), (&speaker, "Two.")]).unwrap_err();
+        assert!(err.to_string().contains(message), "{err}");
+    }
+
     #[test]
     fn speaker_fields_go_into_the_request() {
         let tts = http_tts(Some((200, &wav_answer())), None);
@@ -401,7 +543,7 @@ pub(crate) mod tests {
         let http = FakeHttp::new(Some((200, wav_answer())));
         let tts = fake_tts(http, Keys::from([("b".to_string(), "key-b".to_string())]));
         for name in ["tts", "b"] {
-            let server = Server { name: name.into(), endpoint: format!("http://{name}/v1"), concurrency: 1 };
+            let server = Server { name: name.into(), endpoint: format!("http://{name}/v1"), concurrency: 1, batch: 1 };
             tts.speak(&cfg().tts, &server, &Speaker::named("v"), "t").unwrap();
         }
         let sent = tts.http.sent.lock().unwrap();
