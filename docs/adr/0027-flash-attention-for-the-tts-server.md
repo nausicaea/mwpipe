@@ -18,6 +18,19 @@ gives these times for one request with BF16 weights, on an RTX 4090 with 16 step
 | 15 | 197 ms | 157 ms |
 | 30 | 416 ms | 296 ms |
 
+We measured the same setting on a rented RTX 3090, with the image and the model of mwpipe, 32 steps and English text. The
+times are medians of 4 voices and include the network:
+
+| Words | `off` | `flash_attention` |
+| --- | --- | --- |
+| 2 | 0.92 s | 0.91 s |
+| 14 | 1.23 s | 1.05 s |
+| 24 | 1.44 s | 1.26 s |
+| 43 | 2.11 s | 1.65 s |
+
+Two speaker encoders (WeSpeaker and ReDimNet2+) compared the 16 cloned lines of each setting with the original voices. The
+mean similarity changed by 0.004 or less. A different seed changed it by 0.013 or less.
+
 `docker/tts/start.sh` ignored all arguments after the backend. Thus a user could not set an option of audio.cpp.
 
 ## Options
@@ -38,4 +51,4 @@ same arguments. `tts-vulkan` and `tts-cpu` keep the default, because we have no 
 - Good: A user can replace the options in `compose.override.yaml`.
 - Bad: The audio can be a little different from the audio without flash attention. The cache key does not contain this
   setting, thus the files in the cache stay.
-- Bad: The numbers are from audio.cpp, not from mwpipe.
+- Bad: The speaker encoders measure only the voice. They do not find a wrong word or a wrong intonation.
