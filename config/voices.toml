@@ -14,7 +14,7 @@ endpoint = "http://tts:8080/v1"
 # LocalAI also needs method = "localai" in [cloning].
 name = "local"
 model = "omnivoice"
-# language = "en"        # the language of the lines, for the TTS model. Not set: the model finds it from the text.
+language = "en"        # the language of the lines, for the TTS model. Not set: the model finds it from the text.
                          # A change makes all files again
 concurrency = 2          # requests at the same time. audio.cpp and LocalAI make the requests for one model one
                          # after the other. With 2, the next request is already there: faster over a network
