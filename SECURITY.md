@@ -49,7 +49,8 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
   symlink in an archive. It uses bsdtar instead.
 - An answer of the Nexus or LocalAI API has a limit of 64 MiB.
 - mwpipe ignores a BSA with an incorrect table or a file name of more than 260 bytes, and gives a warning. The names in a
-  damaged BSA can overlap and use all the memory.
+  damaged BSA can overlap and use all the memory. mwpipe also removes such a BSA from `openmw.cfg`, because the tools and
+  OpenMW read the archives in it. mwpipe does not examine the archive formats of newer games.
 - A download or a bundled file does not replace a different file with the same name in the downloads folder.
 - The log, the error messages, the questions and the tables show control characters as escapes (for example `\u{1b}`).
   Thus a name in a collection or a plugin cannot change the text on the terminal.

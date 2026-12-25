@@ -2,6 +2,7 @@ use super::openmw::groundcover_enabled;
 use super::plugins::tests::{cat, stat};
 use super::steps::spec_hash;
 use super::*;
+use crate::bsa::tests::bsa;
 use crate::openmw_cfg::quote;
 use crate::testutil::{
     FakeClient, FnRunner, dir, make_zip, names_in, no_reports, pipeline, reverse_plugins, settings, strings, tes3,
@@ -155,13 +156,47 @@ fn run_checks_the_installation_first(dir: TempDir) {
     assert!(text.contains("Morrowind.ini is not at"));
 }
 
+/// `configure` writes the archives, and the tools of the later steps read them. The openmw.cfg of an earlier version of
+/// mwpipe can have a damaged archive.
+#[rstest]
+fn a_damaged_archive_is_not_in_openmw_cfg(dir: TempDir, #[values(true, false)] configure: bool) {
+    let pipe = pipeline(dir.path(), Options::default());
+    let s = &pipe.ws.settings;
+    touch(&s.morrowind_data.join("Morrowind.esm"), b"x");
+    touch(&s.morrowind_data.join("Morrowind.bsa"), &bsa(&["meshes\\m.nif"]));
+    let (good, bad) = (s.mods_dir.join("good"), s.mods_dir.join("bad"));
+    touch(&good.join("Good.bsa"), &bsa(&["meshes\\a.nif"]));
+    touch(&good.join("Both.bsa"), &bsa(&["meshes\\b.nif"]));
+    let damaged = [touch(&bad.join("Bad.bsa"), b"x"), touch(&bad.join("both.bsa"), b"x")];
+    let ((), logs) = crate::util::capture_logs(|| {
+        if configure {
+            write_json(&pipe.ws.manifest_file, &json!({"_order": [good, bad]}));
+            pipe.ws.configure().unwrap();
+        } else {
+            let cfg = OpenMWConfig {
+                data: vec![s.morrowind_data.clone(), good.clone(), bad.clone()],
+                archives: strings(&["Morrowind.bsa", "Good.bsa", "Both.bsa", "Bad.bsa"]),
+                ..Default::default()
+            };
+            pipe.ws.save_cfg(&cfg).unwrap();
+            pipe.ws.strip_generated().unwrap();
+        }
+    });
+    assert_eq!(OpenMWConfig::load(&s.openmw_cfg).unwrap().archives, ["Morrowind.bsa", "Good.bsa"]);
+    for path in damaged {
+        let expected = format!("the archive {} is damaged", path.display());
+        assert!(logs.iter().any(|(level, m)| *level == log::Level::Warn && m.contains(&expected)), "{logs:?}");
+    }
+}
+
 #[rstest]
 fn full_offline(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
-    for name in ["Morrowind.esm", "Tribunal.esm", "Morrowind.bsa"] {
+    for name in ["Morrowind.esm", "Tribunal.esm"] {
         touch(&s.morrowind_data.join(name), b"x");
     }
+    touch(&s.morrowind_data.join("Morrowind.bsa"), &bsa(&["meshes\\m.nif"]));
     touch(
         &s.morrowind_data.parent().unwrap().join("Morrowind.ini"),
         b"[General]\nWerewolf FOV=100\n[FontColor]\ncolor_normal=202,165,96\n[LightAttenuation]\nUseConstant=1\n",
@@ -172,9 +207,9 @@ fn full_offline(dir: TempDir) {
     let archive = make_zip(
         &s.downloads_dir.join("ModA.zip"),
         &[
-            ("ModA/Data Files/ModA.esp", "a"),
-            ("ModA/Data Files/ModA.bsa", "b"),
-            ("ModA/Data Files/scripts.omwscripts", "c"),
+            ("ModA/Data Files/ModA.esp", b"a".to_vec()),
+            ("ModA/Data Files/ModA.bsa", bsa(&["meshes\\a.nif"])),
+            ("ModA/Data Files/scripts.omwscripts", b"c".to_vec()),
         ],
     );
     write_collection(

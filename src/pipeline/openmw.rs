@@ -17,6 +17,19 @@ use crate::voices::output::{output_dirs, rename_old_dirs};
 use super::plugins::{archive_files, detect_groundcover, drop_missing_masters, needs_lua_records, plugins_by_name};
 use super::{BASE_ARCHIVES, BASE_MASTERS, LUMENAIRE_DEFAULTS, Manifest, Plugins, SortMode, Step, Workspace};
 
+/// Remove the damaged BSAs from the fallback-archive= lines, with a warning for each. If more than one data folder has a
+/// BSA with the same name, each of them must be correct: the tools do not all use the same one.
+fn drop_damaged_archives(cfg: &mut OpenMWConfig) {
+    let mut damaged = HashSet::new();
+    for path in archive_files(&cfg.archives, &cfg.data) {
+        if let Err(err) = crate::bsa::check(&path) {
+            log::warn!("the archive {} is damaged, thus mwpipe does not use it in openmw.cfg: {err}", path.display());
+            damaged.insert(file_name(&path).to_lowercase());
+        }
+    }
+    cfg.archives.retain(|name| !damaged.contains(&name.to_lowercase()));
+}
+
 impl Workspace {
     fn morrowind_files(&self) -> HashSet<String> {
         sorted_dir(&self.settings.morrowind_data).iter().map(|p| file_name(p).to_lowercase()).collect()
@@ -82,6 +95,7 @@ impl Workspace {
         let (data, generated) = self.data_paths(&mod_roots);
         cfg.data = data;
         cfg.archives = self.archive_names(&mod_roots);
+        drop_damaged_archives(&mut cfg);
         let collection = if self.current_file.exists() { Some(self.collection()?) } else { None };
         let plugins = self.plugin_sets(&cfg.data[..cfg.data.len() - generated], &mod_roots, collection.as_ref());
         let order = match collection.as_ref().and_then(Collection::plugin_order) {
@@ -210,7 +224,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// Remove the generated plugins. Then the tools do not merge their own previous output.
+    /// Remove the generated plugins and the damaged archives. Then the tools do not merge their own previous output, and
+    /// do not read a damaged archive.
     pub fn strip_generated(&self) -> Result<()> {
         let mut cfg = self.load_cfg()?;
         let generated: HashSet<String> = tools::GENERATED_CONTENT.iter().map(|g| g.to_lowercase()).collect();
@@ -219,6 +234,7 @@ impl Workspace {
         if !cfg.data.contains(&self.settings.generated_dir) {
             cfg.data.push(self.settings.generated_dir.clone());
         }
+        drop_damaged_archives(&mut cfg); // an earlier version of mwpipe can have added them
         self.save_cfg(&cfg)
     }
 
