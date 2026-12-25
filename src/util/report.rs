@@ -110,7 +110,7 @@ impl Reports {
             let value = serde_json::to_value(value).unwrap_or(Value::Null);
             insert(&mut self.values, key, value);
         } else {
-            self.out(&format!("{title}\n{}\n", text()));
+            self.out(&super::printable(&format!("{title}\n{}\n", text())));
         }
     }
 
@@ -200,6 +200,13 @@ mod tests {
         reports.finish();
         assert_eq!(out.text(), "t: title\nname\nrow\n\n");
         assert_eq!(logs.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["I t: title"]);
+    }
+
+    #[test]
+    fn a_report_has_no_control_characters() {
+        let (mut reports, out) = reports(false);
+        reports.write("a", "t", &1, || "Mod\x1b[2J\n".to_string());
+        assert_eq!(out.text(), "t\nMod\\u{1b}[2J\n\n");
     }
 
     #[test]

@@ -206,6 +206,7 @@ archives. mwpipe does not use p7zip (see [SECURITY.md](../SECURITY.md)).
 | `These mods are not hosted on Nexus` | The collection has mods from other sites. | Download the files by hand. Put them in the downloads cache. Run the command again. |
 | `Archive entry leaves the extraction directory` | An archive tries to write outside its folder. | Do not use this archive. mwpipe stopped the install on purpose. |
 | `mwpipe cannot read the archive ..., thus it ignores all files in it` | A BSA is damaged, or it is not a BSA of Morrowind. | For an archive of the game, repair the game files. For an archive of a mod, tell the author of the mod. |
+| `the archive ... is damaged, thus mwpipe does not use it in openmw.cfg` | A BSA is damaged, or it is not an archive that OpenMW can read. OpenMW does not show the files in it. If a different data folder has a BSA with the same name, mwpipe does not use that BSA. | Correct the archive as in the row above. Then run mwpipe again with the `configure` step and the steps after it. |
 | `The FOMOD installer produced no files` | The recorded choices select no files. | Examine the choices. For `build-collection`, add `+` lines. |
 | `plox_rules ignored` | `--sort auto` keeps the load order of the collection. | Use `--sort plox` to apply the rules. |
 | `unsupported OpenMW path token in "?userdata?..."` | GOCoverify cannot read the token, and the mwpipe version is older than this fix. | Update mwpipe. Alternatively, replace `?userdata?` in `openmw.cfg` with the absolute path of the OpenMW user data directory. |

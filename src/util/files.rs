@@ -148,7 +148,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::testutil::dir;
+    use crate::testutil::{dir, without_root};
 
     #[rstest]
     fn write_atomic_makes_the_directory_and_replaces_the_file(dir: TempDir) {
@@ -157,26 +157,6 @@ mod tests {
         write_atomic(&path, "new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(sorted_dir(path.parent().unwrap()), [path]); // no temporary file stays
-    }
-
-    /// Run `f` without the rights of root, because root can write everything. A normal user has no change.
-    /// Only Linux can change the user of one thread. On other systems, the test of root fails.
-    fn without_root<R>(dir: &Path, f: impl FnOnce() -> R) -> R {
-        #[cfg(target_os = "linux")]
-        // SAFETY: geteuid and setfsuid change no memory. setfsuid has an effect only on this thread.
-        unsafe {
-            if libc::geteuid() == 0 {
-                const NOBODY: u32 = 65534;
-                std::os::unix::fs::chown(dir, Some(NOBODY), None).unwrap();
-                libc::setfsuid(NOBODY);
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-                libc::setfsuid(0);
-                return result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = dir;
-        f()
     }
 
     #[rstest]

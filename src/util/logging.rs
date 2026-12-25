@@ -15,7 +15,8 @@ pub fn init_logging(verbose: bool) {
         .filter_level(log::LevelFilter::Off)
         .filter_module("mwpipe", log::LevelFilter::Debug)
         .format(|buf, record| {
-            let line = format!("{} {}", &record.level().as_str()[..1], record.args());
+            let message = record.args().to_string();
+            let line = format!("{} {}", &record.level().as_str()[..1], super::printable(&message));
             #[cfg(test)]
             if capture(record.level(), &line) {
                 return Ok(());
@@ -46,4 +47,15 @@ pub fn capture_logs<R>(f: impl FnOnce() -> R) -> (R, Vec<(log::Level, String)>) 
     let result = f();
     let lines = CAPTURE.with(|cap| cap.borrow_mut().take()).unwrap_or_default();
     (result, lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_line_has_no_control_characters() {
+        let ((), logs) = capture_logs(|| log::warn!("- Mod\x1b[2J: {}", "a\nb"));
+        assert_eq!(logs, [(log::Level::Warn, "W - Mod\\u{1b}[2J: a\nb".to_string())]);
+    }
 }

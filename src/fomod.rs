@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-use crate::archives::{gib, tree_size};
+use crate::archives::{Limits, TreeSize, tree_size};
 use crate::bail;
 use crate::collection::{Choice, ChoiceStep};
 use crate::util::{
@@ -296,7 +296,7 @@ impl FomodInstaller {
 
     pub fn install(&mut self, dest: &Path) -> Result<()> {
         fs::create_dir_all(dest).ctx(dest)?;
-        let mut copied = 0u64;
+        let mut copied = TreeSize::default();
         let mut plan = self.plan()?;
         // Lower priority first, so that files with higher priority overwrite them. The sort is stable for equal priority.
         plan.sort_by_key(|i| i.priority);
@@ -316,14 +316,12 @@ impl FomodInstaller {
             let target = safe_join(dest, &item.destination).map_err(|_| {
                 Error::new(format!("FOMOD: the destination {:?} is outside the mod folder", item.destination))
             })?;
-            copied += if src.is_dir() { tree_size(&src) } else { fs::metadata(&src).ctx(&src)?.len() };
-            if copied > self.limit {
-                bail!(
-                    "FOMOD: the installed files are larger than the limit of {} GiB. \
-                     If the installer is correct, increase the limit with --extract-limit.",
-                    gib(self.limit)
-                );
-            }
+            copied += if src.is_dir() {
+                tree_size(&src)?
+            } else {
+                TreeSize { bytes: fs::metadata(&src).ctx(&src)?.len(), entries: 1 }
+            };
+            Limits::new(self.limit).check("the FOMOD installer", copied)?;
             if src.is_dir() {
                 copy_tree(&src, &target)?;
             } else {
@@ -658,7 +656,7 @@ mod tests {
         let xml = format!("<config><requiredInstallFiles>{copies}</requiredInstallFiles></config>");
         let config = touch(&tree.join("fomod/ModuleConfig.xml"), xml.as_bytes());
         assert!(FomodInstaller::new(&config, &[], limit).unwrap().install(&dir.path().join("mod")).is_err());
-        assert!(tree_size(&dir.path().join("mod")) <= limit);
+        assert!(tree_size(&dir.path().join("mod")).unwrap().bytes <= limit);
     }
 
     #[rstest]

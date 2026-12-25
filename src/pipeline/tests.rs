@@ -2,6 +2,7 @@ use super::openmw::groundcover_enabled;
 use super::plugins::tests::{cat, stat};
 use super::steps::spec_hash;
 use super::*;
+use crate::bsa::tests::bsa;
 use crate::openmw_cfg::quote;
 use crate::testutil::{
     FakeClient, FnRunner, dir, make_zip, names_in, no_reports, pipeline, reverse_plugins, settings, strings, tes3,
@@ -155,13 +156,47 @@ fn run_checks_the_installation_first(dir: TempDir) {
     assert!(text.contains("Morrowind.ini is not at"));
 }
 
+/// `configure` writes the archives, and the tools of the later steps read them. The openmw.cfg of an earlier version of
+/// mwpipe can have a damaged archive.
+#[rstest]
+fn a_damaged_archive_is_not_in_openmw_cfg(dir: TempDir, #[values(true, false)] configure: bool) {
+    let pipe = pipeline(dir.path(), Options::default());
+    let s = &pipe.ws.settings;
+    touch(&s.morrowind_data.join("Morrowind.esm"), b"x");
+    touch(&s.morrowind_data.join("Morrowind.bsa"), &bsa(&["meshes\\m.nif"]));
+    let (good, bad) = (s.mods_dir.join("good"), s.mods_dir.join("bad"));
+    touch(&good.join("Good.bsa"), &bsa(&["meshes\\a.nif"]));
+    touch(&good.join("Both.bsa"), &bsa(&["meshes\\b.nif"]));
+    let damaged = [touch(&bad.join("Bad.bsa"), b"x"), touch(&bad.join("both.bsa"), b"x")];
+    let ((), logs) = crate::util::capture_logs(|| {
+        if configure {
+            write_json(&pipe.ws.manifest_file, &json!({"_order": [good, bad]}));
+            pipe.ws.configure().unwrap();
+        } else {
+            let cfg = OpenMWConfig {
+                data: vec![s.morrowind_data.clone(), good.clone(), bad.clone()],
+                archives: strings(&["Morrowind.bsa", "Good.bsa", "Both.bsa", "Bad.bsa"]),
+                ..Default::default()
+            };
+            pipe.ws.save_cfg(&cfg).unwrap();
+            pipe.ws.strip_generated().unwrap();
+        }
+    });
+    assert_eq!(OpenMWConfig::load(&s.openmw_cfg).unwrap().archives, ["Morrowind.bsa", "Good.bsa"]);
+    for path in damaged {
+        let expected = format!("the archive {} is damaged", path.display());
+        assert!(logs.iter().any(|(level, m)| *level == log::Level::Warn && m.contains(&expected)), "{logs:?}");
+    }
+}
+
 #[rstest]
 fn full_offline(dir: TempDir) {
     let s = settings(dir.path());
     s.ensure_dirs().unwrap();
-    for name in ["Morrowind.esm", "Tribunal.esm", "Morrowind.bsa"] {
+    for name in ["Morrowind.esm", "Tribunal.esm"] {
         touch(&s.morrowind_data.join(name), b"x");
     }
+    touch(&s.morrowind_data.join("Morrowind.bsa"), &bsa(&["meshes\\m.nif"]));
     touch(
         &s.morrowind_data.parent().unwrap().join("Morrowind.ini"),
         b"[General]\nWerewolf FOV=100\n[FontColor]\ncolor_normal=202,165,96\n[LightAttenuation]\nUseConstant=1\n",
@@ -172,9 +207,9 @@ fn full_offline(dir: TempDir) {
     let archive = make_zip(
         &s.downloads_dir.join("ModA.zip"),
         &[
-            ("ModA/Data Files/ModA.esp", "a"),
-            ("ModA/Data Files/ModA.bsa", "b"),
-            ("ModA/Data Files/scripts.omwscripts", "c"),
+            ("ModA/Data Files/ModA.esp", b"a".to_vec()),
+            ("ModA/Data Files/ModA.bsa", bsa(&["meshes\\a.nif"])),
+            ("ModA/Data Files/scripts.omwscripts", b"c".to_vec()),
         ],
     );
     write_collection(
@@ -452,6 +487,29 @@ fn a_bundled_file_is_copied(dir: TempDir) {
     touch(&s.state_dir.join("collections/c/bundled/Patch-1.zip"), b"x");
     pipe.download().unwrap();
     assert_eq!(names_in(&s.downloads_dir), ["Patch-1.zip"]);
+}
+
+#[rstest]
+#[case::new_file(false, &["A-Patch.zip", "Patch.zip"])]
+#[case::dry_run(true, &["Patch.zip"])]
+fn a_bundled_file_does_not_overwrite_a_file_with_the_same_name(
+    dir: TempDir,
+    #[case] dry_run: bool,
+    #[case] expected: &[&str],
+) {
+    let md5 = "9dd4e461268c8034f5c8564e155c67a6"; // of "x"
+    let source = json!({"type": "bundle", "fileExpression": "Patch", "md5": md5});
+    let (mut pipe, _) = one_mod(dir.path(), &source, Options::default());
+    pipe.ws.settings.dry_run = dry_run;
+    let s = pipe.ws.settings.clone();
+    let old = touch(&s.downloads_dir.join("Patch.zip"), b"old");
+    touch(&s.state_dir.join("collections/c/bundled/Patch.zip"), b"x");
+    pipe.download().unwrap();
+    assert_eq!(fs::read(old).unwrap(), b"old");
+    assert_eq!(names_in(&s.downloads_dir), expected);
+    // the install step of the same run finds the new file
+    let module = pipe.ws.collection().unwrap().mods.remove(0);
+    assert_eq!(pipe.find_archive(&module).unwrap().is_some(), !dry_run);
 }
 
 #[rstest]

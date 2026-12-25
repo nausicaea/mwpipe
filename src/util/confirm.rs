@@ -18,7 +18,7 @@ pub fn confirm(question: &str) -> Result<bool> {
 }
 
 fn ask(question: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result<bool> {
-    write!(output, "{question} [y/N] ")?;
+    write!(output, "{} [y/N] ", super::printable(question))?;
     output.flush()?;
     let mut answer = String::new();
     input.read_line(&mut answer)?;

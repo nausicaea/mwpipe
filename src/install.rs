@@ -494,7 +494,7 @@ mod tests {
             Ok(count) => assert!(ok && count == 3),
             Err(err) => assert!(!ok && err.to_string().contains("--extract-limit"), "{err}"),
         }
-        assert!(crate::archives::tree_size(&dest) <= limit);
+        assert!(crate::archives::tree_size(&dest).unwrap().bytes <= limit);
     }
 
     #[rstest]

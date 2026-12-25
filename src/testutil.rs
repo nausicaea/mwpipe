@@ -123,6 +123,26 @@ pub fn make_zip<D: AsRef<[u8]>>(path: &Path, files: &[(&str, D)]) -> PathBuf {
     touch(path, &zip_bytes(files))
 }
 
+/// Run `f` without the rights of root, because root can write everything. A normal user has no change.
+/// Only Linux can change the user of one thread. On other systems, the test of root fails.
+pub fn without_root<R>(dir: &Path, f: impl FnOnce() -> R) -> R {
+    #[cfg(target_os = "linux")]
+    // SAFETY: geteuid and setfsuid change no memory. setfsuid has an effect only on this thread.
+    unsafe {
+        if libc::geteuid() == 0 {
+            const NOBODY: u32 = 65534;
+            std::os::unix::fs::chown(dir, Some(NOBODY), None).unwrap();
+            libc::setfsuid(NOBODY);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            libc::setfsuid(0);
+            return result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = dir;
+    f()
+}
+
 /// The names of the entries in a directory, sorted.
 pub fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> =

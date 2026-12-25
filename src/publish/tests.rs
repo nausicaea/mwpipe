@@ -483,7 +483,7 @@ fn zip_bundle_roundtrip(dir: TempDir) {
     crate::archives::extract_with(
         &bundle,
         &out.join("x"),
-        crate::archives::DEFAULT_LIMIT,
+        crate::archives::Limits::new(crate::archives::DEFAULT_LIMIT),
         &[],
         std::time::Duration::from_millis(50),
     )

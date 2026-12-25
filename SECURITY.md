@@ -34,10 +34,14 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
 
 ### Downloads and archives
 
-- Archives, `collection.json` and FOMOD files are not trusted. mwpipe removes symlinks. The install stops if one of
-  these paths tries to leave its folder: an archive entry, a FOMOD source or destination, a replicate-mode path, a
-  bundled file name, or a data folder of a mod (`+` lines and the `mwpipe` key of `collection.json`).
+- Archives, `collection.json` and FOMOD files are not trusted. mwpipe removes symlinks. It sets the permissions of all
+  files and folders before it examines them. The install stops if an archive has a hard link or a special file (for
+  example, a named pipe), or if mwpipe cannot read a folder.
+- The install stops if one of these paths tries to leave its folder: an archive entry, a FOMOD source or destination, a
+  replicate-mode path, a bundled file name, or a data folder of a mod (`+` lines and the `mwpipe` key of
+  `collection.json`).
 - mwpipe verifies each download by MD5 when the collection gives one.
+- An archive or a FOMOD install can have a maximum of 1 000 000 files and folders.
 - The extracted size of one archive, a FOMOD or replicate-mode install and the size of one download have a limit
   (10 GiB by default, `--extract-limit`). A download stops when it gets no data for 120 seconds.
 - mwpipe refuses a FOMOD file whose XML has more than 100 levels, because it could use all of the stack.
@@ -45,7 +49,11 @@ mwpipe downloads and extracts files from the internet, and it keeps a Nexus API 
   symlink in an archive. It uses bsdtar instead.
 - An answer of the Nexus or LocalAI API has a limit of 64 MiB.
 - mwpipe ignores a BSA with an incorrect table or a file name of more than 260 bytes, and gives a warning. The names in a
-  damaged BSA can overlap and use all the memory.
+  damaged BSA can overlap and use all the memory. mwpipe also removes such a BSA from `openmw.cfg`, because the tools and
+  OpenMW read the archives in it. mwpipe does not examine the archive formats of newer games.
+- A download or a bundled file does not replace a different file with the same name in the downloads folder.
+- The log, the error messages, the questions and the tables show control characters as escapes (for example `\u{1b}`).
+  Thus a name in a collection or a plugin cannot change the text on the terminal.
 - mwpipe does not write a file name with a line break into `openmw.cfg`.
 - tes3cmd (`--clean`) gets each plugin name after `--`, so a name that starts with `-` is not an option. mwpipe does not
   clean a plugin with `*` or `?` in its name, because tes3cmd reads such a name as a pattern.

@@ -17,6 +17,8 @@ const MAX_FILE: u64 = 64 << 20;
 /// The longest file name in an archive (Windows permits 260 characters in a path). The names can overlap: without
 /// this limit, a small damaged archive uses all the memory.
 const MAX_NAME: usize = 260;
+/// The first bytes of the archives of Oblivion, Skyrim (BSA) and Fallout 4 (BA2).
+const NEWER_FORMATS: [&[u8; 4]; 2] = [b"BSA\0", b"BTDX"];
 
 /// One file in a BSA.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,46 +32,63 @@ pub struct Entry {
 
 /// The files in a BSA. If the file is not a BSA, or a part of its table is not correct, give a warning and return [].
 pub fn entries(path: &Path) -> Vec<Entry> {
-    let read = || -> Result<Vec<Entry>> {
-        let mut f = fs::File::open(path).ctx(path)?;
-        let mut head = [0u8; 12];
-        if f.read_exact(&mut head).is_err() {
-            bail!("it has no complete header");
-        }
-        let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        let (magic, hash_offset, count) = (word(&head, 0), word(&head, 4) as u64, word(&head, 8) as u64);
-        if magic != 0x100 {
-            bail!("it is not a BSA of Morrowind");
-        }
-        if 12 * count > hash_offset {
-            bail!("its table is too small for {count} files");
-        }
-        let mut table = Vec::new();
-        (&mut f).take(hash_offset).read_to_end(&mut table).ctx(path)?;
-        if (table.len() as u64) < hash_offset {
-            bail!("its table is not complete");
-        }
-        let names = &table[12 * count as usize..];
-        let data_start = 12 + hash_offset + 8 * count;
-        let mut found = Vec::new();
-        for i in 0..count as usize {
-            let (size, offset) = (word(&table, 8 * i), word(&table, 8 * i + 4) as u64);
-            let name_at = word(&table, 8 * count as usize + 4 * i) as usize;
-            let Some(rest) = names.get(name_at..) else {
-                bail!("the name of file {} is not in its table", i + 1);
-            };
-            let Some(end) = rest.iter().take(MAX_NAME + 1).position(|&b| b == 0) else {
-                bail!("the name of file {} has no end or is longer than {MAX_NAME} bytes", i + 1);
-            };
-            let name: String = rest[..end].iter().map(|&b| b as char).collect();
-            found.push(Entry { name, size, start: data_start + offset });
-        }
-        Ok(found)
-    };
-    read().unwrap_or_else(|err| {
+    read_table(path).unwrap_or_else(|err| {
         log::warn!("mwpipe cannot read the archive {}, thus it ignores all files in it: {err}", path.display());
         Vec::new()
     })
+}
+
+/// Return an error if the BSA is damaged. OpenMW and the tools read the archives of `openmw.cfg`, and some of them have
+/// no limit for the names. mwpipe cannot examine the formats of the newer games, which OpenMW can read: no error.
+pub fn check(path: &Path) -> Result<()> {
+    let mut magic = [0u8; 4];
+    let complete = fs::File::open(path).ctx(path)?.read_exact(&mut magic).is_ok();
+    if complete && NEWER_FORMATS.contains(&&magic) {
+        return Ok(());
+    }
+    read_table(path).map(drop)
+}
+
+fn read_table(path: &Path) -> Result<Vec<Entry>> {
+    let mut f = fs::File::open(path).ctx(path)?;
+    let length = f.metadata().ctx(path)?.len();
+    let mut head = [0u8; 12];
+    if f.read_exact(&mut head).is_err() {
+        bail!("it has no complete header");
+    }
+    let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (magic, hash_offset, count) = (word(&head, 0), word(&head, 4) as u64, word(&head, 8) as u64);
+    if magic != 0x100 {
+        bail!("it is not a BSA of Morrowind");
+    }
+    if 12 * count > hash_offset {
+        bail!("its table is too small for {count} files");
+    }
+    let mut table = Vec::new();
+    (&mut f).take(hash_offset).read_to_end(&mut table).ctx(path)?;
+    if (table.len() as u64) < hash_offset {
+        bail!("its table is not complete");
+    }
+    let names = &table[12 * count as usize..];
+    let data_start = 12 + hash_offset + 8 * count;
+    let mut found = Vec::new();
+    for i in 0..count as usize {
+        let (size, offset) = (word(&table, 8 * i), word(&table, 8 * i + 4) as u64);
+        let name_at = word(&table, 8 * count as usize + 4 * i) as usize;
+        let Some(rest) = names.get(name_at..) else {
+            bail!("the name of file {} is not in its table", i + 1);
+        };
+        let Some(end) = rest.iter().take(MAX_NAME + 1).position(|&b| b == 0) else {
+            bail!("the name of file {} has no end or is longer than {MAX_NAME} bytes", i + 1);
+        };
+        let name: String = rest[..end].iter().map(|&b| b as char).collect();
+        let start = data_start + offset;
+        if start + u64::from(size) > length {
+            bail!("the data of file {} is not in the archive", i + 1);
+        }
+        found.push(Entry { name, size, start });
+    }
+    Ok(found)
 }
 
 /// The file names in a BSA. See `entries` for a file that is not correct.
@@ -151,14 +170,24 @@ pub(crate) mod tests {
     #[case::too_many_files([u32::to_le_bytes(0x100), u32::to_le_bytes(12), u32::to_le_bytes(2)].concat(), "too small for 2 files")]
     #[case::short_table([u32::to_le_bytes(0x100), u32::to_le_bytes(100), u32::to_le_bytes(2)].concat(), "table is not complete")]
     #[case::name_outside([&bsa(&["a"])[..20], &u32::to_le_bytes(9), &bsa(&["a"])[24..]].concat(), "name of file 1 is not in its table")]
+    #[case::data_outside(bsa_with(&[("a", b"abc")])[..36].to_vec(), "data of file 1 is not in the archive")]
     fn an_incorrect_archive_gives_a_warning(dir: TempDir, #[case] data: Vec<u8>, #[case] expected: &str) {
         let path = touch(&dir.path().join("x.bsa"), &data);
         let (found, logs) = capture_logs(|| entries(&path));
         assert!(found.is_empty());
+        assert!(check(&path).unwrap_err().to_string().contains(expected));
         assert!(
             matches!(&logs[..], [(log::Level::Warn, m)] if m.contains("x.bsa") && m.contains(expected)),
             "{logs:?}"
         );
+    }
+
+    #[rstest]
+    #[case::morrowind(bsa(&["a"]))]
+    #[case::oblivion(b"BSA\0\x67\0\0\0".to_vec())]
+    #[case::fallout_4(b"BTDX".to_vec())]
+    fn a_correct_or_newer_archive_passes_the_check(dir: TempDir, #[case] data: Vec<u8>) {
+        check(&touch(&dir.path().join("a.bsa"), &data)).unwrap();
     }
 
     /// The names can overlap: without a limit, each name has the full table.
