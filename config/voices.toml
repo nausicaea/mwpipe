@@ -166,7 +166,7 @@ reference_text = "{text}"
 # Hand-picked clips: the reference name ("race/sex" or an actor ID) and sound files of voiced lines of the game,
 # relative to Sound. mwpipe uses these files in this order (at most 60 s) instead of the automatic clip, with
 # the words of the lines. Use it for a voice that sounds wrong to you; the automatic clip is usually good.
-# [cloning.references]
-# "dark elf/m" = ['Vo\d\m\Hlo_DM043.mp3', 'Vo\d\m\Hlo_DM076.mp3', 'Vo\d\m\Srv_DM030.mp3']
-# "khajiit/m" = ['Vo\k\m\Hlo_KM017.mp3', 'Vo\k\m\Hlo_KM027.mp3', 'Vo\k\m\Hlo_KM011.mp3']
-# "dagoth_ur_1" = ['Vo\Misc\Dagoth Ur Welcome A.mp3']   # only a script plays this file: no automatic clip
+[cloning.references]
+"dagoth_ur_1" = ['Vo\Misc\Dagoth Ur Welcome A.mp3']
+"yagrum bagarn" = ['Vo\Misc\Yagrum_1.mp3']
+"almalexia" = ['Vo\Misc\tr_almgreet2.mp3']
