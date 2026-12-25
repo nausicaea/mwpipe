@@ -1,3 +1,9 @@
+## v1.21.1 (2026-12-25)
+
+### Fix
+
+- make the checks of archives and texts complete (#190)
+
 ## v1.21.0 (2026-12-24)
 
 ### Feat
