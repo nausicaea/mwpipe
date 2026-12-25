@@ -455,6 +455,29 @@ fn a_bundled_file_is_copied(dir: TempDir) {
 }
 
 #[rstest]
+#[case::new_file(false, &["A-Patch.zip", "Patch.zip"])]
+#[case::dry_run(true, &["Patch.zip"])]
+fn a_bundled_file_does_not_overwrite_a_file_with_the_same_name(
+    dir: TempDir,
+    #[case] dry_run: bool,
+    #[case] expected: &[&str],
+) {
+    let md5 = "9dd4e461268c8034f5c8564e155c67a6"; // of "x"
+    let source = json!({"type": "bundle", "fileExpression": "Patch", "md5": md5});
+    let (mut pipe, _) = one_mod(dir.path(), &source, Options::default());
+    pipe.ws.settings.dry_run = dry_run;
+    let s = pipe.ws.settings.clone();
+    let old = touch(&s.downloads_dir.join("Patch.zip"), b"old");
+    touch(&s.state_dir.join("collections/c/bundled/Patch.zip"), b"x");
+    pipe.download().unwrap();
+    assert_eq!(fs::read(old).unwrap(), b"old");
+    assert_eq!(names_in(&s.downloads_dir), expected);
+    // the install step of the same run finds the new file
+    let module = pipe.ws.collection().unwrap().mods.remove(0);
+    assert_eq!(pipe.find_archive(&module).unwrap().is_some(), !dry_run);
+}
+
+#[rstest]
 fn a_download_does_not_overwrite_a_file_with_the_same_name(dir: TempDir) {
     let source = json!({"type": "nexus", "modId": 1, "fileId": 10, "md5": "00"});
     let (mut pipe, _) = one_mod(dir.path(), &source, Options::default());

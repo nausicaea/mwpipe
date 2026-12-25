@@ -112,8 +112,9 @@ impl Pipeline {
                 let Some(bundled) = bundled else {
                     bail!("the bundled file for {} is not in the collection", module.name);
                 };
-                let dest = self.ws.settings.downloads_dir.join(file_name(&bundled));
+                let Some(dest) = self.new_download(module, &file_name(&bundled)) else { return Ok(()) };
                 fs::copy(&bundled, &dest).ctx(&bundled)?;
+                self.downloads.added();
                 Ok(())
             }
             SourceKind::Direct if source.url.as_deref().is_some_and(|u| u.starts_with("https://")) => {
@@ -128,17 +129,20 @@ impl Pipeline {
         }
     }
 
-    fn download_url(&mut self, module: &Mod, url: &str) -> Result<()> {
-        let key = module.key();
-        let name = filename_from_url(url, &format!("{key}.archive"));
+    /// The path for a new archive in the downloads folder, or None with `--dry-run`. If a different file has the name,
+    /// the key of the mod goes before the name: keep both files.
+    fn new_download(&self, module: &Mod, name: &str) -> Option<PathBuf> {
         if self.ws.settings.dry_run {
             log::info!("[dry-run] would download {name}");
-            return Ok(());
+            return None;
         }
-        let mut dest = self.ws.settings.downloads_dir.join(&name);
-        if dest.exists() {
-            dest = dest.with_file_name(format!("{key}-{name}")); // same name, different content: keep both
-        }
+        let dest = self.ws.settings.downloads_dir.join(name);
+        Some(if dest.exists() { dest.with_file_name(format!("{}-{name}", module.key())) } else { dest })
+    }
+
+    fn download_url(&mut self, module: &Mod, url: &str) -> Result<()> {
+        let name = filename_from_url(url, &format!("{}.archive", module.key()));
+        let Some(dest) = self.new_download(module, &name) else { return Ok(()) };
         let md5 = module.source.md5.as_deref();
         self.client()?.download(url, &dest, md5)?;
         self.downloads.added();
