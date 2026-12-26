@@ -45,8 +45,8 @@ impl Workspace {
         let missing = entries.iter().filter(|entry| entry.file.is_none()).count();
         if missing > 0 {
             log::warn!(
-                "voices: {missing} files have no audio, because their texts failed or limit in [lines] is too small. \
-                 Run the command again to try them again."
+                "voices: {missing} files have no audio, because their texts failed or the limit (--limit, or limit in \
+                 [lines]) is too small. Run the command again to try them again."
             );
         }
         log::info!(
@@ -116,6 +116,20 @@ mod tests {
         // no change of the files of the step
         assert!(output(&s).is_empty() && !s.voices_dir().exists() && !s.state_dir.join(MANIFEST).exists());
         assert_eq!(fs::read(&s.openmw_cfg).unwrap(), cfg);
+    }
+
+    /// The page has all files of the filter, and the warning gives the number of files without audio.
+    #[rstest]
+    fn the_flag_limits_the_texts(dir: TempDir) {
+        let s = setup(dir.path());
+        let ws = Workspace::new(s.clone(), Options { voices_limit: Some(1), ..Options::default() }).unwrap();
+        let services = Services { tts: &FakeTts::default(), cloner: &FakeCloner::default(), consent: true };
+        let lines = filter(&[("--line", "2"), ("--line", "3")]);
+        let ((result, _), logs) =
+            capture_logs(|| capture_reports(false, |reports| ws.preview_with(reports, &lines, services)));
+        result.unwrap();
+        assert_eq!(names_in(&s.voice_preview_dir).len(), 2, "one file and index.html");
+        assert!(logs.iter().any(|(_, l)| l.contains("1 files have no audio") && l.contains("--limit")), "{logs:?}");
     }
 
     #[rstest]

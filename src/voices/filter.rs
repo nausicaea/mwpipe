@@ -1,8 +1,7 @@
-//! The filters of `voices generate`, `voices preview` and `voices forget` (ADR-0026).
+//! The filters of `voices generate`, `voices preview` and `voices forget` (ADR-0026, and ADR-0029 for
+//! `--keyword`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-
-use regex::Regex;
 
 use crate::bail;
 use crate::util::Result;
@@ -27,7 +26,7 @@ pub struct Filter {
     pub lines: Vec<String>,
     /// The file names of the sources (`Info::source`).
     pub plugins: Vec<String>,
-    /// Words in the text of the line, before the spellings of `[pronunciation]` and the values of the macros.
+    /// Words in the text of the line in the load order, before all changes of voices.toml.
     pub keywords: Vec<String>,
 }
 
@@ -52,19 +51,21 @@ impl Filter {
         *self == Filter::default()
     }
 
-    fn rules(&self) -> Result<[Rule; 6]> {
+    fn rules(&self, order: &LoadOrder) -> Result<[Rule; 6]> {
         let lower = |values: &[String]| values.iter().map(|value| value.trim().to_lowercase()).collect();
         let keywords: Vec<String> = self.keywords.iter().map(|words| key(words)).collect();
-        // make each pattern one time, and not for each target
-        let mut patterns: HashMap<String, Regex> = HashMap::new();
+        // keyword -> the info IDs of its lines. The plan has the texts of [overrides]: search the load order
+        let mut found: HashMap<String, HashSet<String>> = HashMap::new();
         for words in &keywords {
             if words.is_empty() {
                 bail!("--keyword needs one or more words.");
             }
-            match pattern([words.as_str()]) {
-                Ok(pattern) => patterns.insert(words.clone(), pattern),
+            let pattern = match pattern([words.as_str()]) {
+                Ok(pattern) => pattern,
                 Err(err) => bail!("The text of --keyword is too long: {err}"),
             };
+            let lines = order.infos.values().filter(|info| pattern.is_match(&info.text));
+            found.insert(words.clone(), lines.map(|info| info.id.clone()).collect());
         }
         Ok([
             Rule {
@@ -97,19 +98,19 @@ impl Filter {
             Rule {
                 flag: "--keyword",
                 values: keywords,
-                matches: Box::new(move |value, _, info| patterns[value].is_match(&info.text)),
+                matches: Box::new(move |value, _, info| found[value].contains(&info.id)),
             },
         ])
     }
 
     /// Keep only the targets of the filters, and their changed lines, in the plan. Stop if the load order does not have a
-    /// value, if no text of the plan has a keyword, or if no target stays, with the reason. Give a warning about each
+    /// value, if no line of the plan has a keyword, or if no target stays, with the reason. Give a warning about each
     /// value that selects no target.
     pub fn apply(&self, plan: &mut Plan, order: &LoadOrder) -> Result<()> {
         if self.is_empty() {
             return Ok(());
         }
-        let rules = self.rules()?;
+        let rules = self.rules(order)?;
         check(&rules, plan, order)?;
         plan.targets.retain(|target, info| rules.iter().all(|rule| rule.selects(target, info)));
         if plan.targets.is_empty() {
@@ -128,7 +129,7 @@ impl Filter {
     }
 }
 
-/// Stop if the load order does not have a value of the filters, or if no text of the plan has a keyword.
+/// Stop if the load order does not have a value of the filters, or if no line of the plan has a keyword.
 fn check(rules: &[Rule; 6], plan: &Plan, order: &LoadOrder) -> Result<()> {
     let [races, sexes, actors, lines, plugins, keywords] = rules.each_ref().map(|rule| &rule.values);
     let known: BTreeSet<&str> = order.npcs.values().map(|npc| npc.race.as_str()).filter(|r| !r.is_empty()).collect();
@@ -158,8 +159,9 @@ fn check(rules: &[Rule; 6], plan: &Plan, order: &LoadOrder) -> Result<()> {
     let found = |words: &str| plan.targets.iter().any(|(target, info)| (rule.matches)(words, target, info));
     if let Some(words) = keywords.iter().find(|words| !found(words)) {
         bail!(
-            "The voices step makes no file whose text has {words:?} (--keyword). Only whole words match. The filter does \
-             not search the spellings of [pronunciation] or the values of text macros. Or VoV or a voice pack has the \
+            "The voices step makes no file for a line with the words {words:?} (--keyword). Only whole words match. The \
+             filter searches the text of the load order, and not [overrides], [pronunciation] or the values of text \
+             macros. Or VoV or a voice pack has the \
              files already, or [lines] of voices.toml does not select the lines (for example greetings_only = true)."
         );
     }
@@ -222,7 +224,7 @@ pub(crate) mod tests {
 
     /// Line 1 is for all Nords, line 2 only for the NPC a, line 3 for the creature rat, line 4 has no speaker, and line
     /// 5 of Mod.esp is for all Dark Elves. The NPC b has its own voice. Lines 2 and 5 have the name of a town, and the
-    /// text of line 3 comes from `[overrides]`.
+    /// file of line 3 has a text from `[overrides]`.
     fn planned() -> (Plan, LoadOrder) {
         let mut order = order(
             vec![
@@ -257,8 +259,8 @@ pub(crate) mod tests {
     #[case::sex(&[("--sex", "F")], &["dark elf/f/5", "nord/f/b/1"])]
     #[case::plugin(&[("--plugin", "mod.ESP")], &["dark elf/f/5", "dark elf/m/5"])]
     #[case::keyword(&[("--keyword", " hla  OAD ")], &["dark elf/f/5", "dark elf/m/5", "nord/m/2"])]
-    #[case::keyword_in_an_override(&[("--keyword", "eek")], &["creature/rat/3"])]
-    #[case::keywords(&[("--keyword", "eek"), ("--keyword", "boats")], &["creature/rat/3", "dark elf/f/5", "dark elf/m/5"])]
+    #[case::keyword_before_the_override(&[("--keyword", "squeak")], &["creature/rat/3"])]
+    #[case::keywords(&[("--keyword", "squeak"), ("--keyword", "boats")], &["creature/rat/3", "dark elf/f/5", "dark elf/m/5"])]
     #[case::keyword_and_race(&[("--keyword", "Hla Oad"), ("--race", "nord")], &["nord/m/2"])]
     #[case::or(&[("--line", "2"), ("--line", "3")], &["creature/rat/3", "nord/m/2"])]
     #[case::and(&[("--race", "dark elf"), ("--sex", "m")], &["dark elf/m/5"])]
@@ -282,11 +284,11 @@ pub(crate) mod tests {
     #[case::unknown_sex(&[("--sex", "x")], "Use m or f")]
     #[case::unknown_plugin(&[("--plugin", "Md.esp")], "comes first from \"md.esp\"")]
     #[case::empty_keyword(&[("--keyword", " ")], "needs one or more words")]
-    #[case::part_of_a_word(&[("--keyword", "Hla Oa")], "no file whose text has \"hla oa\"")]
-    #[case::one_unknown_keyword(&[("--keyword", "eek"), ("--keyword", "Vivec")], "\"vivec\"")]
+    #[case::part_of_a_word(&[("--keyword", "Hla Oa")], "no file for a line with the words \"hla oa\"")]
+    #[case::one_unknown_keyword(&[("--keyword", "squeak"), ("--keyword", "Vivec")], "\"vivec\"")]
     #[case::keyword_is_no_pattern(&[("--keyword", "H.a")], "\"h.a\"")]
-    #[case::keyword_is_a_spelling(&[("--keyword", "Lah Ode")], "the spellings of [pronunciation]")]
-    #[case::keyword_before_the_override(&[("--keyword", "Squeak")], "\"squeak\"")]
+    #[case::keyword_is_a_spelling(&[("--keyword", "Lah Ode")], "\"lah ode\"")]
+    #[case::keyword_is_an_override(&[("--keyword", "Eek")], "\"eek\"")]
     #[case::no_file_for_all_filters(&[("--race", "nord"), ("--plugin", "Mod.esp")], "The filters select no file")]
     fn a_filter_without_files_is_an_error(#[case] flags: &[(&str, &str)], #[case] expected: &str) {
         let (mut plan, order) = planned();

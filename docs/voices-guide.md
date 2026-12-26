@@ -194,17 +194,18 @@ With filters, `voices generate`, `voices preview` and `voices forget` select onl
 - The same flag two times means OR. Different flags mean AND. Upper and lower case are the same.
 - `voices generate` does not change the files outside the filters: they stay in `GeneratedVoices/`. This is the
   difference from `plugins` in `[lines]`, which removes the files of the other sources.
-- The filters select from the lines that [`[lines]`](#select-the-lines) selects. `limit` applies after the filters.
+- The filters select from the lines that [`[lines]`](#select-the-lines) selects. The [limit](#select-the-lines) applies after the filters.
 - The report and the estimate give only the selected files. The counts of the lines are for all lines that `[lines]`
   selects, but `changed by mods` counts only the selected lines.
 - Most lines of a character use the files of its race and sex. `--actor` does not select them: use `--race` and
   `--sex`, or `--line`.
 - A creature has no race and no sex. Use `--actor`.
 - `--keyword` finds the same words as an entry in [`[pronunciation]`](#pronunciation): only whole words match. It
-  searches the text before the spellings of `[pronunciation]`, but after the [text overrides](#text-overrides). It does
-  not find words from a [text macro](#text-macros), for example the name of the speaker.
+  searches the text of the load order (the game and its mods), and not the texts of your `voices.toml`: the
+  [text overrides](#text-overrides) and the spellings. It does not find words from a [text macro](#text-macros), for
+  example the name of the speaker.
 - The command stops if the load order does not have the race, the character, the line or the plugin. It also
-  stops if no text has the keyword, or if the filters select no file.
+  stops if no line has the keyword, or if the filters select no file.
 
 ## Listen to some files
 
@@ -228,7 +229,7 @@ and an audio player. The page needs no web server.
 - The files go to `./voice-preview` next to `mwpipe.sh`. Set `VOICE_PREVIEW_DIR` in `.env` for a different folder.
 - Each command replaces the page and the MP3 files of the folder. If the folder has files, but no page of
   `voices preview`, the command stops and removes nothing.
-- `limit` in `[lines]` also applies. The page shows "no audio" for a file that the command did not make.
+- The [limit](#select-the-lines) also applies. The page shows "no audio" for a file that the command did not make.
 
 ## Make audio again
 
@@ -276,11 +277,18 @@ These settings are in `[lines]` of `config/voices.toml`:
 | Setting | Default | Example file | Effect |
 | --- | --- | --- | --- |
 | `greetings_only` | `true` | `false` | Make only the greetings. VoV's greetings-only mode needs no more. |
-| `limit` | `0` (no limit) | `100` | The most texts that one run makes: one line of each voice first, then a sample from all parts of the load order. |
+| `limit` | `0` (no limit) | `100` | The most texts that one run makes: one line of each voice first, then a sample from all parts of the load order. For one run, use `--limit`. |
 | `plugins` | all sources | all sources | Make [the lines of some plugins](#make-the-lines-of-some-plugins-first) only. |
 | `regenerate_changed` | `true` | `true` | Make again [the lines that mods changed](#the-lines-that-mods-changed). |
 | `skip_macros` | `false` | a list | Skip the lines with [text macros](#text-macros) that have no value. |
 | `player_ranks` | `false` | `false` | Make [a file for each rank of the player](#text-macros). |
+
+`voices generate` and `voices preview` have the flag `--limit <number>`. It overrides `limit` for one run, and
+`--limit 0` removes the limit:
+
+```sh
+./mwpipe.sh voices preview --keyword "Hla Oad" --limit 5
+```
 
 The default applies if `voices.toml` does not have the setting. To make no files for a race, set its voice to `skip`.
 The example file does this for some races of mods that have no voice files.

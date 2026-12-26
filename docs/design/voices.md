@@ -5,8 +5,9 @@ Status: implemented, except the sections marked "Later". This note tells how the
 [ADR-0011](../adr/0011-voices-step.md) (the step), [ADR-0013](../adr/0013-voices-command.md) (the command),
 [ADR-0014](../adr/0014-voices-by-source.md) (one directory for each source),
 [ADR-0018](../adr/0018-voices-text-rules.md) (the spoken text),
-[ADR-0019](../adr/0019-voices-peak-normalization.md) (the audio format) and
-[ADR-0026](../adr/0026-voices-filters-and-forget.md) (the filters and `voices forget`).
+[ADR-0019](../adr/0019-voices-peak-normalization.md) (the audio format),
+[ADR-0026](../adr/0026-voices-filters-and-forget.md) (the filters and `voices forget`) and
+[ADR-0029](../adr/0029-voices-keyword-and-limit.md) (`--keyword` and `--limit`).
 
 ## Modules
 

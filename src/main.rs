@@ -208,7 +208,7 @@ enum Command {
 enum VoicesCommand {
     /// make the files that are not in the cache, then put the files into GeneratedVoices/ (the default). With filters,
     /// make only the files that they select, and do not change the other files
-    Generate(FilterArgs),
+    Generate(MakeArgs),
     /// write the files of the last 'voices generate' to a ZIP file, for 'voices import' on a computer without a
     /// TTS service
     Export {
@@ -231,7 +231,7 @@ enum VoicesCommand {
     /// change GeneratedVoices/. The files stay in the cache for 'voices generate'. With --dry-run, it only shows
     /// the texts
     #[command(group = ArgGroup::new("filter").args(FILTERS).required(true).multiple(true))]
-    Preview(FilterArgs),
+    Preview(MakeArgs),
     /// remove the audio of the files that the filters select from the cache, thus the next 'voices generate' makes it
     /// again. The files stay in GeneratedVoices/ until then. With --dry-run, only show the files
     #[command(group = ArgGroup::new("what").args(FILTERS).arg("unused").required(true).multiple(true))]
@@ -264,9 +264,20 @@ struct FilterArgs {
     #[arg(long, value_name = "PLUGIN")]
     plugin: Vec<String>,
     /// words in the text, for example "Hla Oad": the files of the lines with these whole words. The filter searches the
-    /// text before the spellings of [pronunciation], and not the values of text macros
+    /// text of the load order, and not [overrides], [pronunciation] or the values of text macros
     #[arg(long, value_name = "WORDS")]
     keyword: Vec<String>,
+}
+
+/// The arguments of `voices generate` and `voices preview`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+struct MakeArgs {
+    /// the most texts that this run makes, after the filters (0: no limit). This overrides limit in [lines] of
+    /// voices.toml (ADR-0029)
+    #[arg(long, value_name = "NUMBER")]
+    limit: Option<usize>,
+    #[command(flatten)]
+    filter: FilterArgs,
 }
 
 /// The arguments of `voices forget`.
@@ -461,15 +472,12 @@ fn run(cli: Cli, reports: &mut Reports) -> Result<()> {
             Ok(())
         }
         Command::Voices { command: command @ (None | Some(VoicesCommand::Generate(_))) } => {
-            let voices_filter = match command {
-                Some(VoicesCommand::Generate(args)) => args.filter(),
-                _ => Filter::default(),
+            let MakeArgs { limit, filter } = match command {
+                Some(VoicesCommand::Generate(args)) => args,
+                _ => MakeArgs::default(),
             };
-            Pipeline::new(settings, Options { voices_filter, ..Options::default() })?.run(
-                &[Step::Voices],
-                None,
-                reports,
-            )
+            let options = Options { voices_filter: filter.filter(), voices_limit: limit, ..Options::default() };
+            Pipeline::new(settings, options)?.run(&[Step::Voices], None, reports)
         }
         Command::Voices { command: Some(VoicesCommand::Export { file }) } | Command::ExportVoices { file } => {
             Workspace::new(settings, Options::default())?.export_voices(&file)
@@ -478,7 +486,8 @@ fn run(cli: Cli, reports: &mut Reports) -> Result<()> {
             Workspace::new(settings, Options::default())?.import_voices(reports, &file)
         }
         Command::Voices { command: Some(VoicesCommand::Preview(args)) } => {
-            Workspace::new(settings, Options::default())?.preview_voices(reports, &args.filter())
+            let options = Options { voices_limit: args.limit, ..Options::default() };
+            Workspace::new(settings, options)?.preview_voices(reports, &args.filter.filter())
         }
         Command::Voices { command: Some(VoicesCommand::Forget(args)) } => {
             let ForgetArgs { unused, uninstall, yes, filter } = args;
@@ -642,12 +651,36 @@ mod tests {
 
     #[rstest]
     #[case::alone(&["voices"], None)]
-    #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate(FilterArgs::default())))]
+    #[case::generate(&["voices", "generate", "--progress"], Some(VoicesCommand::Generate(MakeArgs::default())))]
     #[case::purge(&["--dry-run", "voices", "purge-profiles"], Some(VoicesCommand::PurgeProfiles))]
     #[case::normalize(&["--dry-run", "voices", "normalize"], Some(VoicesCommand::Normalize))]
     fn voices_generates_by_default(#[case] args: &[&str], #[case] expected: Option<VoicesCommand>) {
         let Command::Voices { command } = parse(args).unwrap().command else { panic!("not voices") };
         assert_eq!(command, expected);
+    }
+
+    /// `--limit` of `voices generate` and `voices preview`. None: a usage error.
+    #[rstest]
+    #[case::none(&["generate"], Some(None))]
+    #[case::generate(&["generate", "--limit", "5"], Some(Some(5)))]
+    #[case::no_limit(&["generate", "--limit", "0"], Some(Some(0)))]
+    #[case::preview(&["preview", "--line", "1", "--limit", "5"], Some(Some(5)))]
+    #[case::the_limit_is_not_a_filter(&["preview", "--limit", "5"], None)]
+    #[case::negative(&["generate", "--limit=-1"], None)]
+    #[case::forget_has_none(&["forget", "--line", "1", "--limit", "5"], None)]
+    fn voices_commands_take_a_limit(#[case] args: &[&str], #[case] expected: Option<Option<usize>>) {
+        let limit = match parse(&[&["voices"], args].concat()) {
+            Ok(Cli { command: Command::Voices { command: Some(command) }, .. }) => match command {
+                VoicesCommand::Generate(args) | VoicesCommand::Preview(args) => Some(args.limit),
+                _ => panic!("no limit"),
+            },
+            Ok(_) => panic!("not a voices command"),
+            Err(err) => {
+                assert_eq!(err.exit_code(), 2);
+                None
+            }
+        };
+        assert_eq!(limit, expected);
     }
 
     /// The filters of `voices generate`, `voices preview` and `voices forget`. None: a usage error.
@@ -671,7 +704,7 @@ mod tests {
     fn voices_commands_take_filters(#[case] args: &[&str], #[case] expected: Option<&[(&str, &str)]>) {
         let filter = match parse(&[&["voices"], args].concat()) {
             Ok(Cli { command: Command::Voices { command: Some(command) }, .. }) => match command {
-                VoicesCommand::Generate(args) | VoicesCommand::Preview(args) => Some(args.filter()),
+                VoicesCommand::Generate(args) | VoicesCommand::Preview(args) => Some(args.filter.filter()),
                 VoicesCommand::Forget(args) => Some(args.filter.filter()),
                 _ => panic!("no filters"),
             },

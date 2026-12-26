@@ -1,6 +1,6 @@
 # ADR-0026: Use the same filters for voices generate, preview and forget
 
-- Status: Accepted
+- Status: Accepted (ADR-0029 adds the filter `--keyword`)
 - Date: 2026-12-23
 
 ## Context

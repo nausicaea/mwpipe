@@ -191,6 +191,8 @@ pub struct Options {
     pub plugins_only: bool, // keep only plugin files of installed mods (build-collection's private copy)
     pub show_options: bool, // log the FOMOD options and data folders each archive offers
     pub voices_filter: Filter, // the files that the voices step makes
+    /// The most texts that the voices step makes (0: no limit). None: `limit` in `[lines]` of voices.toml.
+    pub voices_limit: Option<usize>,
 }
 
 impl Default for Options {
@@ -205,6 +207,7 @@ impl Default for Options {
             plugins_only: false,
             show_options: false,
             voices_filter: Filter::default(),
+            voices_limit: None,
         }
     }
 }
