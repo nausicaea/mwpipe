@@ -183,6 +183,7 @@ With filters, `voices generate`, `voices preview` and `voices forget` select onl
 | `--actor <actor ID>` | The files that only this NPC or creature uses: the lines with a condition for this character, and the files of its own voice (an entry in `[actors]`, or a character with a cloned voice of its own). |
 | `--line <info ID>` | All files of this dialogue line. |
 | `--plugin <file name>` | The files of this source: the [plugin that adds the line first](#what-the-step-does). |
+| `--keyword <words>` | The files of the lines whose text has these words, for example `"Hla Oad"`. |
 
 ```sh
 ./mwpipe.sh voices generate --race "dark elf" --sex m            # the men of one race
@@ -199,8 +200,11 @@ With filters, `voices generate`, `voices preview` and `voices forget` select onl
 - Most lines of a character use the files of its race and sex. `--actor` does not select them: use `--race` and
   `--sex`, or `--line`.
 - A creature has no race and no sex. Use `--actor`.
-- The command stops if the load order does not have the race, the character, the line or the plugin, or if the filters
-  select no file.
+- `--keyword` finds the same words as an entry in [`[pronunciation]`](#pronunciation): only whole words match. It
+  searches the text before the spellings of `[pronunciation]`, but after the [text overrides](#text-overrides). It does
+  not find words from a [text macro](#text-macros), for example the name of the speaker.
+- The command stops if the load order does not have the race, the character, the line or the plugin. It also
+  stops if no text has the keyword, or if the filters select no file.
 
 ## Listen to some files
 
@@ -426,6 +430,13 @@ A TTS model can say the names of the game incorrectly. Give it a different spell
   | `[pronunciation."dark elf/m"]` | A race and sex |
   | `[pronunciation.creature]` | All creatures |
   | `[pronunciation.vivec_god]` | One actor (NPC or creature) |
+
+- To listen to the result, use `voices preview` with the filter [`--keyword`](#filters). A new spelling makes new
+  audio, thus `voices forget` is not necessary:
+
+  ```sh
+  ./mwpipe.sh voices preview --keyword "Seyda Neen" --race "dark elf" --sex m
+  ```
 
 - If more than one table has the same words, the most specific table applies: the actor, then the race and sex,
   then the race (or `creature`), then `global`. The other entries of all these tables stay.

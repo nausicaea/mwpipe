@@ -242,7 +242,7 @@ enum VoicesCommand {
 }
 
 /// The names of the arguments in `FilterArgs`.
-const FILTERS: [&str; 5] = ["race", "sex", "actor", "line", "plugin"];
+const FILTERS: [&str; 6] = ["race", "sex", "actor", "line", "plugin", "keyword"];
 
 /// The filters of the voices commands (ADR-0026). The user can give each flag more than one time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
@@ -263,6 +263,10 @@ struct FilterArgs {
     /// the file name of a plugin: the files of the lines that this plugin adds first
     #[arg(long, value_name = "PLUGIN")]
     plugin: Vec<String>,
+    /// words in the text, for example "Hla Oad": the files of the lines with these whole words. The filter searches the
+    /// text before the spellings of [pronunciation], and not the values of text macros
+    #[arg(long, value_name = "WORDS")]
+    keyword: Vec<String>,
 }
 
 /// The arguments of `voices forget`.
@@ -284,7 +288,14 @@ struct ForgetArgs {
 
 impl FilterArgs {
     fn filter(self) -> Filter {
-        Filter { races: self.race, sexes: self.sex, actors: self.actor, lines: self.line, plugins: self.plugin }
+        Filter {
+            races: self.race,
+            sexes: self.sex,
+            actors: self.actor,
+            lines: self.line,
+            plugins: self.plugin,
+            keywords: self.keyword,
+        }
     }
 }
 
@@ -648,6 +659,8 @@ mod tests {
     #[case::generate_needs_none(&["generate"], Some(&[][..]))]
     #[case::race_and_sex(&["generate", "--race", "dark elf", "--sex", "M"], Some(&[("--race", "dark elf"), ("--sex", "M")][..]))]
     #[case::plugin(&["generate", "--plugin", "Mod.esp"], Some(&[("--plugin", "Mod.esp")][..]))]
+    #[case::keyword(&["preview", "--keyword", "Hla Oad"], Some(&[("--keyword", "Hla Oad")][..]))]
+    #[case::forget_unused_without_a_keyword(&["forget", "--unused", "--keyword", "a"], None)]
     #[case::forget(&["forget", "--actor", "a", "--uninstall", "--yes"], Some(&[("--actor", "a")][..]))]
     #[case::forget_unused(&["forget", "--unused", "--yes"], Some(&[][..]))]
     #[case::forget_needs_a_filter(&["forget", "--uninstall"], None)]
