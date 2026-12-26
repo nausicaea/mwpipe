@@ -182,7 +182,11 @@ impl Workspace {
 
     /// Read the plugins of the load order and the references, and calculate the plan.
     fn scan_voices(&self, cfg: &OpenMWConfig, data_dirs: &[PathBuf]) -> Result<Scan> {
-        self.scan_with(cfg, data_dirs, VoiceConfig::load(&self.settings.voices_config())?)
+        let mut vcfg = VoiceConfig::load(&self.settings.voices_config())?;
+        if let Some(limit) = self.options.voices_limit {
+            vcfg.lines.limit = limit;
+        }
+        self.scan_with(cfg, data_dirs, vcfg)
     }
 
     /// `scan_voices` with the settings `vcfg`.
@@ -621,6 +625,26 @@ mod tests {
             run_filter(&s, &FakeTts::default(), &[("--line", line)]);
         }
         assert_eq!(output(&s).len(), 2);
+    }
+
+    /// `--limit` overrides `limit` in `[lines]`. The plan has 2 texts.
+    #[rstest]
+    #[case::only_the_setting("limit = 1\n", None, 1)]
+    #[case::only_the_flag("", Some(1), 1)]
+    #[case::a_larger_flag("limit = 1\n", Some(2), 2)]
+    #[case::a_smaller_flag("limit = 2\n", Some(1), 1)]
+    #[case::no_limit("limit = 1\n", Some(0), 2)]
+    fn the_flag_overrides_the_limit(
+        dir: TempDir,
+        #[case] setting: &str,
+        #[case] flag: Option<usize>,
+        #[case] expected: usize,
+    ) {
+        let s = setup(dir.path());
+        fs::write(s.config_dir.join("voices.toml"), CONFIG.replace("[tts]", &format!("{setting}[tts]"))).unwrap();
+        let ws = Workspace::new(s.clone(), Options { voices_limit: flag, ..Options::default() }).unwrap();
+        ws.voices_with(&mut no_reports(), &FakeTts::default(), &FakeCloner::default(), true).unwrap();
+        assert_eq!(output(&s).len(), expected);
     }
 
     #[rstest]

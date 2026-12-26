@@ -35,8 +35,15 @@ struct Dictionary {
 }
 
 /// The form of the words that the match compares: lower case, with one space between the words.
-fn key(words: &str) -> String {
+pub(super) fn key(words: &str) -> String {
     norm(words).to_lowercase()
+}
+
+/// The pattern that finds each of these words (as `key`) in a text: whole words, with any case and white space.
+/// `[pronunciation]` and the filter `--keyword` use it, thus they find the same words.
+pub(super) fn pattern<'a>(words: impl IntoIterator<Item = &'a str>) -> std::result::Result<Regex, regex::Error> {
+    let words: Vec<String> = words.into_iter().map(|w| regex::escape(w).replace(' ', r"\s+")).collect();
+    Regex::new(&format!(r"(?i)\b{{start-half}}(?:{})\b{{end-half}}", words.join("|")))
 }
 
 impl Dictionary {
@@ -45,11 +52,9 @@ impl Dictionary {
             return Ok(Dictionary::default());
         }
         // the regex takes the first alternative that matches: put the longest entry first
-        let mut words: Vec<&String> = entries.keys().collect();
+        let mut words: Vec<&str> = entries.keys().map(String::as_str).collect();
         words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
-        let words: Vec<String> = words.iter().map(|w| regex::escape(w).replace(' ', r"\s+")).collect();
-        let pattern = format!(r"(?i)\b{{start-half}}(?:{})\b{{end-half}}", words.join("|"));
-        match Regex::new(&pattern) {
+        match pattern(words) {
             Ok(pattern) => Ok(Dictionary { entries, pattern: Some(pattern) }),
             Err(err) => bail!("[pronunciation] has too many entries: {err}"),
         }

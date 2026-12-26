@@ -281,18 +281,18 @@ impl<'a> Selection<'a> {
     }
 
     /// The texts that the run makes and the number of files that they give, for example "12 texts (15 files)"
-    /// or "5 of 12 texts (6 files, limit in [lines])".
+    /// or "5 of 12 texts (6 files, --limit or limit in [lines])".
     pub fn describe(&self, jobs: &IndexMap<Dir, Job>) -> String {
         let chosen: HashSet<&str> = self.jobs().map(|j| j.key.as_str()).collect();
         let files = jobs.values().filter(|job| chosen.contains(job.key.as_str())).count();
         match chosen.len() {
-            n if n < self.texts => format!("{n} of {} texts ({files} files, limit in [lines])", self.texts),
+            n if n < self.texts => format!("{n} of {} texts ({files} files, --limit or limit in [lines])", self.texts),
             n => format!("{n} texts ({files} files)"),
         }
     }
 }
 
-/// Select the texts that a run makes: the texts that are not in the cache, at most `limit` of `[lines]`. The
+/// Select the texts that a run makes: the texts that are not in the cache, at most `limit` of `[lines]` (or `--limit`). The
 /// probes come first, thus a short test run has as many voices as possible. With a limit, the other texts are
 /// a sample from all parts of the load order (each n-th text), thus the run measures a typical rate.
 pub fn select<'a>(jobs: &'a IndexMap<Dir, Job>, cfg: &VoiceConfig, cache: &Path) -> Selection<'a> {
