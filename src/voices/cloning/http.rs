@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::bail;
 use crate::nexus::{Body, Http, Request, UreqHttp};
@@ -17,7 +17,7 @@ use crate::util::{Context, Result, load_json, map_texts, save_json, write_atomic
 
 use super::{Cloner, Reference, Speaker};
 use crate::voices::config::{Method, Server, VoiceConfig};
-use crate::voices::tts::{Keys, auth_headers};
+use crate::voices::tts::{Keys, LINE_FIELDS, auth_headers};
 
 /// A LocalAI profile that mwpipe made (state/voice-profiles.json).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -320,8 +320,10 @@ impl<H: Http> Cloner for HttpCloner<H> {
             }
             Method::Inline => {
                 let fill_all = |value| map_texts(value, &|text| fill(text, reference));
-                let fields = cloning.fields.iter().map(|(k, v)| (k.clone(), fill_all(v))).collect();
-                Ok(Speaker { voice: fill(&cloning.voice, reference), fields })
+                let fields: Map<_, _> = cloning.fields.iter().map(|(k, v)| (k.clone(), fill_all(v))).collect();
+                let audio_cpp = LINE_FIELDS.iter().all(|field| fields.contains_key(*field));
+                let frames_per_letter = reference.frames_per_letter().filter(|_| audio_cpp);
+                Ok(Speaker { voice: fill(&cloning.voice, reference), fields, frames_per_letter })
             }
         }
     }
@@ -583,6 +585,18 @@ mod tests {
         assert_eq!(speaker.voice, "dark-elf-m");
         assert_eq!(speaker.fields["ref_audio"], "data:audio/wav;base64,UklGRi1kYXRh");
         assert_eq!(speaker.fields["ref_text"], "Hello there.");
+    }
+
+    /// Only audio.cpp gets the speed correction: it has both fields of the clip.
+    #[rstest]
+    #[case::audio_cpp("voice_ref = \"{audio_base64}\"\nreference_text = \"{text}\"", Some(4.2 * 25.0 / 10.7))]
+    #[case::no_words("voice_ref = \"{audio_base64}\"", None)]
+    #[case::other_server("ref_audio = \"{audio_base64}\"\nref_text = \"{text}\"", None)]
+    fn inline_gives_the_frames_of_the_clip(#[case] fields: &str, #[case] expected: Option<f64>) {
+        let cfg = cfg(&format!("method = \"inline\"\n[cloning.fields]\n{fields}"));
+        let cloner = HttpCloner::with(FakeServer::default(), Keys::new(), PathBuf::from("unused"));
+        let found = cloner.speaker(&cfg, &first(), &reference()).unwrap().frames_per_letter;
+        assert_eq!(found.map(|f| (f * 1000.0).round()), expected.map(|f| (f * 1000.0).round()));
     }
 
     #[test]

@@ -424,8 +424,9 @@ A TTS model can say the names of the game incorrectly. Give it a different spell
 "Seyda Neen" = "Sayda Nayn"
 ```
 
-- An entry is a word or a group of words, and its spelling. The spelling is plain English text, not IPA. Do not
-  use hyphens in a spelling, because a model can read a hyphen as a word break.
+- An entry is a word or a group of words, and its spelling. The spelling is plain English text, or
+  [CMU symbols](#cmu-symbols) for OmniVoice. It is not IPA. Do not use hyphens in a spelling, because a model can read a
+  hyphen as a word break.
 - Upper and lower case are the same. Only whole words match: `Vivec` matches in "Vivec's", but not in "Vivecs". A
   longer entry has priority ("Dagoth Ur" before "Dagoth"). The order of the entries is not important.
 - The name of a table says who speaks. It has the same format as the keys of `[voices]` and `[actors]`, for cloned
@@ -453,6 +454,28 @@ A TTS model can say the names of the game incorrectly. Give it a different spell
 - The step logs a warning if no file of the run is for the speaker of a table.
 - Do not use the name of a voice of your server (for example `dunmer-m`) as a table. If two races use the same
   voice, write the entry for each race, or put it in `global`.
+
+#### CMU symbols
+
+If a plain spelling does not give the correct sound, you can give OmniVoice the sounds. Write the symbols of the
+[CMU Pronouncing Dictionary](http://www.speech.cs.cmu.edu/cgi-bin/cmudict) in brackets, in upper case, with a space between
+them:
+
+```toml
+[pronunciation.global]
+"Balmora" = "[B AE0 L M AO1 R AH0]"
+"Hla Oad" = "[HH L AA1] [UW1 AA0 D]"   # one pair of brackets for each word
+```
+
+- Only OmniVoice is known to read these symbols. A different model can say the letters.
+- Put a stress digit after each vowel: `1` is the primary stress, `2` the secondary stress and `0` no stress.
+- The symbols are only for the sounds of American English. For a sound of a different language, use the nearest symbol.
+- OmniVoice counts each symbol and digit when it calculates the length of the audio. Thus the symbols make a line slower. For
+  audio.cpp with `method = "inline"`, the step corrects this with the field `speed`. It also uses your `speed` in
+  `[tts.fields]`, if you set one. For a different server, there is no correction: use a plain spelling if it is sufficient.
+- Write the symbols only in `[pronunciation]`. In `[overrides]`, the step removes them as a stage direction.
+
+The tests are in [ADR-0030](adr/0030-cmu-symbols-in-the-dictionary.md).
 
 ## The audio files
 

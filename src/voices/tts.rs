@@ -17,13 +17,14 @@ use crate::util::{Error, Result, map_texts};
 use super::audio;
 use super::cloning::Speaker;
 use super::config::{RANDOM_SEED, Server, TtsConfig, VOICE_REF};
+use super::speed;
 
 /// The largest audio answer for one line.
 pub const MAX_AUDIO: u64 = 64 << 20;
 /// The largest answer for a batch of lines.
 const MAX_BATCH_ANSWER: u64 = 256 << 20;
 /// The fields of a line in a batch that audio.cpp reads directly. The other fields go into `options`.
-const LINE_FIELDS: [&str; 2] = [VOICE_REF, "reference_text"];
+pub const LINE_FIELDS: [&str; 2] = [VOICE_REF, "reference_text"];
 
 /// The number of requests for one line when the connection fails or a proxy answers with a temporary error.
 const ATTEMPTS: u32 = 3;
@@ -119,6 +120,7 @@ impl<H: Http + Sync> HttpTts<H> {
     /// The requests for a line in the format `format` ("wav" or "mp3"). The result is `Done` or `Rejected`.
     fn post(&self, cfg: &TtsConfig, server: &Server, speaker: &Speaker, text: &str, format: &str) -> Attempt {
         let mut body = more_fields(cfg, speaker);
+        correct_speed(&mut body, speaker, text);
         for (field, value) in [("model", cfg.model.as_str()), ("voice", &speaker.voice), ("input", text)] {
             body.insert(field.into(), value.into());
         }
@@ -173,6 +175,13 @@ fn more_fields(cfg: &TtsConfig, speaker: &Speaker) -> Map<String, Value> {
     fields
 }
 
+/// Correct the speed of a line with CMU symbols: multiply `speed` in the options of the request (default 1).
+fn correct_speed(options: &mut Map<String, Value>, speaker: &Speaker, text: &str) {
+    let Some(correction) = speaker.frames_per_letter.and_then(|frames| speed::correction(text, frames)) else { return };
+    let set = options.get("speed").or_else(|| options.get("options")?.get("speed")).and_then(Value::as_f64);
+    options.insert("speed".into(), (set.unwrap_or(1.0) * correction).into());
+}
+
 /// One line of a batch. audio.cpp ignores a field that it does not know, but it reads all `options`.
 fn batch_line(cfg: &TtsConfig, speaker: &Speaker, text: &str) -> Value {
     let (mut line, mut options): (Map<_, _>, Map<_, _>) =
@@ -180,6 +189,7 @@ fn batch_line(cfg: &TtsConfig, speaker: &Speaker, text: &str) -> Value {
     if let Some(Value::Object(more)) = options.remove("options") {
         options.extend(more);
     }
+    correct_speed(&mut options, speaker, text);
     line.insert("text".into(), text.into());
     line.insert("options".into(), options.into());
     if let Some(language) = &cfg.language {
@@ -461,6 +471,30 @@ pub(crate) mod tests {
         };
         let expected = serde_json::json!({"model": "m", "requests": [line("A", "One."), line("B", "Two.")]});
         assert_eq!(body.as_ref(), Some(&expected));
+    }
+
+    #[rstest]
+    #[case::symbols("Go to the [T EY1 B AH0 L].", "{}", Some(100.0), Some(1.824))] // 23.9 / 13.1 letters
+    #[case::speed_of_the_settings("Go to the [T EY1 B AH0 L].", r#"{"speed": 0.5}"#, Some(100.0), Some(0.912))]
+    #[case::speed_in_options("Go to the [T EY1 B AH0 L].", r#"{"options": {"speed": 0.5}}"#, Some(100.0), Some(0.912))]
+    #[case::plain_text("Go to the table.", "{}", Some(100.0), None)]
+    #[case::other_server("Go to the [T EY1 B AH0 L].", "{}", None, None)]
+    fn cmu_symbols_change_the_speed(
+        #[case] text: &str,
+        #[case] fields: &str,
+        #[case] frames_per_letter: Option<f64>,
+        #[case] expected: Option<f64>,
+    ) {
+        let mut cfg = cfg().tts;
+        cfg.fields = serde_json::from_str(fields).unwrap();
+        let speaker = Speaker { frames_per_letter, ..with_clip("A") };
+        let tts = http_tts(Some((200, &wav_answer())), None);
+        tts.speak(&cfg, &first(), &speaker, text).unwrap();
+        let single = tts.http.sent.lock().unwrap()[0].3.clone().unwrap();
+        for options in [&single, &batch_line(&cfg, &speaker, text)["options"]] {
+            let speed = options.get("speed").and_then(Value::as_f64);
+            assert_eq!(speed.map(|s| (s * 1000.0).round() / 1000.0), expected, "{options}");
+        }
     }
 
     #[rstest]

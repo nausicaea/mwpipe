@@ -34,6 +34,7 @@ The other files are in `src/voices/`:
 | `target.rs` | The meaning of a target directory: a creature, or an NPC |
 | `cache.rs` | The files to make (`Job`), and their audio in the cache |
 | `tts.rs` | The client for the TTS servers |
+| `speed.rs` | The speed correction for lines with CMU symbols (ADR-0030) |
 | `generate.rs` | The texts of a run, and the workers that ask the servers for them |
 | `output.rs` | The output directory and its manifest |
 | `cloning.rs`, `cloning/http.rs` | The voice `original`: the reference clips, and the client for the cloning server |

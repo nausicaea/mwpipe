@@ -47,3 +47,4 @@ ADR to "Superseded by ADR-NNNN".
 | [0027](0027-flash-attention-for-the-tts-server.md) | Use flash attention in the TTS server | Accepted |
 | [0028](0028-batches-of-lines.md) | Send batches of lines to audio.cpp | Accepted |
 | [0029](0029-voices-keyword-and-limit.md) | Add the flags --keyword and --limit to the voices commands | Proposed |
+| [0030](0030-cmu-symbols-in-the-dictionary.md) | Use CMU symbols for exact sounds in the pronunciation dictionary | Proposed |

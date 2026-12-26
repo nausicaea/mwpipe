@@ -499,6 +499,7 @@ mod tests {
 
     #[rstest]
     #[case::global("[pronunciation.global]\nvivec = \"Vivvek\"\n", ["Hail Vivvek.", "Hail Vivvek.", "Hello."], &[])]
+    #[case::cmu_symbols_are_no_stage_direction("[pronunciation.global]\nvivec = \"[V IH1 V EH0 K]\"\n", ["Hail [V IH1 V EH0 K].", "Hail [V IH1 V EH0 K].", "Hello."], &[])]
     #[case::speaker_of_a_cloned_voice("[pronunciation.\"Dark Elf/m\"]\nvivec = \"Vivvek\"\n", ["Hail Vivvek.", "Hail Vivec.", "Hello."], &[])]
     #[case::speaker_of_a_server_voice("[pronunciation.\"nord/m\"]\nvivec = \"Vivvek\"\n", ["Hail Vivec.", "Hail Vivvek.", "Hello."], &[])]
     #[case::voice_name_is_no_speaker("[pronunciation.nm]\nvivec = \"Vivvek\"\n", ["Hail Vivec.", "Hail Vivec.", "Hello."], &["nm"])]
