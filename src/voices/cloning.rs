@@ -24,6 +24,7 @@ use super::audio::{self, Pcm, RATE};
 use super::config::{REFERENCE_SECONDS, Server, VoiceConfig};
 use super::norm;
 use super::records::{Kind, LoadOrder, Sex};
+use super::speed;
 
 mod http;
 
@@ -42,6 +43,8 @@ const GAP_SECONDS: f32 = 0.25;
 /// The silence at the end of each reference, in seconds. Many clips of the game stop in the sound of the last word. Without
 /// silence, OmniVoice makes a short muttering at the start of each generated part (ADR-0025).
 const END_SECONDS: f32 = 0.3;
+/// The part of `END_SECONDS` that audio.cpp keeps (ADR-0025).
+const KEPT_SECONDS: f32 = 0.2;
 /// The environment variable that gives the consent to clone voices.
 pub const CONSENT_VAR: &str = "VOICE_CLONING_CONSENT";
 
@@ -249,6 +252,11 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// The frames of audio for each letter, as audio.cpp calculates them from the clip.
+    pub fn frames_per_letter(&self) -> Option<f64> {
+        speed::frames_per_letter(self.seconds + KEPT_SECONDS, &self.text)
+    }
+
     /// A reference from 24 kHz mono samples and their words. This function adds the silence at the end.
     fn new(name: &str, samples: Vec<f32>, text: String) -> Reference {
         let mut pcm = Pcm { rate: RATE, samples };
@@ -328,11 +336,14 @@ pub fn designed(name: &str, wav: &[u8], transcript: &str) -> Result<Reference> {
 pub struct Speaker {
     pub voice: String,
     pub fields: Map<String, Value>,
+    /// The frames of audio for each letter of the clip, for `speed::correction`. Only for audio.cpp with the clip in the
+    /// request.
+    pub frames_per_letter: Option<f64>,
 }
 
 impl Speaker {
     pub fn named(voice: &str) -> Speaker {
-        Speaker { voice: voice.to_string(), fields: Map::new() }
+        Speaker { voice: voice.to_string(), ..Speaker::default() }
     }
 }
 

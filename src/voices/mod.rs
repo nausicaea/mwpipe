@@ -26,6 +26,7 @@ mod plan;
 pub mod preview;
 pub mod pronunciation;
 pub mod records;
+mod speed;
 mod target;
 pub mod text;
 pub mod transfer;

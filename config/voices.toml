@@ -118,9 +118,11 @@ t_yok_duadri = "skip"
 
 # The pronunciation dictionary: a word or a group of words = its spelling in plain English (not IPA) for the TTS
 # service. Upper and lower case are the same, only whole words match, and a longer entry has priority. Do not use
-# hyphens in a spelling. A change makes again only the lines that it changes.
+# hyphens in a spelling. A change makes again only the lines that it changes. OmniVoice also reads CMU symbols in
+# brackets (see "CMU symbols" in docs/voices-guide.md).
 [pronunciation.global]
 # "Seyda Neen" = "Sayda Neen"
+# "Balmora" = "[B AE0 L M AO1 R AH0]"
 
 # The same for some speakers, with the keys of [voices] and [actors]: a race, "race/sex", `creature`, or the ID of an
 # actor that has a voice of its own. The key is never the name of a voice. The most specific entry for the same words
