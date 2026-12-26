@@ -1,6 +1,6 @@
 # ADR-0029: Add the flags --keyword and --limit to the voices commands
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 
 ## Context

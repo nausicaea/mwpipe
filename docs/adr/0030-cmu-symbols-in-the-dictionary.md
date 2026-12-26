@@ -1,6 +1,6 @@
 # ADR-0030: Use CMU symbols for exact sounds in the pronunciation dictionary
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 
 ## Context
